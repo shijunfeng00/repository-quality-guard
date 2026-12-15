@@ -27,10 +27,10 @@ class GraphBuildSourcePreparationCase(TestCase):
                 root = Path(directory)
                 source, cache = root / "source", root / "cache"
                 files = {
-                    "rqg/graph/Cargo.toml": b"manifest\n",
-                    "rqg/graph/Cargo.lock": b"lock\n",
-                    "rqg/graph/crates/workspace-hack/build.rs": b"fn main() {}\n",
-                    "rqg/graph/src/main.rs": b"changed native source\n",
+                    "runtime/rqggraph/Cargo.toml": b"manifest\n",
+                    "runtime/rqggraph/Cargo.lock": b"lock\n",
+                    "runtime/rqggraph/crates/workspace-hack/build.rs": b"fn main() {}\n",
+                    "runtime/rqggraph/src/main.rs": b"changed native source\n",
                     "README.md": b"unchanged non-build source\n",
                 }
                 for relative, content in files.items():
@@ -56,8 +56,8 @@ class GraphBuildSourcePreparationCase(TestCase):
         mode, reusable_mtime = expected
         source, cache = Path(actual["source"]), Path(actual["cache_source"])
         for relative in (
-            "rqg/graph/Cargo.toml", "rqg/graph/Cargo.lock",
-            "rqg/graph/crates/workspace-hack/build.rs",
+            "runtime/rqggraph/Cargo.toml", "runtime/rqggraph/Cargo.lock",
+            "runtime/rqggraph/crates/workspace-hack/build.rs",
         ):
             if (source / relative).stat().st_mtime_ns != reusable_mtime:
                 return False
@@ -65,11 +65,11 @@ class GraphBuildSourcePreparationCase(TestCase):
             actual["mode"] == mode
             and actual["verified_files"] == 5
             and actual["mtime_reuse_files"] == 3
-            and actual["cargo_manifest_path"] == str(cache / "rqg/graph/Cargo.toml")
-            and (source / "rqg/graph/src/main.rs").stat().st_mtime_ns == 1_900_000_000_000_000_000
-            and (source / "rqg/graph/src/main.rs").read_bytes() == b"changed native source\n"
+            and actual["cargo_manifest_path"] == str(cache / "runtime/rqggraph/Cargo.toml")
+            and (source / "runtime/rqggraph/src/main.rs").stat().st_mtime_ns == 1_900_000_000_000_000_000
+            and (source / "runtime/rqggraph/src/main.rs").read_bytes() == b"changed native source\n"
             and (source / "README.md").stat().st_mtime_ns == 1_900_000_000_000_000_000
-            and (cache / "rqg/graph/src/main.rs").read_bytes() == b"old native source\n"
+            and (cache / "runtime/rqggraph/src/main.rs").read_bytes() == b"old native source\n"
             and all(path.stat().st_mtime_ns == 1_700_000_000_000_000_000 for path in cache.rglob("*") if path.is_file())
         )
 
@@ -90,8 +90,8 @@ class GraphBuildSourceRejectionCase(TestCase):
             try:
                 source_root, cache_root = root / "source", root / "cache"
                 paths = (
-                    "rqg/graph/Cargo.toml", "rqg/graph/Cargo.lock",
-                    "rqg/graph/crates/workspace-hack/build.rs",
+                    "runtime/rqggraph/Cargo.toml", "runtime/rqggraph/Cargo.lock",
+                    "runtime/rqggraph/crates/workspace-hack/build.rs",
                 )
                 for relative in paths:
                     source, cached = source_root / relative, cache_root / relative

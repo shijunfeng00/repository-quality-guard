@@ -238,7 +238,6 @@ All of these checks end in only three formal states: **`ACCEPT`** = the quality 
 
 The complete QG definitions live in **[`references/RULES.md`](references/RULES.md)**.
 
-
 ---
 
 # `修改说明.md`: the delivery answer sheet an Agent cannot skip
@@ -403,7 +402,6 @@ The corresponding `extension.py` can read those settings and register real code-
 ```python
 from runtime.src.profile_api import CallableContract, QualityGuardProfile
 
-
 class Profile(QualityGuardProfile):
     name = "my-project"
 
@@ -484,17 +482,13 @@ python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --d
 python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
 ```
 
-The installer reuses compatible tools. For missing rqgtest it looks for packages/rqgtest, ../rqgtest, then ../rqgtest-0.3.2-docs.bundle before fetching a pinned Git commit. It builds a temporary wheel. Use --rqgtest-source to select trusted sources. Missing Graph is built with Cargo debug and flow. Use --rebuild-graph after source changes and update RQG_GRAPH_CLI if set. Production deployment still requires trusted platform manifests. Trace defaults to five hops per direction. Use --depth 3 for three and --full for proofs.
-
-The development ZIP provides the Python SDK build sources in a sibling rqgtest/ directory. Keep both trusted directories together and run the installer from repository-quality-guard/. For a standalone Git clone, provide the sibling SDK or ensure access to its independent repository. No maintainer cache is required. Initial installation uses PyPI, npm, crates.io and the official Tree-sitter language pack GitHub release. Verified grammars stay in the user cache.
-
-In the same active virtual environment, run this from a trusted checkout to invoke the installer through npx. It uses local Python and Cargo. For deployment into another project use the separate `--bundle` mode above.
+The installer builds the wheel from `runtime/rqgtest` and Graph from `runtime/rqggraph`. Compatible tools are reused. Run `python scripts/install_source.py --rebuild-graph` after native changes. To use npx from the repository root, run the following command.
 
 ```sh
 npx --yes --package=. rqg-bootstrap --source .
 ```
 
-From the target project root, set S to the absolute path of the trusted RQG checkout. Keep the adjacent rqgtest sources and activate a dedicated virtual environment. When Graph is missing, Git fetches a pinned Bifrost commit from GitHub. The installer selects, patches and verifies sources in a temporary directory before invoking Cargo. Allow network access and temporary disk space for the first build. The project stays untouched.
+From the target project root, set S to the absolute path of the trusted RQG checkout. Activate a dedicated virtual environment. When Graph is missing, Git fetches a pinned Bifrost commit from GitHub. The installer selects, patches and verifies sources in a temporary directory before invoking Cargo. Allow network access and temporary disk space for the first build. The project stays untouched.
 
 ```sh
 npx --yes --package="$S" rqg-bootstrap --source "$S"

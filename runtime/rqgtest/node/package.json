@@ -1,0 +1,34 @@
+{
+  "name": "@rqgtest/node",
+  "version": "0.3.2",
+  "private": false,
+  "type": "module",
+  "description": "Native JS/TS rqgtest Case contract and controlled execution",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test:contract": "node test/check-contract.mjs",
+    "test:checkjs": "node test/check-js-contract.mjs",
+    "test:stateful": "node test/fixtures/stateful.mjs",
+    "test:report": "node test/fixtures/report-v1.mjs",
+    "test:adapter": "node test/fixtures/vitest-adapter.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3",
+    "@types/node": "22.19.7"
+  },
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,9 @@
+# Result identity and source evidence (PROTO-02)
+
+`rqgtest/result/v1` provides mandatory `language` (one of eight executable languages), `target` (test root/build target), `executor`, and exact `samples[].name` as emitted by the native TestUnit. `case_sha256` maps test source paths to 64-byte lowercase SHA256 hex digests. These identifiers are *scoped to a run and source snapshot*: identical Case class names in different target/source paths do not mean the same Case. Neither alphabetical output order nor displayed sort index supplies the authoritative Case identity.
+
+The `environment` block records runtime name/version, execution platform and optional compiler identity. A native SDK must record the **actual** environment; cannot copy Python's emitter default. C/C++ should bind source hash to build targets and compiler flags in its own evidence; Result v1 alone does not pretend to prove the compiled binary is definitely derived from a specific source file.
+
+For Python, existing `discover()` emits actual Case source SHA256; `run.py` independently compares project source snapshots before/after execution and marks changed source `invalid`. The v1 adapter carries the existing `case_sha256` rather than guessing program API bindings. In a mixed repository, the combination `(language,target,case file/Case ID,sample name,source hash)` is the stable report-side identity. Source path case normalization, class renames and changed source hash create distinct identities and must not silently coalesce cases.
+
+**Negative cases**: two targets each declare `AddCase` (distinct source identities); a Case file changes during execution (run invalid, not cached PASS); Case source digest malformed (schema rejects); compiler unavailable (no success report); completed samples persist when other samples fail. v1 snapshots are not full runtime traces or formal code provenance certificates.

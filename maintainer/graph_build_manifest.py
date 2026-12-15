@@ -53,9 +53,9 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
         source,
         "rev-parse",
         f"{build_head}^{{tree}}",
-        f"{build_head}:rqg/graph",
-        "HEAD:rqg/graph",
-        "HEAD:rqg/graph/crates",
+        f"{build_head}:runtime/rqggraph",
+        "HEAD:runtime/rqggraph",
+        "HEAD:runtime/rqggraph/crates",
     ).splitlines()
     if len(identities) != 4 or identities[1] != identities[2]:
         raise ValueError("当前 Graph 子树与原始构建提交不同")
@@ -67,14 +67,14 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
         "--ignore-submodules=all",
         "HEAD",
         "--",
-        "rqg/graph",
+        "runtime/rqggraph",
     ):
         raise ValueError("Graph 源码存在未提交修改；先保存实际构建提交")
     if git_output(
-        source, "ls-files", "--others", "--exclude-standard", "--", "rqg/graph"
+        source, "ls-files", "--others", "--exclude-standard", "--", "runtime/rqggraph"
     ):
         raise ValueError("Graph 目录存在未跟踪输入；不能把 HEAD 声称为完整构建来源")
-    graph = source / "rqg/graph"
+    graph = source / "runtime/rqggraph"
     lock_digest = sha256(graph / "Cargo.lock")
     if lock_digest != EXPECTED_LOCK_SHA256:
         raise ValueError("Cargo.lock 与固定版本不同")
@@ -95,7 +95,7 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
 def verify_staged_graph(source: Path, manifest: Path) -> None:
     """核实 Cargo 真正读取的源码、锁和上游文件，拒绝未声明的额外输入。"""
     stage = manifest.resolve(strict=True).parent
-    graph = source / "rqg/graph"
+    graph = source / "runtime/rqggraph"
     if manifest.name != "Cargo.toml" or stage.is_relative_to(source):
         raise ValueError("请使用工作树外的还原工程")
     inventory = json.loads((source / "maintainer/development/BIFROST-OVERLAY.json").read_bytes())
@@ -413,7 +413,7 @@ def capture_build_inputs(
             raise ValueError(f"缺少实际构建工具：{requested}")
         completed = subprocess.run(
             [executable, *arguments],
-            cwd=source / "rqg/graph",
+            cwd=source / "runtime/rqggraph",
             capture_output=True,
             text=True,
             check=True,
@@ -531,7 +531,7 @@ def finish_build_manifest(
     for name, arguments in (("rustc", ["-vV"]), ("cargo", ["--version"])):
         current = subprocess.run(
             [receipt["toolchain"][name]["executable"], *arguments],
-            cwd=source / "rqg/graph",
+            cwd=source / "runtime/rqggraph",
             capture_output=True,
             text=True,
             check=True,

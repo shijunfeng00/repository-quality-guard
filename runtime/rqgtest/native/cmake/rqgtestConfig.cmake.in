@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+set(RQGTEST_SDK_VERSION "@RQGTEST_SDK_VERSION@")
+include("${CMAKE_CURRENT_LIST_DIR}/rqgtestTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/rqgtestAddCase.cmake")
+check_required_components(rqgtest)

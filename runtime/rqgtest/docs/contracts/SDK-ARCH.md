@@ -1,0 +1,7 @@
+# Minimal native SDK boundary (PROTO-05)
+
+v0.2.4 Python core remains the owned implementation. New SDKs must provide the public standard Case contract, typed production entry declaration, input/oracle source, controlled per-sample execution, partial ledger and serialization to `protocol/result-v1.schema.json`. A language may reuse official native build/test tool runners as a dispatch adapter (JUnit Jupiter, Vitest, CTest/GoogleTest, Go testing, Cargo Test), but the **user TestCase** remains the authoritative test definition. These official runners never replace per-sample call/compare ownership.
+
+The protocol is a **wire-result format**, not an FFI. No mandatory shared C `.so`, JNI bridge or Python interpreter is imposed on C/C++/Java/JS/TS/Go/Rust. C/C++ prioritize compiler-enforced types and no duplicate scheduler; Java uses an abstract generic Case and a JUnit extension; TS uses an abstract generic Case and `tsc --noEmit`; JS uses JSDoc/checkJs; Go uses interfaces/generics; Rust uses traits and Cargo. C uses an explicitly typed C11 registration object.
+
+Minimum components per SDK: Case contract (ordinary and stateful), minimal TestUnit, native test registration adapter, v1 report projection, install/build metadata and conformant real-failure tests. Do not implement another AST/Graph quality scanner, duplicate source-reflection APIs, an arbitrary Runner extension hierarchy, or a broad compatibility adapter for native tests bypassing Case. Additional public helpers require an independent consumer use case and tests.

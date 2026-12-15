@@ -1,0 +1,356 @@
+{
+  "schema": "rqgtest/compat-0.2.4/v1",
+  "baseline_zip_sha256": "2babc3d1c8f7f4eb9094c1c9da07beb156a4e8d11ecd387b8b83fc5c46550870",
+  "baseline_status": "IMMUTABLE_PUBLIC_BEHAVIOR",
+  "forbidden_changes": [
+    "delete existing public API",
+    "reinterpret missing test as pass",
+    "drop failed/invalid ledger",
+    "silently replace tests or expected values",
+    "declare Python behavior not applicable"
+  ],
+  "contracts": [
+    {
+      "id": "direct-case-roots",
+      "producer": "src/rqgtest/core/case.py",
+      "producer_sha256": "d568c9e5e9a7bc7c15707f1b4c89d0cbe53aa5a642e4389618c2beddecd14ec5",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_direct_interface_implementation_forbidden",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "four-method-completeness",
+      "producer": "src/rqgtest/core/case.py",
+      "producer_sha256": "d568c9e5e9a7bc7c15707f1b4c89d0cbe53aa5a642e4389618c2beddecd14ec5",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_root_is_abstract",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "no-intermediate-case",
+      "producer": "src/rqgtest/core/case.py",
+      "producer_sha256": "d568c9e5e9a7bc7c15707f1b4c89d0cbe53aa5a642e4389618c2beddecd14ec5",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_intermediate_subclass_forbidden",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "constructor-callable",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_06_class_construction",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "unbound-method-receiver",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_stateful_receiver_matches_oracles",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "ordinary-fail",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_02_wrong_output_is_failure",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "expected-exception",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_03_expected_exception",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "wrong-exception",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_08_wrong_exception",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "stateful-order",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_07_ordered_stateful",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "stateful-expected-exception",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_09_stateful_expected_exception_and_continuation",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "stateful-continuation-after-fail",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_10_first_divergence_preserves_later_observations",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "async-entry",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_async_execution.py",
+      "test_case": "test_async_entry",
+      "test_sha256": "0d87d94762d1578e7b878721b48f9ae8aa6f506a77ca072c3bd8ae8b50247178",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "async-state-lifecycle",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_async_execution.py",
+      "test_case": "test_stateful_preserves_task_and_order_with_sync_method",
+      "test_sha256": "0d87d94762d1578e7b878721b48f9ae8aa6f506a77ca072c3bd8ae8b50247178",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "async-cleanup",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_async_execution.py",
+      "test_case": "test_unfinished_tasks_are_cancelled_at_case_end",
+      "test_sha256": "0d87d94762d1578e7b878721b48f9ae8aa6f506a77ca072c3bd8ae8b50247178",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "partial-stream-report",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_11_input_iterator_error_retains_previous_results",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "full-ledger-on-fail",
+      "producer": "src/rqgtest/core/result.py",
+      "producer_sha256": "b791e0e0115bbd5b39ed19e776ceb445a4afdb5abed222e4e1dfa7b9e1f9a698",
+      "independent_test": "tests/test_public_semantics_12.py",
+      "test_case": "test_12_ordered_failure_report_serializes_complete_ledger",
+      "test_sha256": "2e904c9a1e47b9b6f83b6ad00f06651353f21f08088189786396e19a44fb0042",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "oracle-pairing",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_discard_extra_oracle_is_invalid",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "file-selection",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_target_file_ignores_unrelated_invalid_module",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "multi-file-selection",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_files_targets_only_selected_modules",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "selection-errors",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_files_rejects_duplicate_and_escape",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "shared-pool-case-granularity",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_one_process_per_case_not_per_sample",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "pickle-record-not-expansion",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_pickle_records_not_implicit_container_expansion",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "preprocess-cache",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_preprocessing_reuses_cache",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "cache-atomicity",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_preprocessing_exception_does_not_publish_cache",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "dataloader-module-discovery",
+      "producer": "src/rqgtest/discovery/collect.py",
+      "producer_sha256": "5869854fbb19d2ecc153fbeb83d318f09ea8ff26b42d3af59aae6627e8486c39",
+      "independent_test": "tests/test_dataloader_layout.py",
+      "test_case": "test_full_discovery_with_one_loader_and_data_fixtures",
+      "test_sha256": "f6fa98d8cd710b62b7ae1b5143864a1a84452b7cb44329021a8b8019969c3e9a",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "strict-oracle-bool",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_no_extra_public_interface",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "source-invalid-collection",
+      "producer": "src/rqgtest/discovery/collect.py",
+      "producer_sha256": "5869854fbb19d2ecc153fbeb83d318f09ea8ff26b42d3af59aae6627e8486c39",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_bad_selected_module_fails_instead_of_zero_pass",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "spawn-worker-selections",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_files_spawn_subset",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "cache-explicit-rebuild",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_cli_rebuild_removes_stale_cache_before_executing",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "data-json-and-jsonl",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_dataloader_layout.py",
+      "test_case": "test_full_discovery_with_one_loader_and_data_fixtures",
+      "test_sha256": "f6fa98d8cd710b62b7ae1b5143864a1a84452b7cb44329021a8b8019969c3e9a",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "allowed-loader-only-test-layout",
+      "producer": "src/rqgtest/discovery/collect.py",
+      "producer_sha256": "5869854fbb19d2ecc153fbeb83d318f09ea8ff26b42d3af59aae6627e8486c39",
+      "independent_test": "tests/test_dataloader_layout.py",
+      "test_case": "test_loader_only_module_is_allowed_as_non_executable",
+      "test_sha256": "f6fa98d8cd710b62b7ae1b5143864a1a84452b7cb44329021a8b8019969c3e9a",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "stateful-receiver-kwargs",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_stateful_receiver_kwargs",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "stateful-expected-error-continued",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_core_contract.py",
+      "test_case": "test_mixed_exception_and_return",
+      "test_sha256": "60a663a8f4926e2433c8a0fb2d43ac1a9f06f7801d4cb9b55dffe606b9b22a8d",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "async-factory",
+      "producer": "src/rqgtest/core/unit.py",
+      "producer_sha256": "29b364d420e369cc02e36aa30e5e5e43244a000ab89c083e184b2187559b771a",
+      "independent_test": "tests/test_async_execution.py",
+      "test_case": "test_async_factory_preserves_loop",
+      "test_sha256": "0d87d94762d1578e7b878721b48f9ae8aa6f506a77ca072c3bd8ae8b50247178",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "empty-iterator-is-invalid",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_empty_and_truncated_pickle",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "nonpreprocessed-loader",
+      "producer": "src/rqgtest/data/loader.py",
+      "producer_sha256": "a8f4afa5786df4ec05fa596cb2f749d96434dbbbab2a5f4661eca3ff7700da6c",
+      "independent_test": "tests/test_cache_pickle.py",
+      "test_case": "test_no_implicit_preprocessing_and_file_only",
+      "test_sha256": "4907918e912f82d52387cba837779798df259e11b577045ac64066ef1551b384",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "whole-run-invalid-ledger",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_ledger_preservation.py",
+      "test_case": "test_partial_observations_and_worker_death_are_reported",
+      "test_sha256": "b33d4e2432d8559819b4aea023de2373f37e895abe2a2b6f60898abdf140e01c",
+      "required_verdict": "PASS"
+    },
+    {
+      "id": "file-and-case-subset",
+      "producer": "src/rqgtest/run.py",
+      "producer_sha256": "e18e3b58ed7cb15eb0ac672bfa6dcdf0e9f5cc8b1673b55cde154ab5101eac7a",
+      "independent_test": "tests/test_cli_discovery.py",
+      "test_case": "test_files_case_subset",
+      "test_sha256": "ff36a94d077d07e61dd57e5a9db34ea453623717313cf60e117b012b6b756359",
+      "required_verdict": "PASS"
+    }
+  ]
+}

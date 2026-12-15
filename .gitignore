@@ -11,7 +11,7 @@ __pycache__/
 /offline/
 /maintainer/development/validation/
 /target/
-/rqg/graph/target/
+/runtime/rqggraph/target/
 node_modules/
 /build/
 /dist/
@@ -66,4 +66,3 @@ node_modules/
 /CURRENT.mbox
 /CURRENT-OVERLAY.zip
 
-# rqgtest is an independently released Python package; no source copy is vendored here.

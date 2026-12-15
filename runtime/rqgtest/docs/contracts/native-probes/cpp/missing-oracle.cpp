@@ -1,0 +1,8 @@
+#include "contract.hpp"
+int add(int a,int b){return a+b;}
+struct Missing : rqgtest_probe::TestCase<Missing,int,int,int>{
+ auto get_enterpoint(){return &add;}
+ auto get_input_data(){return std::vector<std::tuple<int,int>>{{2,3}};}
+ auto get_output_data(){return std::vector<int>{5};}
+};
+int main(){Missing c; auto r=Missing::run(c); return r.size();}

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import importlib
 import importlib.metadata
 import json
 import os
@@ -12,9 +10,6 @@ import signal
 import shutil
 import subprocess
 import sys
-import tempfile
-import urllib.error
-import urllib.request
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -62,9 +57,9 @@ def _read_lock(bundle: Path) -> dict[str, object]:
     registry = payload["registry"]
     if type(registry) is not dict or set(registry) != {"python", "node"}:
         raise RuntimeError("runtime dependencies lock 缺少 registry 地址。")
-    external_wheels = _python_wheel_entries(payload)
-    if "rqgtest" not in external_wheels:
-        raise RuntimeError("runtime dependencies lock 必须固定独立 rqgtest Wheel。")
+    sdk = payload["python_wheels"]["rqgtest"]
+    if not sdk["files"] or not sdk["version"]:
+        raise RuntimeError("缺少 rqgtest 的版本或源码清单。")
     return payload
 
 
@@ -266,132 +261,6 @@ def _ensure_tree_sitter_grammars(settings: BootstrapSettings) -> None:
             "Tree-sitter grammar 预下载失败或缓存不完整；拒绝启动多语言 QG 扫描。"
         )
     _log("Tree-sitter grammar cache preparation completed.")
-
-
-def _python_wheel_entries(lock: dict[str, object]) -> dict[str, dict[str, str]]:
-    """Validate fixed external wheel identities that are not vendored in RQG."""
-    raw = lock.get("python_wheels")
-    if type(raw) is not dict:
-        raise RuntimeError("dependencies.lock.json python_wheels 字段非法。")
-    entries: dict[str, dict[str, str]] = {}
-    required = {"version", "filename", "url", "sha256", "module", "symbol"}
-    for name, value in sorted(raw.items()):
-        if (
-            type(name) is not str
-            or not name
-            or type(value) is not dict
-            or set(value) != required
-            or any(type(value[key]) is not str or not value[key] for key in required)
-        ):
-            raise RuntimeError(f"外部 Python Wheel 锁定项非法: {name!r}")
-        if not value["url"].startswith("https://"):
-            raise RuntimeError(f"外部 Python Wheel 必须使用 HTTPS: {name}")
-        digest = value["sha256"]
-        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-            raise RuntimeError(f"外部 Python Wheel SHA256 非法: {name}")
-        filename = value["filename"]
-        if (
-            Path(filename).name != filename
-            or "\\" in filename
-            or not filename.endswith(".whl")
-        ):
-            raise RuntimeError(f"外部 Python Wheel 文件名非法: {name}")
-        entries[name] = value
-    return entries
-
-
-def _external_python_ready(name: str, spec: dict[str, str]) -> bool:
-    """Require the exact installed package version and its declared public symbol."""
-    try:
-        installed_version = importlib.metadata.version(name)
-    except importlib.metadata.PackageNotFoundError:
-        return False
-    if installed_version != spec["version"]:
-        return False
-    try:
-        module = importlib.import_module(spec["module"])
-    except ImportError:
-        return False
-    return callable(getattr(module, spec["symbol"], None))
-
-
-def _download_external_wheel(spec: dict[str, str], destination: Path) -> Path:
-    """Download one bounded HTTPS wheel and verify its pinned SHA256 before install."""
-    request = urllib.request.Request(
-        spec["url"], headers={"User-Agent": "RepositoryQualityGuard/0.22.7"}
-    )
-    digest = hashlib.sha256()
-    total = 0
-    try:
-        with urllib.request.urlopen(
-            request, timeout=_EXTERNAL_WHEEL_TIMEOUT_SECONDS
-        ) as response:
-            final_url = response.geturl()
-            if not final_url.startswith("https://"):
-                raise RuntimeError("外部 Python Wheel 下载发生非 HTTPS 跳转。")
-            content_length = response.headers.get("Content-Length")
-            if content_length is not None:
-                try:
-                    declared_size = int(content_length)
-                except ValueError as error:
-                    raise RuntimeError(
-                        "外部 Python Wheel Content-Length 非法。"
-                    ) from error
-                if declared_size < 0 or declared_size > _EXTERNAL_WHEEL_MAX_BYTES:
-                    raise RuntimeError("外部 Python Wheel 超过允许大小。")
-            with destination.open("wb") as stream:
-                while chunk := response.read(64 * 1024):
-                    total += len(chunk)
-                    if total > _EXTERNAL_WHEEL_MAX_BYTES:
-                        raise RuntimeError("外部 Python Wheel 超过允许大小。")
-                    digest.update(chunk)
-                    stream.write(chunk)
-    except (OSError, urllib.error.URLError, TimeoutError) as error:
-        destination.unlink(missing_ok=True)
-        raise RuntimeError(f"外部 Python Wheel 下载失败: {error}") from error
-    if total == 0 or digest.hexdigest() != spec["sha256"]:
-        destination.unlink(missing_ok=True)
-        raise RuntimeError("外部 Python Wheel SHA256 不匹配。")
-    return destination
-
-
-def _install_external_python(
-    lock: dict[str, object], settings: BootstrapSettings
-) -> None:
-    """Install independently released Python runtime packages without vendoring wheels."""
-    for name, spec in _python_wheel_entries(lock).items():
-        if _external_python_ready(name, spec):
-            _log(f"独立 Python 包已就绪: {name}=={spec['version']}")
-            continue
-        if settings.offline_only:
-            raise RuntimeError(
-                f"缺少锁定的独立 Python 包 {name}=={spec['version']}；离线模式禁止下载。"
-            )
-        _log(f"正在下载并校验独立 Python 包: {name}=={spec['version']}")
-        with tempfile.TemporaryDirectory(prefix=f"{name}-wheel-") as directory:
-            wheel = _download_external_wheel(spec, Path(directory) / spec["filename"])
-            installed = _run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "--disable-pip-version-check",
-                    "--no-index",
-                    "--no-deps",
-                    "--force-reinstall",
-                    str(wheel),
-                ],
-                environment=settings.environment,
-                timeout=180,
-            )
-            if not installed:
-                raise RuntimeError(f"独立 Python 包安装失败: {name}=={spec['version']}")
-        importlib.invalidate_caches()
-        if not _external_python_ready(name, spec):
-            raise RuntimeError(
-                f"独立 Python 包安装后身份校验失败: {name}=={spec['version']}"
-            )
 
 
 def _run(
@@ -771,7 +640,14 @@ def prepare_runtime_dependencies(
         lock = _read_lock(bundle)
         _install_python(bundle, lock, resolved)
         _ensure_tree_sitter_grammars(resolved)
-        _install_external_python(lock, resolved)
+        from runtime.src.sdk_install import ensure_sdk, sdk_ready
+
+        if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
+            if resolved.offline_only:
+                raise RuntimeError("离线运行前请先安装锁定版本的 rqgtest。")
+            ensure_sdk(bundle)
+            if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
+                raise RuntimeError("rqgtest 安装后版本或协议不匹配。")
         node_modules = _install_node(bundle, lock, resolved)
         if prune_managed:
             managed = None

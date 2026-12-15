@@ -1,0 +1,25 @@
+{
+  "protocol_version": "rqgtest/result/v1",
+  "executor": "rqgtest",
+  "language": "java",
+  "target": "serviceA",
+  "environment": {
+    "runtime": "JVM sample artifact",
+    "platform": "linux/x86_64",
+    "compiler": "fixture only — no actual native SDK execution"
+  },
+  "passed": 1,
+  "total": 1,
+  "succeeded": true,
+  "invalid": null,
+  "samples": [
+    {
+      "name": "AddCase[1]",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "case_sha256": {
+    "serviceA/src/test/java/AddCase.java": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}

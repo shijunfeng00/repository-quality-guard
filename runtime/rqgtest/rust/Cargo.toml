@@ -1,0 +1,12 @@
+[package]
+name = "rqgtest"
+version = "0.3.2"
+edition = "2021"
+description = "Native Rust contract and controlled TestCase execution for rqgtest"
+license = "MIT"
+include = ["src/**", "build.rs", "README.md", "LICENSE"]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]

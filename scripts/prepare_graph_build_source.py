@@ -41,8 +41,8 @@ def prepare_build_source(
             raise ValueError(f"source SHA256 mismatch or invalid file: {relative}")
         entries[relative] = expected
     required = {
-        "rqg/graph/Cargo.toml", "rqg/graph/Cargo.lock",
-        "rqg/graph/crates/workspace-hack/build.rs",
+        "runtime/rqggraph/Cargo.toml", "runtime/rqggraph/Cargo.lock",
+        "runtime/rqggraph/crates/workspace-hack/build.rs",
     }
     if not required <= entries.keys():
         raise ValueError("source manifest lacks the Cargo and workspace-hack build inputs")
@@ -50,7 +50,7 @@ def prepare_build_source(
     records: list[dict[str, object]] = []
     changes: list[tuple[Path, int, int, int]] = []
     for relative, expected in sorted(entries.items()):
-        if not relative.startswith("rqg/graph/"):
+        if not relative.startswith("runtime/rqggraph/"):
             continue
         path, cached = source / relative, cache_source / relative
         stamp = path.stat()
@@ -109,7 +109,7 @@ def prepare_build_source(
         "schema": "rqg-build-source-preparation-v1",
         "mode": "applied" if apply else "dry-run",
         "source": str(source), "cache_source": str(cache_source),
-        "cargo_manifest_path": str(cache_source / "rqg/graph/Cargo.toml"),
+        "cargo_manifest_path": str(cache_source / "runtime/rqggraph/Cargo.toml"),
         "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "verified_files": len(entries), "mtime_reuse_files": len(changes),
         "files": records,

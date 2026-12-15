@@ -12,9 +12,9 @@ import hashlib
 from typing import Any
 
 from .llvm_source_evidence import observe_clang_llvm_source
-from .java_native_provider import observe_java_compilation
-from .java_semantic_provider import observe_java_semantics
-from .go_semantic_provider import observe_go_semantics
+from .providers.java_native import observe_java_compilation
+from .providers.java_semantic import observe_java_semantics
+from .providers.go import observe_go_semantics
 from .syntax_projection import SyntaxFact
 from .cpp_build_contract import TranslationUnitBuildSpec
 from .topology_facts import RelationNode
@@ -225,7 +225,7 @@ def link_c_compiler_source(
         Compiler observations and source-bound graph edges. An indirect call
         receives no guessed target; source-resolved direct calls only are linked.
     """
-    from .c_native_provider import observe_c_translation_unit
+    from .providers.c import observe_c_translation_unit
 
     observed = observe_c_translation_unit(graph.snapshot, spec, trusted_compile)
     if observed["status"] != "C_AST_VERIFIED":
@@ -527,7 +527,7 @@ def link_rust_semantic_source(
     Returns:
         Compiler/analyzer evidence with local reference edges, if proven.
     """
-    from .rust_semantic_provider import observe_rust_semantics
+    from .providers.rust import observe_rust_semantics
 
     observed = observe_rust_semantics(graph.snapshot, trusted_compile, features)
     if observed["status"] != "RUST_SEMANTIC_VERIFIED":

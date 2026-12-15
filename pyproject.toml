@@ -1,4 +1,3 @@
-# rqgtest is an independently released Python runtime dependency; no source copy is vendored here.
 [tool.repo_quality_guard]
 # 这些模块的真实消费者为测试输入、协议夹具和独立 Oracle；仍完整执行测试质量检查。
 test_roots = ["test_support"]
@@ -14,7 +13,7 @@ exclude = [
     "maintainer/**",
     # 固定测试项目由 Corpus manifest 和 Rust harness 消费，属于输入数据。
     # 父仓自审不分析这些数据；测试复制为独立目标后按该目标配置正常审计。
-    "qg-corpus/**", "rqg/graph/tests/fixtures/**",
+    "tests/cases/qg/**", "runtime/rqggraph/tests/fixtures/**",
     # Bifrost is vendored third-party source, not RQG-owned source.
-    "rqg/graph/crates/**",
+    "runtime/rqggraph/crates/**",
 ]

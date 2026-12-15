@@ -12,13 +12,7 @@ Python 3.10+ 单元测试框架。测试类声明真实入口、输入和独立�
 
 ## 安装与运行
 
-RQGTest 独立发布，不再复制到 RQG 源码树或由 RQG 构建 Wheel。当前未确认该版本已发布到 PyPI，因此开发环境使用固定 GitHub Release Wheel：
-
-```bash
-python -m pip install "https://github.com/shijunfeng00/rqgtest/releases/download/v0.3.2/rqgtest-0.3.2-py3-none-any.whl"
-```
-
-Wheel SHA256：`1e839393f8c41e608b7b964a53c592123209287f9eed3934b04ee53fdb3a34e9`。RQG Runtime 通过 `runtime/dependencies.lock.json` 固定版本、下载地址和 SHA256，并在安装前验证 Wheel；RQG 仓库不携带该 Wheel。
+在 RQG 仓库根目录激活虚拟环境，执行 `python scripts/install_source.py`。只安装测试框架时使用 `python -m pip install ./runtime/rqgtest`。两种方式均使用本仓库内的 Python 包源码。
 
 项目目录：
 
@@ -27,7 +21,7 @@ project/
 ├── calculator.py
 └── tests/
     ├── test_calculator.py
-    └── cases/                  # 可选的 JSON/JSONL/CSV/Pickle 测试数据
+    └── cases/                  # 测试数据与源码样本，不作为 Case 模块加载
 ```
 
 `calculator.py`：
@@ -130,7 +124,7 @@ class CalculatorSequenceCase(StatefulTestCase):
         return expected == actual
 ```
 
-实例方法和异步入口的可运行示例见 [RQGTest 独立仓库 README](https://github.com/shijunfeng00/rqgtest)。
+实例方法和异步入口的可运行示例见 同仓库 `runtime/rqgtest/examples/quickstart`。
 
 输入和预期数据可由 `JSONDataLoader`、`JSONLDataLoader`、`CSVDataLoader`、`PickleDataLoader` 读取 JSON、JSONL、CSV 或可信的单文件 Pickle 序列化记录；Loader 原样输出记录，不自动展开记录内部列表或字典。只接受明确的文件路径，不扫描目录。可选 `preprocessing(source, output)` 由具体项目定义，按需生成 `tests/cases/.cache/` 缓存；输入、预期组数必须相等。
 
@@ -162,7 +156,7 @@ python -m rqgtest.run --help                             # 其他选项
 
 定向选择只加载所选文件，并完整检查被选文件；全量运行严格检查整个测试目录。空匹配、无效合同、输入预期不等长均失败。报告包含 PASS、FAIL、INVALID 及样本结果；源码运行期间被修改则标记 INVALID。
 
-异步入口：`TestCase` 和 `StatefulTestCase` 自动等待 `async def` 返回的 Awaitable，支持同步/异步 Case 混跑，不需要 `is_async` 或新基类。Stateful 的异步状态操作共享事件循环，详情见 [RQGTest 独立仓库 README](https://github.com/shijunfeng00/rqgtest)。
+异步入口：`TestCase` 和 `StatefulTestCase` 自动等待 `async def` 返回的 Awaitable，支持同步/异步 Case 混跑，不需要 `is_async` 或新基类。Stateful 的异步状态操作共享事件循环，详情见 同仓库 `runtime/rqgtest/examples/quickstart`。
 
 ## 行为协议
 
@@ -182,10 +176,10 @@ python -m rqgtest.run --help                             # 其他选项
 
 同一规则至少准备一个应报和一个不应报的样本。两者都符合预期才算通过。未分析的样本不能充当真阴性。
 
-RQG 使用 `qg-corpus/<language>/` 中的源码项目和 `tests/test_qg_corpus.py` 中的语言 Case。通过公开 Audit 的 `--json-output` 比对规则编号、证据、覆盖范围与报告。图算法和执行器协议分别在 Graph 和 rqgtest 自己的测试中验证。
+RQG 使用 `tests/cases/qg/<language>/` 中的源码项目和 `tests/test_qg_corpus.py` 中的语言 Case。通过公开 Audit 的 `--json-output` 比对规则编号、证据、覆盖范围与报告。图算法和执行器协议分别在 Graph 和 rqgtest 自己的测试中验证。
 
 ## 其他语言与 SDK 安装
 
-在 rqgtest 源码根目录可用 `python -m pip install .`。Python、C、C++、Java、JavaScript、TypeScript、Go 和 Rust 的入口及最小示例见 rqgtest 仓库的 `docs/languages/README.md`。测试数据由项目提供，运行时版本以目标项目的依赖锁为准。
+在 rqgtest 源码根目录可用 `python -m pip install .`。Python、C、C++、Java、JavaScript、TypeScript、Go 和 Rust 的入口及最小示例见 `runtime/rqgtest/` 下的 `docs/languages/README.md`。测试数据由项目提供，运行时版本以目标项目的依赖锁为准。
 
 独立 SDK 另有按语言安装的工具。从 SDK 根目录运行 `bash install.sh --project /path/to/project --doctor` 检查工具链。使用独立下载的 SDK 介质时，可运行 `bash install.sh --project /path/to/project --language cpp --offline /path/to/bundle`。Windows 使用 `install.ps1`。这些命令不要求 RQG 仓库自带任何离线依赖。

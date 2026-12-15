@@ -1,0 +1,25 @@
+{
+  "protocol_version": "rqgtest/result/v1",
+  "executor": "rqgtest",
+  "language": "cpp",
+  "target": "serviceB",
+  "environment": {
+    "runtime": "C++ sample artifact",
+    "platform": "linux/x86_64",
+    "compiler": "fixture only — no actual native SDK execution"
+  },
+  "passed": 1,
+  "total": 1,
+  "succeeded": true,
+  "invalid": null,
+  "samples": [
+    {
+      "name": "AddCase[1]",
+      "status": "PASS",
+      "detail": ""
+    }
+  ],
+  "case_sha256": {
+    "serviceB/tests/add_case.cpp": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  }
+}

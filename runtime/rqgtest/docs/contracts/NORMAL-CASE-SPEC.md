@@ -1,0 +1,7 @@
+# Independent Case invocation sequence (SPEC-04)
+
+Python v0.2.4 accepts a single invocation (positional tuple `(args,)` or explicit `(args, kwargs)`) with a scalar oracle, or an iterable of invocations paired one-for-one with an independent iterable of expected values. Language-native SDKs may use type-safe tuple/record input rows rather than Python's `(args, kwargs)` representation. Source: `core/unit.py:64-150`, `case.py:91-105`; tests: `test_core_contract.py:test_instance`, `test_discard_extra_oracle_is_invalid`, `test_public_semantics_12.py:test_11_input_iterator_error_retains_previous_results`.
+
+Required cases: (1) one sample; (2) multiple independent samples in order; (3) lazy input and oracle streams; (4) empty stream is not successful; (5) unequal stream lengths -> INVALID while previous sample observations remain; (6) iterator throws -> INVALID with partial ledger; (7) max_samples exceeded -> INVALID, preserving prior results; (8) target exception -> FAIL unless explicitly expected. No 'skip remaining' silent behavior and no inferred oracle computed from the production entrypoint.
+
+Native SDKs must preserve equivalent externally observable ledger semantics, but may use native iterators/ranges. Where a language requires collection materialization, this limitation needs a true bounded/partial-execution test and a precise capability declaration; do not silently claim lazy streaming support.

@@ -1,0 +1,18 @@
+{
+  "protocol_version": "rqgtest/result/v1",
+  "executor": "rqgtest",
+  "language": "python",
+  "target": "pkg/tests/test_x.py",
+  "environment": {
+    "runtime": "CPython 3.13",
+    "platform": "linux/x86_64"
+  },
+  "passed": 0,
+  "total": 0,
+  "succeeded": true,
+  "invalid": null,
+  "samples": [],
+  "case_sha256": {
+    "tests/test_x.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

@@ -1336,7 +1336,7 @@ def _scan_target_impl(
     # every supported deployment. Explicit activation must fail visibly on an
     # incomplete toolchain; never silently downgrade to name-based inference.
     if checker is not None:
-        from .python_compiler_provider import (
+        from .providers.python_compiler import (
             certified_static_call_mismatches,
         )
         from .compiler_contracts import (

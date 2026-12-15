@@ -130,11 +130,9 @@ Agent 宣布修改已经验证
 
 ---
 
-
 **Agent 不能只说“完成了”。它必须拿出可以重新验证的证据。**
 
 ---
-
 
 ## 这正是 Repository Quality Guard 要解决的问题
 
@@ -403,7 +401,6 @@ Profile 解决的是**这个项目要把某条规则管得多严**；`references
 ```python
 from runtime.src.profile_api import CallableContract, QualityGuardProfile
 
-
 class Profile(QualityGuardProfile):
     name = "my-project"
 
@@ -479,17 +476,13 @@ python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --d
 python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
 ```
 
-脚本复用版本与协议匹配的 rqgtest。缺失时依次查找 packages/rqgtest、../rqgtest、../rqgtest-0.3.2-docs.bundle，均无时从独立 Git 仓库获取固定提交，在临时目录生成 wheel。显式 --rqgtest-source 可指定可信源码。已有 Graph 通过命令能力检查后复用，缺失时用 Cargo 构建带 flow 的调试版。升级 Graph 源码后用 --rebuild-graph 强制更新，若指定过 RQG_GRAPH_CLI 请同步调整。开发安装不替代平台发行清单。默认 Trace 上下游各 5 层，--depth 3 查看各 3 层，--full 展开证明。
-
-开发 ZIP 解压后同级的 rqgtest/ 只提供独立 Python SDK 构建源码。请保留它和 repository-quality-guard/ 的相对位置，在后者内执行安装命令。两个目录中的代码均需来自可信来源。单独 Git 克隆时可以自行提供该目录，或使用有访问权限的独立 SDK 仓库。普通用户无需恢复维护者缓存。首次安装从 PyPI、npm、crates.io 和 Tree-sitter 官方 GitHub Release 下载依赖。语法库按平台校验后写入用户缓存。
-
-也可在同一虚拟环境和仓库根目录用 npx 调用安装程序。此命令使用本机 Python 和 Cargo 准备开发环境。向其他项目部署封存包请使用上面的 `--bundle` 模式。
+脚本从 `runtime/rqgtest` 现场构建 wheel，从 `runtime/rqggraph` 构建 Graph。已安装且兼容的工具会被复用。升级原生源码后可用 `python scripts/install_source.py --rebuild-graph` 重建。也可以从本仓库根目录运行以下命令。
 
 ```sh
 npx --yes --package=. rqg-bootstrap --source .
 ```
 
-在被审计项目根目录启动时，S 指向已解压的可信 RQG 主仓库绝对路径。保留同级 rqgtest 目录并激活独立虚拟环境。缺少 Graph 时，安装器通过 Git 从 GitHub 获取固定的 Bifrost 提交，在临时目录裁剪、应用补丁并校验源码，再调用 Cargo。首次安装需要联网和足够的临时磁盘空间。无需将 RQG 写入被审计项目。
+在被审计项目根目录启动时，S 指向已解压的可信 RQG 主仓库绝对路径。激活独立虚拟环境。缺少 Graph 时，安装器通过 Git 从 GitHub 获取固定的 Bifrost 提交，在临时目录裁剪、应用补丁并校验源码，再调用 Cargo。首次安装需要联网和足够的临时磁盘空间。无需将 RQG 写入被审计项目。
 
 ```sh
 npx --yes --package="$S" rqg-bootstrap --source "$S"

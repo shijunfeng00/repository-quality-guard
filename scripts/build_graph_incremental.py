@@ -101,7 +101,7 @@ def git_output(root: Path, *arguments: str) -> str:
 
 def verify_bifrost_tree(root: Path) -> dict[str, str]:
     """校验当前仓库中固定的 Bifrost 源树和逐文件来源清单。"""
-    relative = "rqg/graph/crates"
+    relative = "runtime/rqggraph/crates"
     inventory = root / "maintainer/development/BIFROST-OVERLAY.json"
     info = json.loads(inventory.read_text(encoding="utf-8"))
     if (info["base_commit"] != EXPECTED_BIFROST_GITLINK
@@ -203,7 +203,7 @@ def main() -> int:
         parser.error("--jobs must be a positive integer")
 
     root = Path(__file__).resolve().parents[1]
-    graph = root / "rqg" / "graph"
+    graph = root / "runtime" / "rqggraph"
     target_dir = Path(args.target_dir).expanduser().resolve()
     lock = graph / "Cargo.lock"
     if not lock.is_file() or sha256(lock) != EXPECTED_LOCK_SHA256:
@@ -281,7 +281,7 @@ def main() -> int:
         "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS",
     }
     print("RQG-SOURCE:", rqg_head, "tree", rqg_tree, "tracked-dirty", rqg_dirty, flush=True)
-    print("BIFROST-RECIPE:", git_output(root, "rev-parse", "HEAD:rqg/graph/crates"), "HEAD/index match", flush=True)
+    print("BIFROST-RECIPE:", git_output(root, "rev-parse", "HEAD:runtime/rqggraph/crates"), "HEAD/index match", flush=True)
     print("BIFROST-OVERLAY:", json.dumps(overlay, sort_keys=True), flush=True)
     if args.bifrost_overlay_manifest is not None:
         print("BIFROST-OVERLAY-MANIFEST-SHA256:", sha256(args.bifrost_overlay_manifest), flush=True)

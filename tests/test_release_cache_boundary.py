@@ -57,7 +57,7 @@ class ReleaseGraphCacheBoundaryCase(TestCase):
                 ("packaging-case/cache/source.py", b"ANSWER = 42\n"),
                 ("packaging-case/source.db", b"required source data\n"),
                 (
-                    "rqg/graph/crates/bifrost-core/migrations/cache/packaging-case.sql",
+                    "runtime/rqggraph/crates/bifrost-core/migrations/cache/packaging-case.sql",
                     b"CREATE TABLE required_source (id INTEGER);\n",
                 ),
             ):
@@ -79,7 +79,7 @@ class ReleaseGraphCacheBoundaryCase(TestCase):
                 "packaging-case/.bifrost/project.toml": b'project = "nested"\n',
                 "packaging-case/cache/source.py": b"ANSWER = 42\n",
                 "packaging-case/source.db": b"required source data\n",
-                "rqg/graph/crates/bifrost-core/migrations/cache/packaging-case.sql": (
+                "runtime/rqggraph/crates/bifrost-core/migrations/cache/packaging-case.sql": (
                     b"CREATE TABLE required_source (id INTEGER);\n"
                 ),
             },
@@ -88,8 +88,8 @@ class ReleaseGraphCacheBoundaryCase(TestCase):
                 "metadata/MANIFEST.sha256",
                 "metadata/RELEASE.lock",
                 "profiles/qg-example-profile/profile.json",
-                "rqg/graph/Cargo.lock",
-                "rqg/graph/crates/bifrost-core/Cargo.toml",
+                "runtime/rqggraph/Cargo.lock",
+                "runtime/rqggraph/crates/bifrost-core/Cargo.toml",
                 ".git/HEAD",
             ),
         }

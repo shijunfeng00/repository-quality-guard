@@ -1,0 +1,22 @@
+plugins { id 'java-library'; id 'maven-publish' }
+group = 'dev.rqgtest'
+version = '0.3.2'
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+repositories { mavenLocal(); mavenCentral() }
+dependencies {
+    api 'dev.rqgtest:rqgtest-java:0.3.2'
+    api 'org.junit.jupiter:junit-jupiter-api:5.11.4'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+publishing { publications { rqgtest(MavenPublication) { from components.java } } }
+
+tasks.named('test', Test) {
+    useJUnitPlatform {
+        if (project.hasProperty('negative')) {
+            includeTags 'negative-rqgtest'
+        } else {
+            excludeTags 'negative-rqgtest'
+        }
+    }
+}

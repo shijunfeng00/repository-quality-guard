@@ -97,7 +97,7 @@ jobs:
           from pathlib import Path
           from scripts.build_graph_incremental import EXPECTED_LOCK_SHA256, sha256, verify_bifrost_tree
           root = Path.cwd()
-          if sha256(root / "rqg/graph/Cargo.lock") != EXPECTED_LOCK_SHA256:
+          if sha256(root / "runtime/rqggraph/Cargo.lock") != EXPECTED_LOCK_SHA256:
               raise SystemExit("Cargo.lock 摘要不一致")
           print(len(verify_bifrost_tree(root)))
           END
@@ -109,12 +109,12 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ${{ env.CARGO_TARGET_DIR }}
-          key: rqg-${{ matrix.target }}-rust1991-generic-fat3-cgu1-${{ hashFiles('rqg/graph/Cargo.lock', 'rqg/graph/Cargo.toml', 'maintainer/development/BIFROST-OVERLAY.json', 'rqg/graph/src/**/*.rs') }}
+          key: rqg-${{ matrix.target }}-rust1991-generic-fat3-cgu1-${{ hashFiles('runtime/rqggraph/Cargo.lock', 'runtime/rqggraph/Cargo.toml', 'maintainer/development/BIFROST-OVERLAY.json', 'runtime/rqggraph/src/**/*.rs') }}
           restore-keys: |
             rqg-${{ matrix.target }}-rust1991-generic-fat3-cgu1-
 
       - name: 还原并验证 Bifrost
-        run: python rqg/graph/crates/restore.py "$RQG_RUN_ROOT/graph"
+        run: python runtime/rqggraph/crates/restore.py "$RQG_RUN_ROOT/graph"
 
       - name: 构建前记录实际身份
         run: |
@@ -193,7 +193,7 @@ jobs:
           python -m maintainer.verify_graph_installation \
             --bundle "$RQG_CANDIDATE" --binary "$RQG_GRAPH_CLI" \
             --manifest "$RQG_RESULTS/rqg-graph-$CARGO_BUILD_TARGET.json" --manifest-sha256 "$manifest_sha" \
-            --work-root "$RQG_RUN_ROOT/installation" --output "$RQG_RESULTS/n12-current-cli.json"
+            --work-root "$RQG_RUN_ROOT/installation" --output "$RQG_RESULTS/graph-installation.json"
 
       - name: 验证后整理平台资产
         run: |
@@ -209,7 +209,7 @@ jobs:
           name = "rqg-graph-" + os.environ["CARGO_BUILD_TARGET"] + (".exe" if os.name == "nt" else "")
           asset = root / name
           shutil.copy2(binary, asset)
-          receipt = json.loads((root / "n12-current-cli.json").read_text(encoding="utf-8"))
+          receipt = json.loads((root / "graph-installation.json").read_text(encoding="utf-8"))
           if receipt.get("status") != "PASS":
               raise SystemExit("安装验收未通过，不能登记支持平台")
           rows = []

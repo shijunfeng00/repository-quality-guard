@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.16)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" RQGTEST_SDK_VERSION LIMIT_COUNT 1)
+string(REGEX REPLACE "-.*$" "" RQGTEST_VERSION_CORE "${RQGTEST_SDK_VERSION}")
+project(rqgtest VERSION "${RQGTEST_VERSION_CORE}" LANGUAGES NONE)
+
+if(RQGTEST_BUILD_TESTS)
+  enable_testing()
+endif()
+add_subdirectory(native)

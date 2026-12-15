@@ -165,8 +165,6 @@ def _copy_agents_tree(bundle: Path, target: Path) -> None:
         if Path(directory).resolve() == bundle.resolve():
             ignored.update(
                 {
-                    "rqg",
-                    "qg-corpus",
                     "test_support",
                     "bootstrap",
                     "package.json",
@@ -174,6 +172,8 @@ def _copy_agents_tree(bundle: Path, target: Path) -> None:
                     ".bifrost",
                 }
             )
+        if Path(directory).resolve() == (bundle / "runtime").resolve():
+            ignored.update({"rqggraph", "rqgtest"})
         if Path(directory).resolve() == (bundle / "scripts").resolve():
             ignored.update(
                 {
@@ -453,9 +453,9 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
             str(bundle),
             "rev-parse",
             f"{build_head}^{{tree}}",
-            f"{build_head}:rqg/graph",
-            "HEAD:rqg/graph",
-            "HEAD:rqg/graph/crates",
+            f"{build_head}:runtime/rqggraph",
+            "HEAD:runtime/rqggraph",
+            "HEAD:runtime/rqggraph/crates",
         ],
         env=environment,
         capture_output=True,
@@ -477,7 +477,7 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
     if values[1] != values[2]:
         raise RuntimeError("graph asset was built from different Graph source inputs")
     cargo_lock = hashlib.sha256(
-        (bundle / "rqg/graph/Cargo.lock").read_bytes()
+        (bundle / "runtime/rqggraph/Cargo.lock").read_bytes()
     ).hexdigest()
     if record.get("cargo_lock_sha256") != cargo_lock:
         raise RuntimeError("graph manifest Cargo.lock SHA256 mismatch")
@@ -493,7 +493,7 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
             "--ignore-submodules=all",
             "HEAD",
             "--",
-            "rqg/graph",
+            "runtime/rqggraph",
         ],
         env=environment,
         capture_output=True,

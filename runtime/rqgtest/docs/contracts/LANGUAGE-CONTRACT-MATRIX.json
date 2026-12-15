@@ -1,0 +1,222 @@
+{
+  "schema": "rqgtest/language-contract-matrix/v1",
+  "source_baseline": "0.2.4",
+  "unsupported_executable_backends": [
+    "css",
+    "html"
+  ],
+  "minimum_compulsory_fields": [
+    "standard_case",
+    "stateful_case",
+    "controlled_invocation",
+    "independent_oracle",
+    "nonempty_execution",
+    "partial_ledger",
+    "scope_selection",
+    "source_identity",
+    "typed_or_checked_contract",
+    "real_failures"
+  ],
+  "languages": {
+    "python": {
+      "type_contract": "ABC + _DirectLeafMeta",
+      "runner": "CPython TestUnit, ProcessPoolExecutor",
+      "native_dispatch": "pytest optional for self-test only",
+      "special_behavior": "asyncio; kwargs; Pickle retained",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "MANDATORY",
+        "python_pickle_loader": "MANDATORY",
+        "python_asyncio_loop": "MANDATORY",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "EXISTING_BASELINE_NOT_0.3.0_RELEASE"
+    },
+    "c": {
+      "type_contract": "C11 typed struct/function pointers",
+      "runner": "minimal C TestUnit",
+      "native_dispatch": "CTest",
+      "special_behavior": "exception N/A; typed status return",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "cpp": {
+      "type_contract": "templates + static contract",
+      "runner": "native templated TestUnit",
+      "native_dispatch": "CTest + optional GoogleTest",
+      "special_behavior": "exception; typed receiver",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "java": {
+      "type_contract": "generic abstract class + compile-time direct-parent check",
+      "runner": "native Java TestUnit",
+      "native_dispatch": "JUnit Jupiter",
+      "special_behavior": "exception; typed functional target",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "typescript": {
+      "type_contract": "generic abstract class; tsc",
+      "runner": "Node native TestUnit",
+      "native_dispatch": "Vitest",
+      "special_behavior": "Promise/throw",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "javascript": {
+      "type_contract": "class + checkJs/JSDoc gate",
+      "runner": "Node native TestUnit",
+      "native_dispatch": "Vitest",
+      "special_behavior": "Promise/throw; type gate required",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "go": {
+      "type_contract": "generic interface + compile assertion",
+      "runner": "native Go TestUnit",
+      "native_dispatch": "go test",
+      "special_behavior": "error return distinct from panic",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    },
+    "rust": {
+      "type_contract": "trait + associated types",
+      "runner": "native Rust TestUnit",
+      "native_dispatch": "Cargo/libtest",
+      "special_behavior": "Result::Err distinct from panic",
+      "capabilities": {
+        "standard_case": "MANDATORY",
+        "stateful_case": "MANDATORY",
+        "controlled_invocation": "MANDATORY",
+        "independent_oracle": "MANDATORY",
+        "nonempty_execution": "MANDATORY",
+        "partial_ledger": "MANDATORY",
+        "scope_selection": "MANDATORY",
+        "source_identity": "MANDATORY",
+        "typed_or_checked_contract": "MANDATORY",
+        "real_failures": "MANDATORY"
+      },
+      "runtime_variations": {
+        "python_kwargs": "NOT_APPLICABLE",
+        "python_pickle_loader": "NOT_APPLICABLE",
+        "python_asyncio_loop": "NOT_APPLICABLE",
+        "language_native_error_mapping": "ADAPTED"
+      },
+      "status": "PLANNED_NOT_IMPLEMENTED"
+    }
+  }
+}

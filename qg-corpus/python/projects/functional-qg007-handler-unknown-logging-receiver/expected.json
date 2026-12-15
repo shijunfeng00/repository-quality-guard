@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-unknown-logging-receiver",
+  "present": [
+    "QG007"
+  ],
+  "absent": []
+}

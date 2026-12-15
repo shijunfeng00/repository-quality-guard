@@ -20,10 +20,9 @@ _PROTECTED_ROOT_FILES = frozenset(
         "runtime/src/evidence_statistics.py",
         "scripts/git_hook_install.py",
         "references/RULES.md",
-        "references/AUDIT.md",
-        "references/CODING_GUIDE.md",
+        "references/TEST.md",
+        "references/develop_guide.md",
         "runtime/deploy.py",
-        "runtime/build_rqgtest.py",
         "runtime/profile_build.py",
         "requirements.txt",
         "runtime/dependencies.lock.json",
@@ -33,11 +32,11 @@ _PROTECTED_ROOT_FILES = frozenset(
     }
 )
 _PROTECTED_PREFIXES = (
+    "runtime/bin/",
     "runtime/src/",
     "maintainer/",
     "scripts/",
     "tests/",
-    "packages/rqgtest/",
     "runtime/contracts/",
     "templates/",
     "installed/",

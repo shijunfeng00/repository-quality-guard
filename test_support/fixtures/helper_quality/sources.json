@@ -1,0 +1,82 @@
+[
+  {
+    "label": "rag_before",
+    "repository": "rag-replay",
+    "commit": "7831d0a51d413101b9f453617607a395ac81d74f",
+    "path": "doc_parser/analysis_extraction.py",
+    "artifact": "rag_before.txt",
+    "git_blob": "a9f9d92c56cfd14fc03af6ecb32ebbfa001d42b7",
+    "sha256": "4216ea693bd9be863bdb2b53fc6fe47cd86725a92f33ff04aec49a7b765d4def",
+    "symbol": "admitted_call"
+  },
+  {
+    "label": "rag_after",
+    "repository": "rag-replay",
+    "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+    "path": "doc_parser/analysis_extraction.py",
+    "artifact": "rag_after.txt",
+    "git_blob": "41fdace7e055bedcaa3d0730d93d416b3a8865e3",
+    "sha256": "9d63cf1a2af680a9f959da43c7d914e4b0f1e4dfef0cb3cb589fdc537aea88c1",
+    "symbol": "page_worker"
+  },
+  {
+    "label": "validator",
+    "repository": "rag-replay",
+    "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+    "path": "llm/model_route.py",
+    "artifact": "validator.txt",
+    "git_blob": "bc864199bf727c0066575a11025266e1df632fa6",
+    "sha256": "182ff696b26f1a79c791b4d244e605b18714addf55eea8488ab08a51ac56e0d6",
+    "symbol": "_freeze_capabilities"
+  },
+  {
+    "label": "sql_hook",
+    "repository": "agent-legacy",
+    "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+    "path": "core/history/sql_executor.py",
+    "artifact": "sql_hook.txt",
+    "git_blob": "98445a365dea50a6fd7e05f4af0349b66d90a064",
+    "sha256": "9dacc37ecf221a94192a04c29619c20ed61dcd7d5e09d3f902640b8e5bb1fa57",
+    "symbol": "_sqlite_pragmas"
+  },
+  {
+    "label": "dispatch",
+    "repository": "slowjson",
+    "commit": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+    "path": "slowjson/dump_to_string_interface.hpp",
+    "artifact": "dispatch.txt",
+    "git_blob": "3f821749caf673e7f2c3551d4972de24e836640f",
+    "sha256": "66e8b4dcce992f274c64aa7dc75a013a7c5f78b08801ba0508eb28f8d6b6c8e2",
+    "symbol": "IDumpToString"
+  },
+  {
+    "label": "fixed_budget",
+    "repository": "rag-replay",
+    "commit": "355a74e1d27de582b481850de55d3b9e761e15f2",
+    "path": "llm/image.py",
+    "artifact": "fixed_budget.txt",
+    "git_blob": "3484961606d6a28cc2301817366ca3000018747f",
+    "sha256": "1b6eff36949968f51e09710022ba8d8c2091496369e8e941cd3894815a17a69e",
+    "symbol": "apply_precision"
+  },
+  {
+    "label": "sampling",
+    "repository": "rag-replay",
+    "commit": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+    "path": "llm/request_policy.py",
+    "artifact": "sampling.txt",
+    "git_blob": "5080f07a1c599b1a57c52d077f6900871c65acd6",
+    "sha256": "d5ef0da86d2a18e46c5f80b94c3b3fdf136303dc7c371b4a621ecdd16bc8a3cd",
+    "symbol": "prepare_chat"
+  },
+  {
+    "label": "plate_export",
+    "repository": "plate-recognition",
+    "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+    "path": "license_plate_recognizer/onnx.py",
+    "artifact": "plate_export.txt",
+    "git_blob": "5f5438c418ea1eed069bfe7db23fbfd22d0b1fc8",
+    "sha256": "8a952829bd2105ad8901e5e5ac7fa6ea1487fd79190742ae481d71c9d8ce81d9",
+    "symbol": "export_rknn"
+  }
+]

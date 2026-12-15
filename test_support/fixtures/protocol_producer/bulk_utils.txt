@@ -1,0 +1,359 @@
+# -*- coding: utf-8 -*-
+"""
+utils.py
+
+工程通用工具集合：
+- OpenSearch HTTP 客户端封装（连接池、统一鉴权、统一错误信息）
+- NDJSON 分包迭代器（bulk 写入使用）
+- bulk 写入辅助函数
+- RRF（Reciprocal Rank Fusion）融合排序
+- 分数归一化（用于对外统一 _score/score 输出口径）
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+Json = Dict[str, Any]
+
+
+@dataclass
+class HttpClientConfig:
+    """HTTP 客户端配置。"""
+
+    os_url: str
+    username: str
+    password: str
+    request_timeout: int = 120
+    verify_ssl: bool = False
+
+
+class HttpClient:
+    """
+    OpenSearch HTTP 客户端封装（线程隔离 Session）。
+
+    设计要点：
+    - 使用 threading.local() 给每个线程分配独立 Session，避免多线程共享 Session 引发的竞态问题。
+    - 使用 HTTPAdapter 复用连接池，降低高频查询时的握手开销。
+    - 对 >=400 的响应构造可读错误信息并抛出 requests.HTTPError，便于快速定位 OpenSearch 侧异常。
+    """
+
+    def __init__(self, cfg: HttpClientConfig, logger: Optional[logging.Logger] = None) -> None:
+        self.cfg = cfg
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+
+        self._session_tls = threading.local()
+        self._http_adapter = HTTPAdapter(
+            pool_connections=64,
+            pool_maxsize=64,
+            max_retries=Retry(
+                total=0,
+                connect=0,
+                read=0,
+                redirect=0,
+                status=0,
+                raise_on_status=False,
+            ),
+        )
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._session_tls, "sess", None)
+        if sess is not None:
+            return sess
+
+        sess = requests.Session()
+        sess.trust_env = False
+        sess.auth = (self.cfg.username, self.cfg.password)
+        sess.headers.update({})
+        sess.mount("http://", self._http_adapter)
+        sess.mount("https://", self._http_adapter)
+        self._session_tls.sess = sess
+        return sess
+
+    def url(self, path: str) -> str:
+        """拼接 OpenSearch 完整 URL。"""
+        return self.cfg.os_url.rstrip("/") + "/" + str(path or "").lstrip("/")
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        json_body: Optional[Json] = None,
+        params: Optional[Dict[str, Any]] = None,
+        data: Optional[Union[str, bytes]] = None,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: Optional[int] = None,
+        raise_for_status: bool = True,
+    ) -> requests.Response:
+        """
+        执行 HTTP 请求。
+
+        Args:
+            method: HTTP 方法（GET/POST/PUT/DELETE/HEAD）。
+            path: OpenSearch 路径（不含 base url）。
+            json_body: JSON 请求体（用于 application/json）。
+            params: URL 查询参数。
+            data: 原始 body（用于 NDJSON bulk 等）。
+            headers: 自定义 header。
+            timeout: 请求超时（秒）。
+            raise_for_status: True 时，>=400 抛出 requests.HTTPError。
+
+        Returns:
+            requests.Response
+        """
+        url = self.url(path)
+        sess = self._get_session()
+        r = sess.request(
+            method=str(method or "GET").upper(),
+            url=url,
+            json=json_body,
+            params=params,
+            data=data,
+            headers=headers,
+            timeout=self.cfg.request_timeout if timeout is None else int(timeout),
+            verify=bool(self.cfg.verify_ssl),
+        )
+        if raise_for_status and r.status_code >= 400:
+            msg = (
+                f"[OpenSearch 请求失败] {str(method).upper()} {url} -> {r.status_code}\n"
+                f"响应内容(截断):\n{(r.text or '')[:5000]}"
+            )
+            raise requests.HTTPError(msg, response=r)
+        return r
+
+    def get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Json:
+        """GET 并返回 JSON。"""
+        return self.request("GET", path, params=params).json()
+
+    def post(self, path: str, body: Json, timeout: Optional[int] = None) -> Json:
+        """POST JSON 并返回 JSON。"""
+        return self.request("POST", path, json_body=body, timeout=timeout).json()
+
+    def head_raw(self, path: str, timeout: Optional[int] = None) -> requests.Response:
+        """
+        HEAD 请求（不做 raise_for_status）。
+        常用于索引存在性探测：调用方需要自行处理 404/401/5xx。
+        """
+        return self.request("HEAD", path, timeout=timeout, raise_for_status=False)
+
+
+def iter_ndjson_parts(ndjson_path: Union[str, Path], max_bytes: int, max_lines: int) -> Iterable[bytes]:
+    """
+    将 NDJSON 文件分包输出，用于 _bulk 写入。
+
+    分包策略：
+    - 单包总字节数不超过 max_bytes
+    - 单包行数不超过 max_lines
+    """
+    p = Path(ndjson_path)
+    buf: List[str] = []
+    cur_bytes = 0
+    cur_lines = 0
+
+    with p.open("r", encoding="utf-8") as f:
+        for line in f:
+            if not line:
+                continue
+            if not line.endswith("\n"):
+                line = line + "\n"
+
+            b = line.encode("utf-8")
+            if buf and (cur_bytes + len(b) > max_bytes or cur_lines + 1 > max_lines):
+                yield ("".join(buf)).encode("utf-8")
+                buf, cur_bytes, cur_lines = [], 0, 0
+
+            buf.append(line)
+            cur_bytes += len(b)
+            cur_lines += 1
+
+    if buf:
+        yield ("".join(buf)).encode("utf-8")
+
+
+def sha256_file(path: Path) -> str:
+    """计算文件 SHA256（用于 doc_id 或去重）。"""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_short_sha1(s: str) -> str:
+    """短 SHA1（用于构造稳定的二级文档 _id）。"""
+    h = hashlib.sha1((s or "").encode("utf-8", errors="ignore")).hexdigest()
+    return h[:16]
+
+
+def bulk_index_docs(http: HttpClient, index_name: str, docs: List[Tuple[str, Json]]) -> None:
+    """
+    通过 OpenSearch _bulk 接口写入文档。
+
+    Args:
+        http: HttpClient
+        index_name: 目标索引名
+        docs: List[(doc_id, source)]
+            - doc_id: OpenSearch _id
+            - source: OpenSearch _source
+    """
+    if not docs:
+        return
+    lines: List[str] = []
+    for _id, src in docs:
+        lines.append(json.dumps({"index": {"_index": index_name, "_id": _id}}, ensure_ascii=False))
+        lines.append(json.dumps(src, ensure_ascii=False))
+    body = ("\n".join(lines) + "\n").encode("utf-8")
+
+    headers = {"Content-Type": "application/x-ndjson"}
+    r = http.request("POST", "_bulk", data=body, headers=headers, timeout=http.cfg.request_timeout * 4)
+    resp = r.json()
+    if not resp.get("errors"):
+        return
+
+    # 给出少量失败样例，避免日志过大
+    items = resp.get("items") or []
+    bad: List[Dict[str, Any]] = []
+    for it in items:
+        op = next(iter(it.keys()))
+        st = it[op].get("status")
+        if st and int(st) >= 300:
+            bad.append(it)
+        if len(bad) >= 6:
+            break
+    raise RuntimeError(f"bulk 写入失败（示例）: {json.dumps(bad, ensure_ascii=False)[:2000]}")
+
+
+def clamp01(x: float) -> float:
+    """将数值截断到 [0, 1] 区间。"""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    return x
+
+
+def rrf_merge(lists: List[List[Dict[str, Any]]], k: int, topk: int) -> List[Dict[str, Any]]:
+    """
+    Reciprocal Rank Fusion（RRF）融合排序。
+
+    RRF 规则：
+    - 对每个路由的排序结果，rank 从 1 开始
+    - 每条命中累加 1 / (k + rank)
+    - 按累计分数降序排序并截断 topk
+
+    Args:
+        lists: 多路已排序结果列表
+        k: RRF 平滑系数（常用 60）
+        topk: 融合后截断数量
+
+    Returns:
+        融合后的命中列表（在每条 hit 上写入 rrf_score）
+    """
+    acc: Dict[str, Dict[str, Any]] = {}
+    for li, hits in enumerate(lists):
+        if not hits:
+            continue
+        for rank, h in enumerate(hits, start=1):
+            hid = h.get("_id") or f"{li}:{rank}"
+            if hid not in acc:
+                acc[hid] = dict(h)
+                acc[hid]["rrf_score"] = 0.0
+            acc[hid]["rrf_score"] += 1.0 / (int(k) + rank)
+
+    merged = list(acc.values())
+    merged.sort(key=lambda x: float(x.get("rrf_score", 0.0)), reverse=True)
+    return merged[: int(topk)]
+
+
+def apply_rrf_score_norm(hits: List[Dict[str, Any]], lists_count: int, rrf_k: int) -> None:
+    """
+    将 rrf_score 归一化到 [0, 1]，并统一写回到 score/_score 字段。
+
+    归一化上界采用理论最大值近似：
+    - 每路最优 rank=1 的贡献为 1/(k+1)
+    - lists_count 路总和上界近似 lists_count/(k+1)
+    """
+    lk = int(lists_count)
+    kk = int(rrf_k)
+    if lk <= 0:
+        lk = 1
+    if kk < 0:
+        kk = 0
+
+    denom = float(lk) / float(kk + 1)
+    if denom <= 0.0:
+        denom = 1.0
+
+    for h in hits:
+        raw = h.get("rrf_score", 0.0)
+        try:
+            raw_f = float(raw)
+        except Exception:
+            raw_f = 0.0
+
+        norm = clamp01(raw_f / denom)
+        h["rrf_score_norm"] = norm
+        h["score"] = norm
+        h["_score"] = norm
+
+
+def apply_rerank_score_norm(hits: List[Dict[str, Any]]) -> None:
+    """
+    将精排（cross-encoder）输出分数映射到 [0, 1]，并统一写回到 score/_score。
+
+    处理策略：
+    - 若分数天然位于 [0,1]，直接使用
+    - 若分数为常数，所有命中归一化为 1.0
+    - 否则使用 min-max 归一化
+    """
+    if not hits:
+        return
+
+    raw_scores: List[float] = []
+    for h in hits:
+        v = None
+        for k in ("rerank_score", "_rerank_score", "ce_score", "cross_score", "_score"):
+            if k in h:
+                v = h.get(k)
+                break
+        try:
+            raw_scores.append(float(0.0 if v is None else v))
+        except Exception:
+            raw_scores.append(0.0)
+
+    s_min = min(raw_scores) if raw_scores else 0.0
+    s_max = max(raw_scores) if raw_scores else 0.0
+
+    if s_min >= 0.0 and s_max <= 1.0:
+        for h, s in zip(hits, raw_scores):
+            h["rerank_score_raw"] = float(s)
+            h["rerank_score_norm"] = clamp01(float(s))
+            h["score"] = h["rerank_score_norm"]
+            h["_score"] = h["rerank_score_norm"]
+        return
+
+    if abs(s_max - s_min) < 1e-12:
+        for h, s in zip(hits, raw_scores):
+            h["rerank_score_raw"] = float(s)
+            h["rerank_score_norm"] = 1.0
+            h["score"] = 1.0
+            h["_score"] = 1.0
+        return
+
+    scale = float(s_max - s_min)
+    for h, s in zip(hits, raw_scores):
+        n = clamp01((float(s) - float(s_min)) / scale)
+        h["rerank_score_raw"] = float(s)
+        h["rerank_score_norm"] = n
+        h["score"] = n
+        h["_score"] = n

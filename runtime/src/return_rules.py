@@ -4,15 +4,16 @@ import ast
 
 from dataclasses import dataclass
 
+from .ast_utils import parent_nodes
 from .core_rule_contract import CoreQualityRule
 from .facts import ModuleFacts
 from .model import Finding
 from .policy_common import (
     annotation_names,
-    call_name,
     direct_body_nodes,
     function_returns,
 )
+from .state_boundary_rules import resolve_lexical_call_identity
 
 
 @dataclass(slots=True, frozen=True)
@@ -209,7 +210,7 @@ class ProtocolDisplayTextRule(CoreQualityRule[ReturnRuleContext]):
             )
             for return_node in returns
             if isinstance(return_node.value, ast.Call)
-            and call_name(return_node.value) in {"str", "repr"}
+            and call_return_constructor(return_node.value, facts) in {"str", "repr"}
         ]
 
 
@@ -239,7 +240,7 @@ def check_return_rules(
     Returns:
         All return-rule findings in registered rule order."""
     returns = function_returns(node)
-    shapes = {return_shape(item.value) for item in returns}
+    shapes = {return_shape(item.value, facts=facts) for item in returns}
     concrete_shapes = {shape for shape in shapes if shape not in {"none", "dynamic"}}
     context = ReturnRuleContext(
         facts,
@@ -284,12 +285,13 @@ def is_generator_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     )
 
 
-def return_shape(node: ast.expr | None) -> str:
+def return_shape(node: ast.expr | None, *, facts: ModuleFacts | None = None) -> str:
     """
     对返回表达式生成保守的结构分类。
 
     Args:
         node: Return 节点中的值表达式。
+        facts: 用于确认调用词法绑定的模块事实。
 
     Returns:
         明确容器或标量类型；无法静态确定时返回 dynamic。
@@ -299,10 +301,11 @@ def return_shape(node: ast.expr | None) -> str:
     container_shape = container_return_shape(node)
     if container_shape is not None:
         return container_shape
-    expression_shape = expression_return_shape(node)
+    expression_shape = expression_return_shape(node, facts)
     if expression_shape is not None:
         return expression_shape
-    call_shape = call_return_shape(node)
+    constructor = call_return_constructor(node, facts)
+    call_shape = "str" if constructor == "repr" else constructor
     return call_shape or "dynamic"
 
 
@@ -327,12 +330,15 @@ def container_return_shape(node: ast.expr) -> str | None:
     return None
 
 
-def expression_return_shape(node: ast.expr) -> str | None:
+def expression_return_shape(
+    node: ast.expr, facts: ModuleFacts | None = None
+) -> str | None:
     """
     识别常量、布尔运算和条件表达式返回结构。
 
     Args:
         node: 返回表达式。
+        facts: 用于确认分支表达式内调用绑定的模块事实。
 
     Returns:
         可识别的表达式结构；无法判断时返回 None。
@@ -344,44 +350,54 @@ def expression_return_shape(node: ast.expr) -> str | None:
     ):
         return "bool"
     if isinstance(node, ast.BoolOp):
-        return merged_expression_shape(node.values)
+        return merged_expression_shape(node.values, facts)
     if isinstance(node, ast.IfExp):
-        return merged_expression_shape([node.body, node.orelse])
+        return merged_expression_shape([node.body, node.orelse], facts)
     return None
 
 
-def call_return_shape(node: ast.expr) -> str | None:
-    """
-    识别显式类型构造和文本转换调用。
+_RETURN_BUILTINS = frozenset(
+    {"str", "repr", "bool", "dict", "float", "int", "list", "set", "tuple"}
+)
+
+
+def call_return_constructor(node: ast.expr, facts: ModuleFacts | None) -> str | None:
+    """Identify a builtin constructor or text conversion via its lexical binding.
 
     Args:
-        node: 返回表达式。
+        node: Candidate return expression.
+        facts: Module facts used to establish the callee identity.
 
     Returns:
-        已知调用的返回类型；不是已知调用时返回 None。
+        The builtin's unqualified name if resolved, otherwise None.
     """
-    if not isinstance(node, ast.Call):
+    if not isinstance(node, ast.Call) or facts is None or facts.tree is None:
         return None
-    name = call_name(node)
-    if name in {"str", "repr"}:
-        return "str"
-    if name in {"bool", "dict", "float", "int", "list", "set", "tuple"}:
-        return name
-    return None
+    identity = resolve_lexical_call_identity(
+        node, facts, parent_nodes(facts.tree), _RETURN_BUILTINS
+    )
+    if identity is None or not identity.startswith("builtins."):
+        return None
+    name = identity.removeprefix("builtins.")
+    return name if name in _RETURN_BUILTINS else None
 
 
-def merged_expression_shape(values: list[ast.expr]) -> str:
-    """
-    合并 `or/and` 或条件表达式各分支的保守返回类型。
+def merged_expression_shape(
+    values: list[ast.expr], facts: ModuleFacts | None = None
+) -> str:
+    """Report a common shape across the possible result expressions.
 
     Args:
-        values: 可能成为表达式结果的分支表达式。
+        values: Expressions that can become the result.
+        facts: Module facts for resolving calls in each possible result.
 
     Returns:
-        可确认的共同类型；无法确认时返回 dynamic。
+        Their shared non-None shape, or dynamic for open or conflicting shapes.
     """
-    shapes = {return_shape(value) for value in values}
-    concrete = {shape for shape in shapes if shape not in {"dynamic", "none"}}
+    shapes = {return_shape(value, facts=facts) for value in values}
+    if "dynamic" in shapes:
+        return "dynamic"
+    concrete = shapes - {"none"}
     return next(iter(concrete)) if len(concrete) == 1 else "dynamic"
 
 

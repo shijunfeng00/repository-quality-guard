@@ -1,0 +1,2481 @@
+# -*- coding: utf-8 -*-
+"""
+engine.py
+
+OpenSearch 知识库引擎。
+固定四路粗召回通过单轮 _msearch 执行，随后按问题独立精排。
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections import OrderedDict
+from contextlib import ExitStack
+from functools import partial
+import json
+import logging
+import threading
+import time
+import uuid
+from core.tracing import current_trace_id, traced, trace_span, trace_event
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Union
+
+import numpy as np
+import requests
+
+from engine.index_document_builder import IndexDocumentBuilder
+from doc_parser.chunk_labels import LABEL_WEIGHT
+from engine.weighted_dense import (
+    original_document_direction,
+    weighted_document_vector,
+)
+from engine.dsl_parser import MetadataDSLParser
+from .chunk_expander import ChunkExpander
+from .opensearch_response import (
+    require_bulk_success,
+    require_complete_shards,
+    require_delete_by_query_success,
+    search_response_is_partial,
+    warn_on_partial_search,
+)
+from .utils import (
+    HttpClient,
+    HttpClientConfig,
+    apply_rerank_score_norm,
+    build_opensearch_indices,
+    count_bulk_actions,
+    delete_opensearch_indices,
+    iter_ndjson_parts,
+    opensearch_hit_process,
+    search_all_hits,
+    sha256_file,
+)
+from .query import ClauseFuseQuery, FileQuery, QueryContext, QueryRequest
+
+
+@dataclass(frozen=True)
+class RerankTextSources:
+    """一次 MMR/Jina 调用的明确文本视图配置。
+
+    Attributes:
+        mmr: MMR 使用的持久化向量来源。
+        jina: Jina 使用的候选文档视图来源。
+    """
+
+    mmr: str = "query"
+    jina: str = "query"
+
+
+@dataclass
+class OpenSearchEngineConfig:
+    """OpenSearch 接入与检索参数的显式配置。
+
+    包含连接认证、索引字段及召回权重；构造参数由现有调用方负责提供。
+    """
+
+    # ---------- OpenSearch 登录配置 ----------
+    os_url: str  # OpenSearch base url，例如 http://127.0.0.1:9200
+    username: str  # basic auth 用户名
+    password: str  # basic auth 密码
+    index: str = "kb_chunks"  # chunks 索引名
+    request_timeout: int = 120  # OpenSearch 请求超时（秒）
+
+    # ---------- 字段信息 ----------
+    content_field: str = "content"  # 检索、召回、精排统一使用的主文本字段
+    content_raw_field: str = "content_raw"  # 原始文本/原始载荷字段，不参与检索与精排
+    headings_field: str = "headings"  # 标题路径字段
+
+    lexical_weights_field: str = "lexical_weights"  # sparse 权重字段
+    structure_weight_field: str = (
+        "structure_weight"  # 结构权重字段，用于降低标题表格等非正文信息的权重
+    )
+
+    # ---------- 对外结果配置 ----------
+    rerank_topk: int = 10  # 精排后最终返回 topk
+    filename_candidate_topk: int = 50  # 文件级检索中文件名通道候选数量下限
+
+    # ---------- 得分计算 ----------
+    bm25_boost_content: float = (
+        1.0  # BM25 路里对 content 字段匹配分数的，目前调整这个参数对结果没影响
+    )
+    rrf_k: int = 60  # RRF步骤中用的平滑系数，常用 60
+
+    # ---------- 文件上传相关 ----------
+    bulk_max_bytes: int = (
+        15 * 1024 * 1024
+    )  # bulk 单包最大字节数，超过就拆成两次HTTP请求处理
+    bulk_max_lines: int = 4000  # bulk 单包最大行数，超过就拆成两次HTTP请求处理
+
+
+class OpenSearchEngine:
+    """
+    OpenSearch 知识库引擎。
+
+    负责：
+    - chunks 索引维护
+    - 固定 one-stage 检索、窗口扩展与精排
+    - 单问题/多问题统一的平铺返回契约
+    """
+
+    VERIFY_SSL: bool = False
+
+    _QA_PAIRS_LABEL = "QA_PAIRS"
+    _TEMPLATE_LABEL = "TEMPLATE"
+
+    _TOPLEVEL_FIELDS = {
+        "doc_id",
+        "chunk_id",
+        "file_name",
+        "labels",
+        "main_label",
+        "structure_weight",
+        "page_start",
+        "page_end",
+        "refs",
+        "headings",
+        "prev_chunk_id",
+        "next_chunk_id",
+    }
+
+    def __init__(
+        self,
+        os_url: str,
+        username: str,
+        password: str,
+        index: str,
+        parser_client: Any,
+        tokenizer: Any,
+        parser_enhance: bool,
+        embedder: Any,
+        reranker: Optional[Any] = None,
+        request_timeout: int = 120,
+        logger: Optional[logging.Logger] = None,
+        *,
+        index_builder: IndexDocumentBuilder,
+    ) -> None:
+        """初始化固定 one-stage OpenSearchEngine。
+
+        Args:
+            os_url: OpenSearch 服务地址。
+            username: OpenSearch Basic Auth 用户名。
+            password: OpenSearch Basic Auth 密码。
+            index: 从配置传入的 chunks 索引名；不会在 Engine 内写死。
+            parser_client: Parser Service HTTP Client。
+            tokenizer: BGE tokenizer，用于查询窗口 token 预算。
+            parser_enhance: Upload 默认是否启用 VLM OCR 增强。
+            embedder: 在线查询使用的 dense+sparse 向量化组件。
+            reranker: 可选精排器；最终实验使用 Jina v3。
+            request_timeout: OpenSearch 请求超时，单位秒。
+            logger: 可选日志对象。
+            index_builder: 将 Parser ChunkRecord 转换为 OpenSearch v6 文档的构建器。
+
+        Returns:
+            None。
+        """
+        self.cfg = OpenSearchEngineConfig(
+            os_url=os_url,
+            username=username,
+            password=password,
+            index=index,
+            request_timeout=int(request_timeout),
+        )
+        self.parser_client = parser_client
+        self.tokenizer = tokenizer
+        self.parser_enhance = bool(parser_enhance)
+        self.embedder = embedder
+        self.reranker = reranker
+        self._dsl = MetadataDSLParser(self._TOPLEVEL_FIELDS)
+        self.index_builder = index_builder
+
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+        if not self._log.handlers:
+            logging.basicConfig(
+                level=logging.INFO,
+                format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            )
+        self.http = HttpClient(
+            HttpClientConfig(
+                os_url=self.cfg.os_url,
+                username=self.cfg.username,
+                password=self.cfg.password,
+                request_timeout=self.cfg.request_timeout,
+                verify_ssl=self.VERIFY_SSL,
+            ),
+            logger=self._log,
+        )
+        self._history_vector_cache: OrderedDict[tuple, np.ndarray] = OrderedDict()
+        self._history_vector_lock = threading.Lock()
+        self._history_vector_capacity = 100_000
+        self._doc_id_locks: Dict[str, threading.Lock] = {}
+        self._doc_id_locks_guard = threading.Lock()
+        self.chunk_expander = ChunkExpander(
+            cfg=self.cfg,
+            http=self.http,
+            tokenizer=self.tokenizer,
+            logger=self._log,
+        )
+        self.query_service = ClauseFuseQuery(
+            QueryContext(
+                cfg=self.cfg,
+                http=self.http,
+                embedder=self.embedder,
+                reranker=self.reranker,
+                dsl=self._dsl,
+                source_fields=self._source_fields(),
+                normalize_main_labels=self._parse_main_labels,
+                merge_filters=self._merge_filters,
+                logger=self._log,
+                cache_parent_vectors=self._remember_parent_vectors,
+                get_parent_vectors=self._get_parent_vectors,
+                cache_child_vectors=self._remember_child_vectors,
+            )
+        )
+        self.file_query = FileQuery(
+            cfg=self.cfg,
+            http=self.http,
+            dsl=self._dsl,
+            query_service=self.query_service,
+            reranker=self.reranker,
+            logger=self._log,
+        )
+
+    def _remember_vectors(self, vectors: Dict[tuple, np.ndarray]) -> None:
+        """Cache immutable document directions with one process-wide, thread-safe LRU.
+
+        Parent keys are (doc_id, chunk_id). A child key additionally carries
+        route and segment_id. An observed Top1 child is *not* a complete set of
+        children and cannot be used to recompute a new query's Top1.
+        """
+        if not vectors:
+            return
+        with self._history_vector_lock:
+            for identity, value in vectors.items():
+                if self._history_vector_cache.get(identity) is value:
+                    self._history_vector_cache.move_to_end(identity)
+                    continue
+                vector = np.array(value, dtype=np.float32, copy=True)
+                if vector.shape != (1024,) or not np.isfinite(vector).all():
+                    raise ValueError(f"invalid cached vector: {identity}")
+                vector.flags.writeable = False
+                self._history_vector_cache[identity] = vector
+                self._history_vector_cache.move_to_end(identity)
+            while len(self._history_vector_cache) > self._history_vector_capacity:
+                self._history_vector_cache.popitem(last=False)
+
+    def _remember_parent_vectors(
+        self, vectors: Dict[tuple[str, int], np.ndarray]
+    ) -> None:
+        """Remember stable parent embeddings from ordinary candidate retrieval."""
+        self._remember_vectors(vectors)
+
+    def _remember_child_vectors(
+        self, vectors: Dict[tuple[str, int, str, int], np.ndarray]
+    ) -> None:
+        """Remember already-returned children; never infer missing siblings."""
+        self._remember_vectors(vectors)
+
+    def _get_parent_vectors(
+        self, identities: set[tuple[str, int]]
+    ) -> Dict[tuple[str, int], np.ndarray]:
+        """Read and refresh cached parent directions atomically across threads."""
+        with self._history_vector_lock:
+            found = {}
+            for identity in sorted(identities):
+                if identity in self._history_vector_cache:
+                    found[identity] = self._history_vector_cache[identity]
+                    self._history_vector_cache.move_to_end(identity)
+            trace_event(
+                "rag_vector_lru",
+                requested=len(identities),
+                hits=len(found),
+                capacity=self._history_vector_capacity,
+                entries=len(self._history_vector_cache),
+            )
+            return found
+
+    def _invalidate_parent_vectors(self, doc_ids: List[str]) -> None:
+        """Invalidate all cached parent/child embeddings for changed documents."""
+        ids = set(doc_ids)
+        if not ids:
+            return
+        with self._history_vector_lock:
+            for identity in list(self._history_vector_cache):
+                if identity[0] in ids:
+                    del self._history_vector_cache[identity]
+
+    def _get_doc_id_lock(self, doc_id: str) -> threading.Lock:
+        """返回指定 doc_id 的提交锁。"""
+        with self._doc_id_locks_guard:
+            lock = self._doc_id_locks.get(doc_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._doc_id_locks[doc_id] = lock
+            return lock
+
+    def ping(self) -> bool:
+        """
+        探活 OpenSearch。
+
+        Returns:
+            bool:
+                - True: OpenSearch 可访问
+                - False: OpenSearch 不可访问
+        """
+        try:
+            self.http.get("/")
+            return True
+        except requests.RequestException:
+            return False
+
+    def refresh(self) -> None:
+        """刷新 chunks 索引并确认全部分片完成。
+
+        Returns:
+            None。
+
+        Raises:
+            RuntimeError: 任一分片刷新失败或响应统计不完整。
+        """
+        response = self.http.post(f"{self.cfg.index}/_refresh", {})
+        require_complete_shards(response, "chunks refresh")
+
+    def _search(
+        self, body: Dict[str, Any], operation: str, allow_partial: bool = False
+    ) -> Dict[str, Any]:
+        """执行 chunks 查询，按调用方的完整性要求处理可用结果。
+
+        Args:
+            body: OpenSearch Search DSL。
+            operation: 当前查询用途。
+            allow_partial: 允许只读查询使用可用结果并记录 WARNING。
+
+        Returns:
+            Dict[str, Any]: OpenSearch Search 响应。
+
+        Raises:
+            RuntimeError: 要求完整结果的查询超时或未返回完整结果。
+        """
+        path = f"{self.cfg.index}/_search"
+        if allow_partial:
+            response = self.http.request(
+                "POST",
+                path,
+                json_body=body,
+                params={"allow_partial_search_results": "true"},
+            ).json()
+            warn_on_partial_search(response, operation, self._log)
+        else:
+            response = self.http.post(path, body)
+            require_complete_shards(response, operation)
+        return response
+
+    @property
+    def segment_index(self) -> str:
+        """
+        返回局部 segment 索引名。
+
+        Returns:
+            str: 局部 segment 索引完整名称。
+        """
+        return f"{self.cfg.index}.segments"
+
+    def _regular_main_labels(self) -> List[str]:
+        """返回默认参与普通检索的 main_label 列表。"""
+        weights = LABEL_WEIGHT
+        special_labels = {self._QA_PAIRS_LABEL, self._TEMPLATE_LABEL}
+        labels = [
+            str(label) for label in weights.keys() if str(label) not in special_labels
+        ]
+        if len(labels) > 0:
+            return labels
+        return [
+            "DOCUMENT_INDEX",
+            "PAGE_HEADER",
+            "PAGE_FOOTER",
+            "TABLE_TEMPLATE",
+            "TABLE",
+            "TITLE",
+            "SECTION_HEADER",
+            "PICTURE",
+            "CAPTION",
+            "TEXT",
+            "PARAGRAPH",
+            "LIST_ITEM",
+            "KEY_VALUE_REGION",
+            "FORMULA",
+            "CODE",
+            "UNKNOWN",
+        ]
+
+    def _parse_main_labels(
+        self, main_labels: Optional[Union[str, List[str]]]
+    ) -> List[str]:
+        """归一化 query 使用的 main_label 过滤条件。"""
+        if main_labels is None:
+            return self._regular_main_labels()
+        if isinstance(main_labels, str):
+            label = main_labels.strip()
+            return [] if label == "" else [label]
+        if not isinstance(main_labels, list):
+            raise ValueError("main_labels 必须是字符串、字符串列表或 null")
+
+        labels: List[str] = []
+        for raw_label in main_labels:
+            label = str(raw_label).strip()
+            if label == "":
+                continue
+            labels.append(label)
+        return labels
+
+    def _merge_filters(
+        self,
+        a: Optional[Dict[str, Any]],
+        b: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        合并两个 OpenSearch filter DSL。
+
+        Args:
+            a: 第一个 filter。
+            b: 第二个 filter。
+
+        Returns:
+            Optional[Dict[str, Any]]: 合并后的 filter DSL。
+        """
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return {"bool": {"filter": [a, b]}}
+
+    def count(
+        self, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None
+    ) -> int:
+        """
+        统计满足过滤条件的文档数量。
+
+        Args:
+            metadata_filter: 元数据过滤条件，支持 DSL 字符串或已解析 dict。
+
+        Returns:
+            int: 满足条件的 doc_id 去重数量。
+        """
+        filter_dsl = self._dsl.parse(metadata_filter)
+        body: Dict[str, Any] = {
+            "size": 0,
+            "aggs": {
+                "doc_cnt": {
+                    "cardinality": {
+                        "field": "doc_id",
+                        "precision_threshold": 40000,
+                    }
+                }
+            },
+        }
+        if filter_dsl is not None:
+            body["query"] = {"bool": {"filter": [filter_dsl]}}
+        resp = self._search(body, "文件数量统计", allow_partial=True)
+        return int(resp["aggregations"]["doc_cnt"]["value"])
+
+    def list(
+        self,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        page: int = 0,
+        page_size: Optional[int] = None,
+        group_by: Optional[str] = None,
+        main_labels: Optional[Union[str, List[str]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        列出文件或 metadata 嵌套目录。
+
+        Args:
+            metadata_filter: 元数据过滤条件，支持 DSL 字符串或已解析 dict。
+            page: 页码，从 0 开始。
+            page_size: 每页数量；None 表示返回完整列表。
+            group_by: 目录式聚合路径。None 为平铺文件列表；
+                metadata 返回配置允许的 metadata 字段目录；
+                metadata.<field> 返回字段取值目录；
+                metadata.<field>.<value> 返回该取值下的文件列表。
+            main_labels: 可选 main_label 可见性覆盖；None 时使用普通文档默认可见性。
+
+        Returns:
+            Dict[str, Any]: 固定包含 items 与 total。
+        """
+        current_page = max(0, int(page))
+        current_size = None if page_size is None else int(page_size)
+
+        filter_dsl = self._dsl.parse(metadata_filter)
+        if group_by is not None and str(group_by).strip() != "":
+            return self.file_query.file_index.list_group(
+                group_by=str(group_by).strip(),
+                page=current_page,
+                page_size=current_size,
+                main_labels=main_labels,
+                filter_dsl=filter_dsl,
+            )
+        return self.file_query.file_index.list_files(
+            page=current_page,
+            page_size=current_size,
+            main_labels=main_labels,
+            filter_dsl=filter_dsl,
+            allow_partial=True,
+        )
+
+    def query_file(
+        self,
+        query_text: str,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        main_labels: Optional[Union[str, List[str]]] = None,
+        rerank_topk: Optional[int] = None,
+        score_threshold: Optional[float] = None,
+        seen_chunks: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        执行文件级检索。
+
+        Args:
+            query_text: 查询文本。
+            metadata_filter: 元数据过滤条件，支持 DSL 字符串或已解析 dict。
+            doc_id_set: 可选，仅在指定 doc_id 集合内检索。
+            main_labels: 可选 main_label 过滤列表；None 表示默认常规标签集。
+            rerank_topk: 精排后返回文件数量；None 时使用 cfg.rerank_topk。
+            score_threshold: 最终文件结果分数阈值；None 表示不过滤。
+            seen_chunks: 已引用的 chunk 身份，包含 doc_id 和 chunk_id。
+
+        Returns:
+            List[Dict[str, Any]]: 文件级命中结果列表。
+        """
+        q = str(query_text).strip()
+        if q == "":
+            return []
+
+        rerank_k = self.cfg.rerank_topk if rerank_topk is None else int(rerank_topk)
+        if rerank_k <= 0:
+            raise ValueError("rerank_topk 必须为正整数")
+
+        labels = self._parse_main_labels(main_labels)
+        if len(labels) == 0:
+            return []
+        results = self.file_query.query(
+            query_text=q,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            main_labels=labels,
+            rerank_topk=rerank_k,
+            score_threshold=score_threshold,
+            seen_chunks=seen_chunks,
+        )
+        for result in results:
+            result["sources"] = [q]
+        return results
+
+    def doc_id_exists(self, doc_id: str) -> bool:
+        """
+        判断指定文档是否已经写入 chunks 索引。
+
+        Args:
+            doc_id: 文件内容 SHA256 形式的文档 ID。
+
+        Returns:
+            bool: chunks 索引中至少存在一个该 doc_id 的记录时返回 True。
+        """
+        body = {"size": 0, "query": {"term": {"doc_id": doc_id}}}
+        resp = self._search(body, "doc_id 存在性查询")
+        return int(resp["hits"]["total"]["value"]) > 0
+
+    def delete(self, doc_ids: List[str]) -> List[bool]:
+        """按 doc_id 删除 chunks 数据和兼容的旧 segment 数据。
+
+        Args:
+            doc_ids: 待删除文档 ID 列表。
+
+        Returns:
+            与输入顺序一致的布尔列表；空 ID 或未删除到 chunks 时为 False。
+        """
+        results: List[bool] = []
+        for did_raw in doc_ids:
+            did = str(did_raw).strip()
+            if did == "":
+                results.append(False)
+                continue
+            with self._get_doc_id_lock(did):
+                body = {"query": {"term": {"doc_id": did}}}
+                response = self.http.post(
+                    f"{self.cfg.index}/_delete_by_query",
+                    body,
+                    timeout=self.cfg.request_timeout * 2,
+                )
+                require_delete_by_query_success(response, f"删除文档 doc_id={did}")
+                deleted = int(response["deleted"])
+                self._invalidate_parent_vectors([did])
+                segment_response = self.http.request(
+                    "POST",
+                    f"{self.segment_index}/_delete_by_query",
+                    json_body=body,
+                    timeout=self.cfg.request_timeout * 2,
+                    raise_for_status=False,
+                )
+                if segment_response.status_code != 404:
+                    segment_response.raise_for_status()
+                    require_delete_by_query_success(
+                        segment_response.json(), f"删除 segment doc_id={did}"
+                    )
+                self.refresh()
+                if self.doc_id_exists(did):
+                    raise RuntimeError(f"删除后仍存在 chunks：doc_id={did}")
+                self.file_query.file_index.delete(did)
+                self._log.info("删除 chunks doc_id=%s deleted=%s", did, deleted)
+                results.append(deleted > 0)
+        return results
+
+    def clear(
+        self,
+        doc_ids: Optional[List[str]] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+    ) -> int:
+        """批量清理 chunks 数据和兼容的旧 segment 数据。
+
+        Args:
+            doc_ids: 可选文档 ID 列表。
+            metadata_filter: 可选 metadata DSL 或已解析过滤对象。
+
+        Returns:
+            chunks 索引中实际删除的记录数。
+
+        Raises:
+            ValueError: ``doc_ids`` 与 ``metadata_filter`` 同时为空。
+        """
+        dids = sorted(
+            {str(value).strip() for value in (doc_ids or []) if str(value).strip()}
+        )
+        filter_dsl = self._dsl.parse(metadata_filter)
+        if not dids and filter_dsl is None:
+            raise ValueError("clear: doc_ids 和 metadata_filter 不能同时为空")
+        if not dids and filter_dsl is not None:
+            dids = sorted(
+                {
+                    str(doc["doc_id"])
+                    for doc in self.file_query.file_index.list_files(
+                        filter_dsl=filter_dsl,
+                        main_labels=[
+                            *self._regular_main_labels(),
+                            "QA_PAIRS",
+                            "TEMPLATE",
+                        ],
+                    )["items"]
+                }
+            )
+        if not dids:
+            return 0
+        if filter_dsl is not None:
+            body = {
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"terms": {"doc_id": dids}},
+                            filter_dsl,
+                        ]
+                    }
+                }
+            }
+        else:
+            body = {"query": {"terms": {"doc_id": dids}}}
+
+        with ExitStack() as stack:
+            for did in dids:
+                stack.enter_context(self._get_doc_id_lock(did))
+            response = self.http.post(
+                f"{self.cfg.index}/_delete_by_query",
+                body,
+                timeout=self.cfg.request_timeout * 4,
+            )
+            require_delete_by_query_success(response, "批量清理文档")
+            self._invalidate_parent_vectors(dids)
+            segment_response = self.http.request(
+                "POST",
+                f"{self.segment_index}/_delete_by_query",
+                json_body=body,
+                timeout=self.cfg.request_timeout * 4,
+                raise_for_status=False,
+            )
+            if segment_response.status_code != 404:
+                segment_response.raise_for_status()
+                require_delete_by_query_success(
+                    segment_response.json(), "批量清理 segment"
+                )
+            deleted = int(response["deleted"])
+            self.refresh()
+            for did in dids:
+                self.file_query.file_index.sync_document(did)
+        self._log.info("清理 chunks deleted=%s", deleted)
+        return deleted
+
+    def upload(
+        self,
+        data: List[Dict[str, Any]],
+        replace: bool = True,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        cancel_check: Optional[Callable[[], None]] = None,
+        commit_started_callback: Optional[Callable[[], str]] = None,
+    ) -> List[Optional[str]]:
+        """按 doc_id 串行准备并提交文件。
+
+        Args:
+            data: 上传任务列表。每个元素包含 file_path，可选 file_name/metadata。
+            replace: True 表示先完成解析与向量准备，再删除旧数据并提交；False 表示已存在时跳过。
+            progress_callback: 可选的上传进度观察回调。
+            cancel_check: 准备阶段的协作取消检查；破坏性提交开始后不再取消。
+            commit_started_callback: 在删除旧数据或首笔 Bulk 写入前持久化提交阶段。
+
+        Returns:
+            与输入顺序一致的 doc_id 列表；空路径或跳过项返回 None。
+        """
+        out: List[Optional[str]] = []
+        for item in data:
+            if cancel_check is not None:
+                cancel_check()
+            if "file_path" not in item:
+                raise ValueError("upload: item 缺少 file_path")
+
+            file_path = str(item["file_path"]).strip()
+            if file_path == "":
+                out.append(None)
+                continue
+
+            metadata = (
+                {}
+                if "metadata" not in item or item["metadata"] is None
+                else item["metadata"]
+            )
+            requested_file_name = item.get("file_name") or Path(file_path).name
+            doc_id = sha256_file(Path(file_path))
+            out.append(
+                self._upload_one(
+                    file_path=file_path,
+                    requested_file_name=requested_file_name,
+                    metadata=metadata,
+                    doc_id=doc_id,
+                    replace=replace,
+                    progress_callback=progress_callback,
+                    cancel_check=cancel_check,
+                    commit_started_callback=commit_started_callback,
+                )
+            )
+        return out
+
+    def _report_upload_progress(
+        self,
+        stage: str,
+        state: Dict[str, Any],
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]],
+        cancel_check: Optional[Callable[[], None]],
+        payload: Dict[str, Any],
+    ) -> None:
+        """把 Parser 或 Builder 进度转换为统一上传进度事件。
+
+        Args:
+            stage: 上游阶段，取值为 parse 或 export。
+            state: 当前文件的累计进度状态。
+            progress_callback: 可选的上传进度观察回调。
+            cancel_check: 准备阶段的协作取消检查。
+            payload: Parser 或 Builder 返回的阶段进度数据。
+
+        Returns:
+            None；进度通过 progress_callback 向任务观察者发布。
+
+        Raises:
+            ValueError: 阶段名称不受支持。
+        """
+        if cancel_check is not None:
+            cancel_check()
+        if stage == "parse":
+            state["progress"] = max(
+                float(state["progress"]),
+                12.0 + 48.0 * float(payload["overall_progress"]),
+            )
+            if "done" in payload and "total" in payload:
+                state["completed_pages"] = max(
+                    int(state["completed_pages"]), int(payload["done"])
+                )
+                state["total_pages"] = max(
+                    int(state["total_pages"]), int(payload["total"])
+                )
+            message = str(payload["message"])
+            total_pages = int(state["total_pages"])
+            completed_pages = int(state["completed_pages"])
+            if total_pages > 0:
+                message = (
+                    f"已完整处理 {completed_pages}/{total_pages} 页"
+                    if completed_pages < total_pages
+                    else f"已完整处理 {total_pages}/{total_pages} 页，正在完成解析"
+                )
+        elif stage == "export":
+            state["progress"] = max(
+                float(state["progress"]),
+                60.0 + 20.0 * float(payload["progress"]),
+            )
+            message = str(payload["message"])
+        else:
+            raise ValueError(f"不支持的上传进度阶段：{stage}")
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "stage": stage,
+                    "progress": state["progress"],
+                    "message": message,
+                }
+            )
+
+    def _upload_one(
+        self,
+        file_path: str,
+        requested_file_name: str,
+        metadata: Dict[str, Any],
+        doc_id: str,
+        replace: bool,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]],
+        cancel_check: Optional[Callable[[], None]],
+        commit_started_callback: Optional[Callable[[], str]],
+    ) -> Optional[str]:
+        """持有 doc_id 锁完成单文档准备、替换和目录发布。
+
+        Args:
+            file_path: 已保存的原始文件路径。
+            requested_file_name: 上传请求中的展示文件名。
+            metadata: 文档元数据。
+            doc_id: 文件内容 SHA256。
+            replace: 是否重新解析并替换已有文档。
+            progress_callback: 可选进度观察回调。
+            cancel_check: 准备阶段的协作取消检查。
+            commit_started_callback: 在破坏性提交前持久化阶段。
+
+        Returns:
+            成功写入的 doc_id；replace=False 且已存在时返回 None。
+        """
+        lock_queued_at = time.monotonic()
+        with self._get_doc_id_lock(doc_id):
+            lock_acquired_at = time.monotonic()
+            if cancel_check is not None:
+                cancel_check()
+            exists = self.doc_id_exists(doc_id)
+            existing_record = self.file_query.file_index.get(doc_id)
+            if exists and existing_record is None:
+                self._log.warning(
+                    "文件目录缺少已存在文档，定向核对 doc_id=%s",
+                    doc_id,
+                )
+                existing_record = self.file_query.file_index.sync_document(doc_id)
+            if exists and existing_record is None:
+                raise RuntimeError(f"upload: doc_id={doc_id} 已存在但索引记录无法同步")
+            if not exists and existing_record is not None:
+                self.file_query.file_index.delete(doc_id)
+                existing_record = None
+            if exists and not replace:
+                existing_file_name = str(existing_record["file_name"])
+                self._log.info(
+                    "跳过重复文档 doc_id=%s file_name=%s",
+                    doc_id,
+                    existing_file_name,
+                )
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "stage": "skip",
+                            "progress": 100.0,
+                            "message": f"文档已存在，跳过解析：{existing_file_name}",
+                        }
+                    )
+                return None
+
+            with self.file_query.file_index.reserve_file_name(
+                doc_id,
+                requested_file_name,
+                file_path=file_path,
+            ) as file_name:
+                self._log.info(
+                    "解析准备开始 file=%s file_name=%s doc_id=%s replace=%s",
+                    file_path,
+                    file_name,
+                    doc_id,
+                    replace,
+                )
+                parse_state: Dict[str, Any] = {
+                    "progress": 12.0,
+                    "completed_pages": 0,
+                    "total_pages": 0,
+                }
+                parse_progress = partial(
+                    self._report_upload_progress,
+                    "parse",
+                    parse_state,
+                    progress_callback,
+                    cancel_check,
+                )
+
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "stage": "parse",
+                            "progress": 12.0,
+                            "message": f"开始解析 {file_name}",
+                        }
+                    )
+                with trace_span("upload.parser_http"):
+                    parse_result = self.parser_client.parse(
+                        file_path,
+                        filename=file_name,
+                        source_path=str(file_path),
+                        doc_id=doc_id,
+                        metadata=metadata,
+                        enhance=self.parser_enhance,
+                        chunker=True,
+                        output_format="markdown",
+                        priority="upload",
+                        progress_callback=parse_progress,
+                        cancel_check=cancel_check,
+                    )
+                if cancel_check is not None:
+                    cancel_check()
+                records = parse_result.records
+                if not records:
+                    raise RuntimeError(f"解析结果为空 file={file_path} doc_id={doc_id}")
+                metadata = records[0].metadata
+                parsed_doc_id = str(records[0].doc_id).strip()
+                if parsed_doc_id != doc_id:
+                    raise RuntimeError(
+                        f"解析结果 doc_id 与文件 SHA256 不一致 file={file_path} expected={doc_id} actual={parsed_doc_id}"
+                    )
+
+                export_state = {"progress": 60.0}
+                export_progress = partial(
+                    self._report_upload_progress,
+                    "export",
+                    export_state,
+                    progress_callback,
+                    cancel_check,
+                )
+
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "stage": "export",
+                            "progress": 60.0,
+                            "message": f"开始向量化与生成 JSONL：{file_name}",
+                        }
+                    )
+                with trace_span("upload.embedding_and_document_build"):
+                    jsonl_path = str(
+                        self.index_builder.build_opensearch_json(
+                            records,
+                            progress_callback=export_progress,
+                            cancel_check=cancel_check,
+                        )
+                    )
+                if cancel_check is not None:
+                    cancel_check()
+                parts = list(
+                    iter_ndjson_parts(
+                        jsonl_path,
+                        self.cfg.bulk_max_bytes,
+                        self.cfg.bulk_max_lines,
+                    )
+                )
+                new_record_ids = [str(record.record_id) for record in records]
+                if len(new_record_ids) != len(set(new_record_ids)):
+                    raise RuntimeError(
+                        f"解析结果包含重复 record_id file={file_path} doc_id={doc_id}"
+                    )
+                self._log.info(
+                    "准备完成 bulk_parts=%d records=%d file=%s doc_id=%s",
+                    len(parts),
+                    len(new_record_ids),
+                    file_path,
+                    doc_id,
+                )
+
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "stage": "bulk",
+                            "progress": 80.0,
+                            "message": f"开始写入 OpenSearch：{file_name}",
+                        }
+                    )
+                if cancel_check is not None:
+                    cancel_check()
+                if commit_started_callback is not None:
+                    commit_started_callback()
+                commit_started_at = time.monotonic()
+                old_deleted = 0
+                if exists:
+                    self.file_query.file_index.mark_pending(doc_id)
+                    delete_response = self.http.post(
+                        f"{self.cfg.index}/_delete_by_query",
+                        {"query": {"term": {"doc_id": doc_id}}},
+                        timeout=self.cfg.request_timeout * 2,
+                    )
+                    require_delete_by_query_success(
+                        delete_response, f"替换旧文档删除 doc_id={doc_id}"
+                    )
+                    self._invalidate_parent_vectors([doc_id])
+                    old_deleted = int(delete_response["deleted"])
+                    if old_deleted <= 0:
+                        raise RuntimeError(
+                            f"替换目标文档未删除任何 chunks：doc_id={doc_id}"
+                        )
+                    segment_cleanup_response = self.http.request(
+                        "POST",
+                        f"{self.segment_index}/_delete_by_query",
+                        json_body={"query": {"term": {"doc_id": doc_id}}},
+                        timeout=self.cfg.request_timeout * 2,
+                        raise_for_status=False,
+                    )
+                    if segment_cleanup_response.status_code != 404:
+                        segment_cleanup_response.raise_for_status()
+                        require_delete_by_query_success(
+                            segment_cleanup_response.json(),
+                            f"替换旧 segment 删除 doc_id={doc_id}",
+                        )
+                    self.refresh()
+                    if self.doc_id_exists(doc_id):
+                        raise RuntimeError(
+                            f"替换旧文档清理后仍存在 chunks：doc_id={doc_id}"
+                        )
+
+                headers = {"Content-Type": "application/x-ndjson"}
+                for idx, part in enumerate(parts, start=1):
+                    response = self.http.request(
+                        "POST",
+                        "_bulk",
+                        data=part,
+                        headers=headers,
+                        timeout=self.cfg.request_timeout * 4,
+                    )
+                    bulk_resp = response.json()
+                    if bulk_resp["errors"]:
+                        self._log.error(
+                            "文档提交出现部分 bulk 失败；保留恢复现场且不发布 FileIndex "
+                            "doc_id=%s part=%d/%d",
+                            doc_id,
+                            idx,
+                            len(parts),
+                        )
+                    require_bulk_success(
+                        bulk_resp,
+                        f"文档上传 doc_id={doc_id} part={idx}",
+                        count_bulk_actions(part),
+                    )
+                    self._log.info(
+                        "bulk 完成 part=%d/%d file=%s", idx, len(parts), file_path
+                    )
+
+                self._invalidate_parent_vectors([doc_id])
+                self.refresh()
+                if not self.doc_id_exists(doc_id):
+                    raise RuntimeError(
+                        f"Bulk 提交后未查询到任何 chunks：doc_id={doc_id}"
+                    )
+                self.file_query.file_index.add(
+                    doc_id,
+                    file_name,
+                    metadata,
+                    main_labels=sorted(
+                        {
+                            str(rec.main_label).strip()
+                            for rec in records
+                            if str(rec.main_label).strip()
+                        }
+                    ),
+                )
+                self._log.info(
+                    "文档提交完成 doc_id=%s records=%d old_deleted=%d",
+                    doc_id,
+                    len(new_record_ids),
+                    old_deleted,
+                )
+                self._log.info(
+                    "[OpenSearchWrite] doc_id=%s queue_ms=%.2f run_ms=%.2f "
+                    "bulk_actions=%d bulk_parts=%d old_deleted=%d",
+                    doc_id,
+                    (lock_acquired_at - lock_queued_at) * 1000.0,
+                    (time.monotonic() - commit_started_at) * 1000.0,
+                    len(new_record_ids),
+                    len(parts),
+                    old_deleted,
+                )
+                trace_event(
+                    "upload.bulk_commit",
+                    doc_id=doc_id,
+                    queue_ms=round((lock_acquired_at - lock_queued_at) * 1000.0, 3),
+                    run_ms=round((time.monotonic() - commit_started_at) * 1000.0, 3),
+                    records=len(new_record_ids),
+                    bulk_parts=len(parts),
+                    old_deleted=old_deleted,
+                )
+        return doc_id
+
+    def upload_qa_pairs(
+        self,
+        qa_pairs: List[Dict[str, Any]],
+        file_name: str = "nl2sql_qa_pairs_cache.jsonl",
+        metadata: Optional[Dict[str, Any]] = None,
+        replace: bool = True,
+    ) -> str:
+        """
+        并发安全地上传或更新 QA_PAIRS 虚拟文档。
+
+        QA_PAIRS 的 ``doc_id`` 由唯一 ``file_name`` 稳定计算；文件名必须带后缀，
+        并与普通文档、模板文档共享同一套大小写敏感的全局唯一性契约。
+
+        Args:
+            qa_pairs: 需要上传的问答记录。
+            file_name: 虚拟文件名；保持历史关键字参数兼容。
+            metadata: 写入问答记录的附加元数据。
+            replace: 是否替换此前同文件记录。
+
+        Returns:
+            str: 内容对应的虚拟文档标识。
+        """
+        virtual_file_name = self.file_query.file_index.canonical_filename(
+            file_name or "nl2sql_qa_pairs_cache.jsonl"
+        )
+        doc_id = hashlib.sha256(virtual_file_name.encode("utf-8")).hexdigest()
+        with self._get_doc_id_lock(doc_id):
+            with self.file_query.file_index.reserve_file_name(
+                doc_id, virtual_file_name
+            ) as reserved_file_name:
+                if reserved_file_name != virtual_file_name:
+                    raise ValueError(
+                        f"upload_qa_pairs: file_name 已被其他文档占用：{virtual_file_name}"
+                    )
+                return self._upload_qa_pairs_unlocked(
+                    qa_pairs=qa_pairs,
+                    filename=reserved_file_name,
+                    metadata=metadata,
+                    replace=replace,
+                )
+
+    def _upload_qa_pairs_unlocked(
+        self,
+        qa_pairs: List[Dict[str, Any]],
+        filename: str = "nl2sql_qa_pairs_cache.jsonl",
+        metadata: Optional[Dict[str, Any]] = None,
+        replace: bool = True,
+    ) -> str:
+        """
+        上传或更新问答对缓存数据。
+
+        每个 QA 对会写成一个独立 chunk，其中 content 仅保存 question，content_raw 保存
+        {"question", "answer"} JSON 字符串。普通 query 默认排除 QA_PAIRS；Text2SQL/NL2SQL
+        缓存检索需要显式传入 main_labels=["QA_PAIRS"]。
+
+        同一虚拟文件内以规范化后的 question 作为唯一键。replace=True 时，已存在的
+        question 会在原 chunk 上更新 content、content_raw、metadata 与向量字段，未存在的
+        question 会追加为新 chunk；replace=False 时，已存在的 question 会被跳过，未存在的
+        question 才会追加为新 chunk。无论 replace 如何取值，都不会为同一个 question
+        重复插入多个 chunk。
+
+        Args:
+            qa_pairs: 问答对列表。每项包含 question、answer，可选 metadata。
+            filename: 虚拟文件名。doc_id 由 filename 稳定计算得到。
+            metadata: 整批公共 metadata。
+            replace: 已存在相同 question 时是否覆盖。默认为 True。
+
+        Returns:
+            str: 稳定虚拟 doc_id。
+        """
+        if not isinstance(qa_pairs, list):
+            raise ValueError("qa_pairs 必须是 JSON 对象列表")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("metadata 必须是 JSON 对象")
+
+        virtual_file_name = filename
+        doc_id = hashlib.sha256(virtual_file_name.encode("utf-8")).hexdigest()
+
+        existing_by_question: Dict[str, Dict[str, Any]] = {}
+        duplicate_existing_ids: List[str] = []
+        max_chunk_id = -1
+
+        body: Dict[str, Any] = {
+            "size": 1000,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_id": doc_id}},
+                        {"term": {"main_label": self._QA_PAIRS_LABEL}},
+                    ]
+                }
+            },
+            "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            "_source": ["chunk_id", "content", "content_raw", "metadata"],
+        }
+        for hit in search_all_hits(self.http, self.cfg.index, body):
+            src = hit["_source"]
+            chunk_id = int(src["chunk_id"])
+            max_chunk_id = max(max_chunk_id, chunk_id)
+
+            payload = json.loads(str(src["content_raw"]))
+            if not isinstance(payload, dict):
+                raise RuntimeError(
+                    f"upload_qa_pairs: doc_id={doc_id} 存在非法 QA_PAIRS content_raw"
+                )
+
+            question = str(payload.get("question") or src.get("content") or "").strip()
+            if question == "":
+                raise RuntimeError(f"upload_qa_pairs: doc_id={doc_id} 存在空 question")
+
+            if question in existing_by_question:
+                duplicate_existing_ids.append(str(hit["_id"]))
+                continue
+
+            existing_by_question[question] = {
+                "_id": str(hit["_id"]),
+                "chunk_id": chunk_id,
+                "metadata": src.get("metadata")
+                if isinstance(src.get("metadata"), dict)
+                else {},
+            }
+
+        base_metadata = {} if metadata is None else dict(metadata)
+        pending_by_question: Dict[str, Dict[str, Any]] = {}
+        planned_new_questions: set[str] = set()
+        for idx, item in enumerate(qa_pairs):
+            if not isinstance(item, dict):
+                raise ValueError(f"qa_pairs[{idx}] 必须是 JSON 对象")
+
+            question = str(item.get("question") or "").strip()
+            answer = str(item.get("answer") or "").strip()
+            if question == "":
+                raise ValueError(f"qa_pairs[{idx}].question 不能为空")
+            if answer == "":
+                raise ValueError(f"qa_pairs[{idx}].answer 不能为空")
+
+            current_metadata = dict(base_metadata)
+            if item.get("metadata") is not None:
+                if not isinstance(item["metadata"], dict):
+                    raise ValueError(f"qa_pairs[{idx}].metadata 必须是 JSON 对象")
+                current_metadata.update(item["metadata"])
+
+            exists = (
+                question in existing_by_question or question in planned_new_questions
+            )
+            if exists and not replace:
+                continue
+
+            pending_by_question[question] = {
+                "answer": answer,
+                "metadata": current_metadata,
+            }
+            if question not in existing_by_question:
+                planned_new_questions.add(question)
+
+        lines: List[str] = []
+        for item_id in duplicate_existing_ids:
+            lines.append(
+                json.dumps(
+                    {"delete": {"_index": self.cfg.index, "_id": item_id}},
+                    ensure_ascii=False,
+                )
+            )
+
+        questions = list(pending_by_question.keys())
+        if len(questions) > 0:
+            chunk_ids_by_question: Dict[str, int] = {}
+            inline_chunks: List[Dict[str, Any]] = []
+            for question in questions:
+                if question in existing_by_question:
+                    chunk_id = int(existing_by_question[question]["chunk_id"])
+                else:
+                    max_chunk_id += 1
+                    chunk_id = max_chunk_id
+                chunk_ids_by_question[question] = chunk_id
+                record = pending_by_question[question]
+                inline_chunks.append(
+                    {
+                        "doc_id": doc_id,
+                        "chunk_id": chunk_id,
+                        "file_name": virtual_file_name,
+                        "headings": [],
+                        "content": question,
+                        "content_raw": json.dumps(
+                            {"question": question, "answer": str(record["answer"])},
+                            ensure_ascii=False,
+                        ),
+                        "main_label": self._QA_PAIRS_LABEL,
+                        "labels": [self._QA_PAIRS_LABEL],
+                        "structure_weight": 1.0,
+                        "metadata": dict(record["metadata"]),
+                    }
+                )
+
+            dense_vecs, sparse_weights = self.index_builder.encode_dense_and_sparse(
+                questions
+            )
+            inline_sub_chunks = self.index_builder.build_inline_clausefuse_sub_chunks(
+                chunks=inline_chunks,
+                show_progress=False,
+            )
+            if sparse_weights is None or len(sparse_weights) != len(questions):
+                raise RuntimeError(
+                    "upload_qa_pairs: sparse weights 数量与 qa_pairs 数量不一致"
+                )
+
+            for idx, question in enumerate(questions):
+                record = pending_by_question[question]
+                chunk_id = chunk_ids_by_question[question]
+                content_raw = json.dumps(
+                    {"question": question, "answer": str(record["answer"])},
+                    ensure_ascii=False,
+                )
+                fields = {
+                    "content": question,
+                    "file_name": virtual_file_name,
+                    "headings": [],
+                    "refs": [],
+                    "labels": [self._QA_PAIRS_LABEL],
+                    "main_label": self._QA_PAIRS_LABEL,
+                    "structure_weight": 1.0,
+                    "page_start": None,
+                    "page_end": None,
+                    "metadata": record["metadata"],
+                    "embedding": weighted_document_vector(dense_vecs[idx], 1.0),
+                    "content_raw": content_raw,
+                    "lexical_weights": sparse_weights[idx],
+                    "sub_chunks": inline_sub_chunks[f"{doc_id}#{chunk_id}"],
+                }
+
+                existing = existing_by_question.get(question)
+                if existing is not None:
+                    lines.append(
+                        json.dumps(
+                            {
+                                "update": {
+                                    "_index": self.cfg.index,
+                                    "_id": existing["_id"],
+                                }
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                    lines.append(json.dumps({"doc": fields}, ensure_ascii=False))
+                    continue
+
+                source = {
+                    **fields,
+                    "doc_id": doc_id,
+                    "chunk_id": chunk_id,
+                    "prev_chunk_id": None,
+                    "next_chunk_id": None,
+                }
+                item_id = f"{doc_id}:{chunk_id}"
+                lines.append(
+                    json.dumps(
+                        {"index": {"_index": self.cfg.index, "_id": item_id}},
+                        ensure_ascii=False,
+                    )
+                )
+                lines.append(json.dumps(source, ensure_ascii=False))
+
+        cache_metadata_values: Dict[str, set[str]] = {}
+        for question, item in existing_by_question.items():
+            if question in pending_by_question:
+                continue
+            for key, value in dict(item.get("metadata") or {}).items():
+                if isinstance(value, list):
+                    values = value
+                else:
+                    values = [value]
+                for current in values:
+                    text = str(current).strip()
+                    if text != "":
+                        cache_metadata_values.setdefault(str(key).strip(), set()).add(
+                            text
+                        )
+        for item in pending_by_question.values():
+            for key, value in dict(item.get("metadata") or {}).items():
+                if isinstance(value, list):
+                    values = value
+                else:
+                    values = [value]
+                for current in values:
+                    text = str(current).strip()
+                    if text != "":
+                        cache_metadata_values.setdefault(str(key).strip(), set()).add(
+                            text
+                        )
+        cache_metadata = {
+            key: sorted(values)
+            for key, values in cache_metadata_values.items()
+            if key != ""
+        }
+
+        if len(lines) == 0:
+            if existing_by_question:
+                self.file_query.file_index.add(
+                    doc_id,
+                    virtual_file_name,
+                    cache_metadata,
+                    main_labels=[self._QA_PAIRS_LABEL],
+                )
+            return doc_id
+
+        parsed_dir = self.index_builder.parsed_dir
+        parsed_dir.mkdir(parents=True, exist_ok=True)
+        ndjson_path = parsed_dir / f"{doc_id}.qa_pairs.bulk.jsonl"
+        ndjson_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        headers = {"Content-Type": "application/x-ndjson"}
+        parts = list(
+            iter_ndjson_parts(
+                str(ndjson_path), self.cfg.bulk_max_bytes, self.cfg.bulk_max_lines
+            )
+        )
+        for idx, part in enumerate(parts, start=1):
+            response = self.http.request(
+                "POST",
+                "_bulk",
+                data=part,
+                headers=headers,
+                timeout=self.cfg.request_timeout * 4,
+            )
+            bulk_resp = response.json()
+            require_bulk_success(
+                bulk_resp, f"QA_PAIRS bulk part={idx}", len(part.splitlines()) // 2
+            )
+
+        self.refresh()
+        self.file_query.file_index.add(
+            doc_id,
+            virtual_file_name,
+            cache_metadata,
+            main_labels=[self._QA_PAIRS_LABEL],
+        )
+        return doc_id
+
+    def _source_fields(self) -> List[str]:
+        """返回检索阶段默认拉取的 _source 字段列表。"""
+        return [
+            "doc_id",
+            "chunk_id",
+            "file_name",
+            "headings",
+            "refs",
+            "labels",
+            "main_label",
+            "structure_weight",
+            "content",
+            "content_raw",
+            "metadata",
+            "page_start",
+            "page_end",
+            "prev_chunk_id",
+            "next_chunk_id",
+        ]
+
+    def query(
+        self,
+        query_text: List[str],
+        rerank_topk: Optional[int] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        main_labels: Optional[Union[str, List[str]]] = None,
+        score_threshold: Optional[float] = None,
+        window: Optional[int] = None,
+        max_merged_tokens: Optional[int] = None,
+        observation: Optional[str] = None,
+        seen_chunks: Optional[List[Dict[str, Any]]] = None,
+        max_chars: Optional[int] = None,
+        mmr_embedding_source: str = "query",
+        reranker_embedding_source: str = "query",
+        query_fusion: str = "concat",
+        mmr_enabled: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """执行固定 one-stage 检索；可选启用论文式 question decomposition。
+
+        默认 ``observation=None`` 时完整保留既有行为：每个 query 分别融合、
+        分别 Jina rerank，再按 query 顺序平铺去重。这样旧 ``/tools/query``
+        调用方升级前后结果路径不变。
+
+        提供 ``observation`` 时启用增强路径。``observation`` 代表原始复杂问题/
+        本轮总体信息需求，仅用于 Top1 passage 和全局 Jina，不作为
+        额外粗召回 Query：各子问题只做粗召回与融合，候选合并并
+        exact dedup 后，先进行跨轮 evidence 去重/MMR 融合而不按最终 TopK
+        截断候选，再以 observation 对完整保留候选做一次全局 Jina 精排。
+
+        Args:
+            query_text: 一至十个独立问题；增强模式中通常为分解后的子问题。
+            rerank_topk: legacy 模式为每个问题的精排数量；增强模式只控制
+                最终 evidence 数量，不影响固定的每问题粗召回上限。
+            metadata_filter: 可选 metadata DSL 或已解析过滤对象。
+            doc_id_set: 可选文档 ID 白名单。
+            main_labels: 可选 main_label 范围；None 使用默认常规标签。
+            score_threshold: 最终分数阈值。
+            window: 可选父 chunk 窗口扩展范围。
+            max_merged_tokens: 可选窗口合并 token 上限。
+            observation: 可选原始复杂问题/总体检索观察；提供时启用增强路径。
+            seen_chunks: 可选历史 evidence 稳定身份列表，元素包含
+                ``doc_id`` 与 ``chunk_id``；普通模式也在旧版精排之后去重。
+            max_chars: 增强路径最终完整 chunk 正文字符预算。
+            mmr_embedding_source: 实验性 MMR 文本来源 full/observation/query。
+            reranker_embedding_source: 实验性 Jina 文档来源 full/observation/query。
+            query_fusion: 跨问题 concat/query_rrf/weighted_union/query_qcmrf_flat。
+            mmr_enabled: 禁用时只执行合并后全局 Jina，不读取 MMR 向量。
+
+        Returns:
+            公开 chunk 列表。
+        """
+        if not isinstance(query_text, list):
+            raise ValueError("OpenSearchEngine.query: query_text 必须是 list[str]")
+        rerank_k = self.cfg.rerank_topk if rerank_topk is None else int(rerank_topk)
+        if rerank_k <= 0:
+            raise ValueError("rerank_topk 必须为正整数")
+        if window is not None:
+            self.chunk_expander.validate_window(window)
+            if max_merged_tokens is not None and int(max_merged_tokens) <= 0:
+                raise ValueError("max_merged_tokens 必须为正整数")
+
+        if type(mmr_enabled) is not bool:
+            raise ValueError("mmr_enabled 必须为 bool")
+        if query_fusion not in (
+            "concat",
+            "query_rrf",
+            "weighted_union",
+            "query_qcmrf_flat",
+        ):
+            raise ValueError(
+                "query_fusion 必须为 concat/query_rrf/weighted_union/query_qcmrf_flat"
+            )
+        allowed_sources = {"full", "observation", "query"}
+        if mmr_embedding_source not in allowed_sources:
+            raise ValueError("mmr_embedding_source 必须为 full/observation/query")
+        if reranker_embedding_source not in allowed_sources:
+            raise ValueError("reranker_embedding_source 必须为 full/observation/query")
+        objective = str(observation or "").strip()
+        enhanced = objective != ""
+        if not enhanced and (
+            mmr_embedding_source != "query"
+            or reranker_embedding_source != "query"
+            or query_fusion != "concat"
+            or not mmr_enabled
+        ):
+            raise ValueError("实验性融合或 source 参数需要 observation")
+        # Observation is a ranking objective, not an unrequested fourth query.
+        # Its embedding is computed alongside the decomposed questions and its
+        # Top1 is returned as a second named inner_hits within the SAME _msearch.
+        effective_queries = [str(item).strip() for item in query_text]
+        if not effective_queries or any(not text for text in effective_queries):
+            raise ValueError("query_text requires at least one non-empty question")
+        if len(effective_queries) > 10:
+            raise ValueError("query_text supports at most 10 questions")
+
+        request_trace_id = current_trace_id() or uuid.uuid4().hex[:16]
+        request = QueryRequest(
+            query_text=effective_queries,
+            rerank_topk=rerank_k,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            main_labels=main_labels,
+            score_threshold=None,
+            trace_id=request_trace_id,
+        )
+
+        # 历史证据无论是否提供 observation 都属于明确输入契约，不能静默忽略。
+        seen_values = [] if seen_chunks is None else list(seen_chunks)
+        seen_ids: set[tuple[str, int]] = set()
+        for item in seen_values:
+            if not isinstance(item, dict):
+                raise ValueError(
+                    "seen_chunks 中每条证据必须是包含 doc_id/chunk_id 的对象"
+                )
+            identity = self._candidate_identity(item)
+            if identity is None:
+                raise ValueError("seen_chunks 需要明确的 doc_id 和整数 chunk_id")
+            seen_ids.add(identity)
+
+        if not enhanced:
+            hits = self.query_service.search_hits(request)
+            if window is not None:
+                source_queries = {
+                    (
+                        str(hit["_source"]["doc_id"]),
+                        int(hit["_source"]["chunk_id"]),
+                    ): list(hit["_source"]["sources"])
+                    for hit in hits
+                }
+                trace_id = hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+                hits = self.chunk_expander.expand(
+                    hits=hits,
+                    window=window,
+                    max_merged_tokens=max_merged_tokens,
+                    trace_id=trace_id + ".win",
+                )
+                hits = self._set_chunk_sources(hits, source_queries)
+            if seen_ids and hits:
+                # 普通查询只做稳定身份排除：沿用前序逐问题 Jina 排名和分数，
+                # 不引入增强 MMR，也不需要历史向量或重复精排。
+                hits = sorted(
+                    (
+                        hit
+                        for hit in hits
+                        if self._candidate_identity(hit["_source"]) not in seen_ids
+                    ),
+                    key=lambda hit: float(
+                        hit["score"] if "score" in hit else hit["_score"]
+                    ),
+                    reverse=True,
+                )
+            return opensearch_hit_process(hits, score_threshold=score_threshold)
+
+        enhanced_started = time.perf_counter()
+        decomposed_options = {
+            "seen_identities": seen_ids,
+        }
+        if not mmr_enabled:
+            decomposed_options["mmr_enabled"] = False
+        if query_fusion != "concat":
+            decomposed_options["query_fusion"] = query_fusion
+        if mmr_embedding_source != "query" or reranker_embedding_source != "query":
+            decomposed_options["mmr_vector_source"] = mmr_embedding_source
+            decomposed_options["jina_passage_source"] = reranker_embedding_source
+        hits = self.query_service.search_hits_decomposed(
+            request, objective, **decomposed_options
+        )
+        retrieve_ms = (time.perf_counter() - enhanced_started) * 1000.0
+        candidates_before_jina = len(hits)
+        if window is not None:
+            source_queries = {
+                (str(hit["_source"]["doc_id"]), int(hit["_source"]["chunk_id"])): list(
+                    hit["_source"].get("sources") or []
+                )
+                for hit in hits
+            }
+            trace_id = hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+            hits = self.chunk_expander.expand(
+                hits=hits,
+                window=window,
+                max_merged_tokens=max_merged_tokens,
+                trace_id=trace_id + ".win",
+            )
+            hits = self._set_chunk_sources(hits, source_queries)
+
+        # MMR 对照严格复用相同候选；关闭时不访问父/子 embedding。
+        mmr_started = time.perf_counter()
+        if mmr_enabled:
+            merged_candidates = self.rerank_candidates(
+                query=objective,
+                candidates=hits,
+                seen_chunks=seen_values,
+                topk=max(1, len(hits)),
+                max_chars=None,
+                rerank=False,
+                text_sources=RerankTextSources(
+                    mmr=mmr_embedding_source, jina=reranker_embedding_source
+                ),
+                trace_id=request_trace_id,
+            )
+        else:
+            merged_candidates = []
+            for hit in hits:
+                source = dict(hit["_source"])
+                if reranker_embedding_source == "observation":
+                    source["rerank_content"] = source["observation_passage_content"]
+                elif reranker_embedding_source == "full":
+                    source["rerank_content"] = source["content"]
+                source["score"] = float(hit["_score"])
+                merged_candidates.append(source)
+        mmr_ms = (time.perf_counter() - mmr_started) * 1000.0
+        ranked_hits = [
+            {"_source": source, "_score": float(source["score"])}
+            for source in merged_candidates
+        ]
+        jina_started = time.perf_counter()
+        if self.reranker is not None and ranked_hits:
+            with trace_span("query.jina_forward"):
+                ranked_hits = self.reranker.forward(objective, ranked_hits)
+                apply_rerank_score_norm(ranked_hits)
+        jina_ms = (time.perf_counter() - jina_started) * 1000.0
+        # observation 仅用于 Top1 passage 和全局 Jina，不新增粗召回 Route。
+        output_queries = len(
+            {str(query).strip() for query in query_text if str(query).strip()}
+        )
+        ranked_hits = ranked_hits[: rerank_k * max(1, output_queries)]
+        if max_chars is not None:
+            char_budget = int(max_chars)
+            if char_budget <= 0:
+                raise ValueError("max_chars 必须为正整数")
+            used_chars = 0
+            budget_hits = []
+            for hit in ranked_hits:
+                content = str(hit["_source"]["content"])
+                if used_chars + len(content) > char_budget:
+                    continue
+                budget_hits.append(hit)
+                used_chars += len(content)
+            ranked_hits = budget_hits
+        result = opensearch_hit_process(ranked_hits, score_threshold=score_threshold)
+        self._log.info(
+            "[OneStageEnhanced] trace_id=%s queries=%d query_fusion=%s "
+            "coarse_candidates=%d mmr_selected=%d final=%d seen=%d "
+            "coarse_ms=%.2f mmr_ms=%.2f jina_wall_ms=%.2f "
+            "finalize_ms=%.2f total_ms=%.2f",
+            request_trace_id,
+            len(effective_queries),
+            query_fusion,
+            candidates_before_jina,
+            len(merged_candidates),
+            len(result),
+            len(seen_ids),
+            retrieve_ms,
+            mmr_ms,
+            jina_ms,
+            ((time.perf_counter() - enhanced_started) * 1000.0)
+            - retrieve_ms
+            - mmr_ms
+            - jina_ms,
+            (time.perf_counter() - enhanced_started) * 1000.0,
+        )
+        return result
+
+    @staticmethod
+    def _candidate_identity(value: Dict[str, Any]) -> tuple[str, int] | None:
+        """提取候选或历史证据的稳定 ``(doc_id, chunk_id)`` 身份。"""
+        doc_id = value.get("doc_id")
+        chunk_id = value.get("chunk_id")
+        if (
+            not isinstance(doc_id, str)
+            or not doc_id.strip()
+            or type(chunk_id) is not int
+        ):
+            return None
+        return doc_id.strip(), chunk_id
+
+    @traced("query.mmr_and_history_vectors")
+    def rerank_candidates(
+        self,
+        query: str,
+        candidates: List[Dict[str, Any]],
+        seen_chunks: Optional[List[Dict[str, Any]]] = None,
+        topk: int = 20,
+        max_chars: Optional[int] = None,
+        rerank: bool = True,
+        text_sources: RerankTextSources = RerankTextSources(),
+        trace_id: str = "",
+    ) -> List[Dict[str, Any]]:
+        """对外部候选做全局相关性精排与跨轮 MMR 选择。
+
+        仅供 Engine 的 observation 增强路径使用；不对外暴露独立 HTTP 入口。
+
+        Args:
+            query: 相关性目标文本。
+            candidates: 待排序的候选记录。
+            seen_chunks: 前轮已经交付的证据，用于排除重复。
+            topk: 最多选取的证据条数。
+            max_chars: 结果总文本长度上限。
+            rerank: 是否先由 Jina 对候选进行相关性精排。
+            text_sources: 本次 MMR 与 Jina 共同使用的预存文本视图。
+            trace_id: 本轮增强检索的关联标识，独立调用时可为空。
+
+        Returns:
+            List[Dict[str, Any]]: MMR 选定并附带排序分数的证据。
+        """
+        objective = str(query or "").strip()
+        if objective == "":
+            raise ValueError("rerank_candidates: query 不能为空")
+        limit = int(topk)
+        if limit <= 0:
+            raise ValueError("rerank_candidates: topk 必须为正整数")
+        diversity = 0.75
+        threshold = 0.98
+        char_budget = None if max_chars is None else int(max_chars)
+        if char_budget is not None and char_budget <= 0:
+            raise ValueError("rerank_candidates: max_chars 必须为正整数或 null")
+
+        seen_values = [] if seen_chunks is None else list(seen_chunks)
+        seen_ids: set[tuple[str, int]] = set()
+        for item in seen_values:
+            if not isinstance(item, dict):
+                raise ValueError("seen_chunks 中每条证据必须包含 doc_id/chunk_id")
+            identity = self._candidate_identity(item)
+            if identity is None:
+                raise ValueError("seen_chunks 需要明确的 doc_id 和整数 chunk_id")
+            seen_ids.add(identity)
+
+        hits: List[Dict[str, Any]] = []
+        original_by_identity: Dict[tuple[str, int], Dict[str, Any]] = {}
+        identity_by_hit_id: Dict[int, tuple[str, int] | None] = {}
+        for item in candidates:
+            if not isinstance(item, dict):
+                raise ValueError("rerank_candidates: candidate 必须为对象")
+            if "_source" in item:
+                # 无 observation + seen_chunks 使用已完成的逐问题 Jina 分数；
+                # 原始 _score 只是粗召回分数，不能覆盖 Jina 的排序结果。
+                score = float(
+                    item["score"] if not rerank and "score" in item else item["_score"]
+                )
+            else:
+                score = float(item["score"])
+            source = (
+                item.get("_source") if isinstance(item.get("_source"), dict) else item
+            )
+            if not isinstance(source, dict):
+                raise ValueError("rerank_candidates: _source 必须为对象")
+            identity = self._candidate_identity(source)
+            if identity is None:
+                raise ValueError("MMR candidate requires doc_id and integer chunk_id")
+            if identity in seen_ids:
+                continue
+            source_copy = dict(source)
+            hit = {
+                "_index": self.cfg.index,
+                "_id": str(item.get("_id") or ""),
+                "_score": score,
+                "_source": source_copy,
+            }
+            hits.append(hit)
+            identity_by_hit_id[id(hit)] = identity
+            if identity is not None and identity not in original_by_identity:
+                original_by_identity[identity] = item
+
+        if not hits:
+            return []
+        if rerank and self.reranker is not None:
+            ranked = self.reranker.forward(objective, hits)
+            apply_rerank_score_norm(ranked)
+        else:
+            ranked = sorted(hits, key=lambda item: float(item["_score"]), reverse=True)
+            for hit in ranked:
+                hit["score"] = float(hit["_score"])
+
+        ranked_ids = [
+            identity_by_hit_id.get(id(hit)) or self._candidate_identity(hit["_source"])
+            for hit in ranked
+        ]
+        vector_started = time.perf_counter()
+        source_field = {
+            "full": "embedding",
+            "query": "rerank_passage_embedding",
+            "observation": "observation_passage_embedding",
+        }[text_sources.mmr]
+        vectors: Dict[tuple[str, int], np.ndarray] = {}
+        for hit, identity in zip(ranked, ranked_ids, strict=True):
+            if identity is None:
+                raise ValueError("MMR candidate identity missing")
+            source = hit["_source"]
+            if source_field not in source:
+                raise ValueError(
+                    f"MMR v6 missing precomputed {source_field}: {identity}"
+                )
+            vectors[identity] = original_document_direction(source[source_field])
+        # 历史向量由 RAG 自己根据稳定身份从索引和进程级缓存获取，HTTP
+        # 调用方的 seen_chunks 只包含 doc_id/chunk_id，从不读取附带向量。
+        if seen_ids:
+            historical = self._get_parent_vectors(seen_ids)
+            missing = seen_ids - historical.keys()
+            if missing:
+                self._log.warning(
+                    "[OpenSearchPartialRead] trace_id=%s MMR history unavailable=%d",
+                    trace_id,
+                    len(missing),
+                )
+            vectors.update(historical)
+        self._log.info(
+            "[MMRVectorFetch] trace_id=%s source=%s inline=%d extra_lookup=0 "
+            "available=%d elapsed_ms=%.1f",
+            trace_id,
+            text_sources.mmr,
+            len(ranked),
+            len(vectors),
+            (time.perf_counter() - vector_started) * 1000.0,
+        )
+        reference_vectors = [vectors[key] for key in seen_ids if key in vectors]
+
+        selected: List[Dict[str, Any]] = []
+        used_chars = 0
+        remaining = list(zip(ranked, ranked_ids, strict=True))
+        selection_started = time.perf_counter()
+        # 相同候选全集内批量计算相似度，避免 P16 高频调用小型 np.dot。
+        # seen 历史向量复用服务内缓存；不扩大候选或改变 MMR 权重。
+        similarities: np.ndarray | None = None
+        positions = list(range(len(remaining)))
+        if len(remaining) >= 32:
+            matrix = np.stack([vectors[identity] for _, identity in remaining])
+            similarities = np.einsum("ik,jk->ij", matrix, matrix, optimize=False)
+        # 历史 seen 相似度只取一次，随后每选中一个候选只增量更新。
+        max_similarities: List[float] = []
+        for _, identity in remaining:
+            vector = vectors.get(identity) if identity is not None else None
+            max_similarity = 0.0
+            if vector is not None:
+                for ref in reference_vectors:
+                    max_similarity = max(max_similarity, float(np.dot(vector, ref)))
+            max_similarities.append(max_similarity)
+        while remaining and len(selected) < limit:
+            best_pos: int | None = None
+            best_value: float | None = None
+            best_similarity = 0.0
+            for pos, (hit, identity) in enumerate(remaining):
+                relevance = float(hit["score"])
+                max_similarity = max_similarities[pos]
+                if max_similarity >= threshold:
+                    continue
+                value = diversity * relevance - (1.0 - diversity) * max_similarity
+                if best_value is None or value > best_value:
+                    best_pos = pos
+                    best_value = value
+                    best_similarity = max_similarity
+            if best_pos is None:
+                break
+
+            hit, identity = remaining.pop(best_pos)
+            max_similarities.pop(best_pos)
+            chosen_position = positions.pop(best_pos)
+            source = dict(hit.get("_source") or {})
+            content = str(source.get("content_raw") or source.get("content") or "")
+            if char_budget is not None and used_chars + len(content) > char_budget:
+                continue
+
+            if text_sources.jina == "observation":
+                if identity is None:
+                    raise ValueError("MMR candidate missing identity")
+                if "observation_passage_content" not in source:
+                    raise ValueError(f"MMR observation passage missing: {identity}")
+                source["rerank_content"] = source["observation_passage_content"]
+            elif text_sources.jina == "full":
+                source["rerank_content"] = str(source["content"])
+            source["score"] = float(hit["score"])
+            source["rerank_score"] = float(hit.get("rerank_score", source["score"]))
+            source["mmr_score"] = float(
+                best_value if best_value is not None else source["score"]
+            )
+            source["max_similarity"] = float(best_similarity)
+            original = (
+                original_by_identity.get(identity) if identity is not None else None
+            )
+            if original is not None and "sources" in original:
+                source["sources"] = list(original.get("sources") or [])
+            elif "sources" not in source:
+                source["sources"] = [objective]
+            selected.append(source)
+            used_chars += len(content)
+            vector = vectors.get(identity) if identity is not None else None
+            if vector is not None:
+                for pos, (_, remaining_identity) in enumerate(remaining):
+                    other = (
+                        vectors.get(remaining_identity)
+                        if remaining_identity is not None
+                        else None
+                    )
+                    if other is not None:
+                        similarity = (
+                            float(similarities[positions[pos], chosen_position])
+                            if similarities is not None
+                            else float(np.dot(other, vector))
+                        )
+                        max_similarities[pos] = max(max_similarities[pos], similarity)
+        self._log.info(
+            "[MMRSelect] trace_id=%s incoming=%d seen=%d vectorized=%d "
+            "selected=%d excluded=%d elapsed_ms=%.3f",
+            trace_id,
+            len(candidates),
+            len(seen_ids),
+            len(vectors),
+            len(selected),
+            len(candidates) - len(selected),
+            (time.perf_counter() - selection_started) * 1000.0,
+        )
+        return selected
+
+    def chunks(
+        self,
+        doc_id: str,
+        begin_id: Optional[int] = None,
+        end_id: Optional[int] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        读取指定文档的 chunks 原始 hits。
+
+        ``begin_id`` 与 ``end_id`` 均为 ``None`` 时读取全文；指定边界时采用左闭右开区间
+        ``[begin_id, end_id)``。仅指定一个边界时，另一侧为开放区间。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 文档 ID。
+            begin_id: 可选起始 chunk_id，包含；None 表示从文档开头读取。
+            end_id: 可选结束 chunk_id，不包含；None 表示读取到文档末尾。
+
+        Returns:
+            List[Dict[str, Any]]: 按 chunk_id 升序排列的 OpenSearch hits 原始结构列表。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("chunks: doc_id 不能为空")
+
+        begin_value = None if begin_id is None else int(begin_id)
+        end_value = None if end_id is None else int(end_id)
+        if begin_value is not None and begin_value < 0:
+            raise ValueError("chunks: begin_id 不能小于 0")
+        if end_value is not None and end_value < 0:
+            raise ValueError("chunks: end_id 不能小于 0")
+        if (
+            begin_value is not None
+            and end_value is not None
+            and begin_value >= end_value
+        ):
+            return []
+
+        filters: List[Dict[str, Any]] = [{"term": {"doc_id": did}}]
+        chunk_range: Dict[str, int] = {}
+        if begin_value is not None:
+            chunk_range["gte"] = begin_value
+        if end_value is not None:
+            chunk_range["lt"] = end_value
+        if chunk_range:
+            filters.append({"range": {"chunk_id": chunk_range}})
+
+        page_size = 1000
+        if begin_value is not None and end_value is not None:
+            page_size = min(page_size, end_value - begin_value)
+
+        body: Dict[str, Any] = {
+            "size": page_size,
+            "query": {"bool": {"filter": filters}},
+            "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            "_source": self._source_fields(),
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                body["query"] = {"bool": {"filter": [body["query"], scope]}}
+        hits = search_all_hits(
+            self.http, self.cfg.index, body, partial_logger=self._log
+        )
+        return self._set_chunk_sources(hits, {})
+
+    def chunk_amount(
+        self, doc_id: str, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None
+    ) -> int:
+        """
+        返回指定文档的 chunk 数量。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 文档 ID。
+
+        Returns:
+            int: 当前文档 chunk 条数。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("chunk_amount: doc_id 不能为空")
+
+        body = {
+            "size": 0,
+            "track_total_hits": True,
+            "query": {"term": {"doc_id": did}},
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                body["query"] = {"bool": {"filter": [body["query"], scope]}}
+        resp = self._search(body, "chunk 数量查询", allow_partial=True)
+        return int(resp["hits"]["total"]["value"])
+
+    def outline(
+        self, doc_id: str, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        返回指定文档中目录相关 chunks 的原始 hits。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 文档 ID。
+
+        Returns:
+            List[Dict[str, Any]]: OpenSearch hits 原始结构列表。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("outline: doc_id 不能为空")
+
+        body: Dict[str, Any] = {
+            "size": 1000,
+            "query": {
+                "bool": {
+                    "filter": [{"term": {"doc_id": did}}],
+                    "should": [
+                        {"term": {"main_label": "DOCUMENT_INDEX"}},
+                        {"term": {"labels": "DOCUMENT_INDEX"}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            },
+            "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            "_source": self._source_fields(),
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                body["query"] = {"bool": {"filter": [body["query"], scope]}}
+        hits = search_all_hits(
+            self.http, self.cfg.index, body, partial_logger=self._log
+        )
+        return self._set_chunk_sources(hits, {})
+
+    def pages(
+        self,
+        doc_id: str,
+        begin: int,
+        end: int,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        按左闭右开页码范围 ``[begin, end)`` 获取指定文档的 chunks 原始 hits。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 文档 ID。
+            begin: 起始页码，包含。
+            end: 结束页码，不包含。
+
+        Returns:
+            List[Dict[str, Any]]: OpenSearch hits 原始结构列表。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("pages: doc_id 不能为空")
+
+        begin_value = int(begin)
+        end_value = int(end)
+        if begin_value < 0 or end_value <= begin_value:
+            raise ValueError(
+                "pages: 页码范围必须满足 0 <= begin < end，并采用左闭右开 [begin, end)"
+            )
+
+        exists_body: Dict[str, Any] = {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_id": did}},
+                        {"exists": {"field": "page_start"}},
+                        {"exists": {"field": "page_end"}},
+                    ]
+                }
+            },
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                exists_body["query"]["bool"]["filter"].append(scope)
+        exists_resp = self._search(
+            exists_body, "分页读取前的页码完整性查询", allow_partial=True
+        )
+        total = exists_resp["hits"]["total"]["value"]
+        if total <= 0:
+            if search_response_is_partial(exists_resp):
+                return []
+            raise ValueError(
+                f"文件 doc_id={did} 缺少页码信息，无法使用 /tools/pages 按页读取；请改用 /tools/chunks 按 chunk 范围读取。"
+            )
+
+        body: Dict[str, Any] = {
+            "size": 1000,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_id": did}},
+                        {"range": {"page_end": {"gte": begin_value}}},
+                        {"range": {"page_start": {"lt": end_value}}},
+                    ]
+                }
+            },
+            "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            "_source": self._source_fields(),
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                body["query"] = {"bool": {"filter": [body["query"], scope]}}
+        hits = search_all_hits(
+            self.http, self.cfg.index, body, partial_logger=self._log
+        )
+        return self._set_chunk_sources(hits, {})
+
+    def chunk_window(
+        self,
+        doc_id: Union[str, List[str]],
+        chunk_id: Union[int, List[int]],
+        window: Optional[int] = None,
+        max_prev: int = 5,
+        max_next: int = 5,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        获取指定 chunk 的邻域窗口原始 hits。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 单个 doc_id 或 doc_id 列表。
+            chunk_id: 单个 chunk_id 或 chunk_id 列表，与 doc_id 类型保持一致。
+            window: 可选奇数窗口大小。传入后会覆盖 max_prev/max_next。
+            max_prev: 向前扩展 chunk 数量。
+            max_next: 向后扩展 chunk 数量。
+
+        Returns:
+            List[Dict[str, Any]]: 每个元素固定字段：
+                - doc_id: 文档 ID
+                - chunk_id: 中心 chunk_id
+                - hits: 当前窗口内的 OpenSearch hits 原始结构列表
+
+        Raises:
+            ValueError: 输入类型不匹配、数量不一致或 doc_id 为空时抛出。
+        """
+        single_mode = isinstance(doc_id, str) and isinstance(chunk_id, int)
+        batch_mode = isinstance(doc_id, list) and isinstance(chunk_id, list)
+
+        if not single_mode and not batch_mode:
+            raise ValueError(
+                "chunk_window: doc_id 与 chunk_id 必须同时为单个值或同时为列表"
+            )
+
+        if window is not None:
+            validated = self.chunk_expander.validate_window(window)
+            half = (validated - 1) // 2
+            max_prev = half
+            max_next = half
+
+        prev_n = max(0, int(max_prev))
+        next_n = max(0, int(max_next))
+
+        if single_mode:
+            doc_ids = [str(doc_id).strip()]
+            chunk_ids = [int(chunk_id)]
+        else:
+            doc_ids = [str(x).strip() for x in doc_id]
+            chunk_ids = [int(x) for x in chunk_id]
+
+        if len(doc_ids) != len(chunk_ids):
+            raise ValueError("chunk_window: doc_id 与 chunk_id 数量不一致")
+
+        out: List[Dict[str, Any]] = []
+        for did, cid in zip(doc_ids, chunk_ids):
+            if did == "":
+                raise ValueError("chunk_window: doc_id 不能为空")
+
+            left_id = max(0, cid - prev_n)
+            right_id = cid + next_n + 1
+            hits = self.chunks(
+                doc_id=did,
+                begin_id=left_id,
+                end_id=right_id,
+                metadata_filter=metadata_filter,
+            )
+            out.append({"doc_id": did, "chunk_id": cid, "hits": hits})
+
+        return out
+
+    def metadata(
+        self, doc_id: str, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None
+    ) -> Dict[str, Any]:
+        """
+        获取指定文档的 metadata。
+
+        Args:
+            metadata_filter: 可选元数据过滤，与文档及范围条件取交集。
+            doc_id: 文档 ID。
+
+        Returns:
+            Dict[str, Any]: 文档 metadata。文档不存在时返回空 dict。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("metadata: doc_id 不能为空")
+
+        body: Dict[str, Any] = {
+            "size": 1,
+            "_source": ["doc_id", "file_name", "metadata"],
+            "query": {"term": {"doc_id": did}},
+        }
+        if metadata_filter is not None:
+            scope = self._dsl.parse(metadata_filter)
+            if scope is not None:
+                body["query"] = {"bool": {"filter": [body["query"], scope]}}
+        resp = self._search(body, "文档 metadata 查询", allow_partial=True)
+        hits = resp["hits"]["hits"]
+        if len(hits) == 0:
+            return {}
+
+        src = hits[0]["_source"]
+        if "metadata" not in src or src["metadata"] is None:
+            return {}
+        if not isinstance(src["metadata"], dict):
+            raise RuntimeError(f"metadata(): doc_id={did} 的 metadata 不是 dict")
+        return src["metadata"]
+
+    def update_metadata(self, doc_id: str, metadata: Dict[str, Any]) -> bool:
+        """
+        更新指定文档的 metadata 字段。
+
+        Args:
+            doc_id: 文档 ID。
+            metadata: 待写入的 metadata 键值对。
+
+        Returns:
+            bool:
+                - True: 至少更新到一条记录
+                - False: 目标 doc_id 不存在，未更新到任何记录
+
+        Raises:
+            ValueError: doc_id 为空或 metadata 不是非空 dict 时抛出。
+        """
+        if not isinstance(metadata, dict) or len(metadata) == 0:
+            raise ValueError("update_metadata: metadata 必须为非空 dict")
+
+        did = str(doc_id).strip()
+        if did == "":
+            raise ValueError("update_metadata: doc_id 不能为空")
+
+        script = (
+            "if (ctx._source.metadata == null) { ctx._source.metadata = new HashMap(); } "
+            "for (entry in params.meta.entrySet()) { ctx._source.metadata[entry.getKey()] = entry.getValue(); }"
+        )
+        body = {
+            "query": {"term": {"doc_id": did}},
+            "script": {
+                "source": script,
+                "lang": "painless",
+                "params": {"meta": metadata},
+            },
+        }
+        resp = self.http.post(
+            f"{self.cfg.index}/_update_by_query",
+            body,
+            timeout=self.cfg.request_timeout * 4,
+        )
+        updated = int(resp["updated"])
+        self._log.info("更新 metadata doc_id=%s updated=%s", did, updated)
+        self.refresh()
+        if updated > 0:
+            self.file_query.file_index.update_metadata(did, metadata)
+        return updated > 0
+
+    @staticmethod
+    def build(
+        os_url: str,
+        username: str,
+        password: str,
+        index: str = "kb_chunks",
+        shards: int = 3,
+        replicas: int | None = None,
+        embedding_dim: int = 1024,
+        request_timeout: int = 120,
+        segment_index_suffix: str = ".segments",
+        skip_existing: bool = False,
+        preload_search_pages: bool = False,
+    ) -> dict:
+        """创建知识库索引，或校验已存在的目标索引。
+
+        mapping 与整库重建脚本和 DocParser 增量入库使用同一字段契约；
+        ``skip_existing=True`` 时仅校验索引存在并跳过重复创建。
+
+        Args:
+            os_url: OpenSearch 服务地址。
+            username: Basic Auth 用户名。
+            password: Basic Auth 密码。
+            index: chunks 索引名。
+            shards: chunks 分片数。
+            replicas: 固定副本数；None 时按建库时的数据节点数计算。
+            embedding_dim: 向量维度。
+            request_timeout: 请求超时，单位秒。
+            segment_index_suffix: 兼容的旧 segment 索引后缀。
+            skip_existing: 索引已存在时是否跳过创建。
+            preload_search_pages: 扩展预加载并等待目标索引主分片就绪。
+
+        Returns:
+            包含 success、message、status_code 与 response 的结果对象。
+        """
+        return build_opensearch_indices(
+            os_url=os_url,
+            username=username,
+            password=password,
+            index=index,
+            shards=shards,
+            replicas=replicas,
+            embedding_dim=embedding_dim,
+            request_timeout=request_timeout,
+            segment_index_suffix=segment_index_suffix,
+            verify_ssl=bool(OpenSearchEngine.VERIFY_SSL),
+            skip_existing=skip_existing,
+            preload_search_pages=preload_search_pages,
+        )
+
+    @staticmethod
+    def delete_index(
+        os_url: str,
+        username: str,
+        password: str,
+        index: str = "kb_chunks",
+        request_timeout: int = 120,
+        segment_index_suffix: str = ".segments",
+    ) -> dict:
+        """删除 chunks 索引与兼容的旧 segment 索引。
+
+        Args:
+            os_url: OpenSearch 服务地址。
+            username: Basic Auth 用户名。
+            password: Basic Auth 密码。
+            index: chunks 索引名。
+            request_timeout: 请求超时，单位秒。
+            segment_index_suffix: 兼容的旧 segment 索引后缀。
+
+        Returns:
+            包含 success、message、status_code 与 response 的结果对象。
+        """
+        return delete_opensearch_indices(
+            os_url=os_url,
+            username=username,
+            password=password,
+            index=index,
+            request_timeout=request_timeout,
+            segment_index_suffix=segment_index_suffix,
+            verify_ssl=bool(OpenSearchEngine.VERIFY_SSL),
+        )
+
+    @staticmethod
+    def _set_chunk_sources(
+        hits: List[Dict[str, Any]],
+        sources_by_chunk: Dict[tuple[str, int], List[str]],
+    ) -> List[Dict[str, Any]]:
+        """为 chunk hit 写入查询来源。
+
+        Args:
+            hits: OpenSearch 风格的父 chunk hit 列表。
+            sources_by_chunk: ``(doc_id, chunk_id)`` 到查询文本列表的映射；
+                无查询上下文的读取接口传入空映射。
+
+        Returns:
+            写入 ``_source.sources`` 后的原 hit 列表。窗口结果会聚合
+            ``chunk_ids`` 覆盖的全部中心 chunk 来源。
+        """
+        for hit in hits:
+            source = {"page_start": None, "page_end": None, **hit["_source"]}
+            hit["_source"] = source
+            chunk_ids = (
+                [int(value) for value in source["chunk_ids"]]
+                if "chunk_ids" in source
+                else [int(source["chunk_id"])]
+            )
+            queries: List[str] = []
+            for chunk_id in chunk_ids:
+                key = (str(source["doc_id"]), chunk_id)
+                if key not in sources_by_chunk:
+                    continue
+                for query in sources_by_chunk[key]:
+                    if query not in queries:
+                        queries.append(query)
+            source["sources"] = queries
+        return hits

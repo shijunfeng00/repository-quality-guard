@@ -1,0 +1,611 @@
+# -*- coding: utf-8 -*-
+"""文件级检索：共享 passage 粗召回、文档聚合与一次文件级 rerank。"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+import time
+from collections import defaultdict
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from ..file_index import FileIndex
+from ..utils import apply_rerank_score_norm
+from .base import QueryRequest
+from .policies import ROUTES
+from .service import ClauseFuseQuery
+
+
+class FileQueryChunk(dict):
+    """文件级检索统一输出对象。"""
+
+    __slots__ = ()
+
+
+class FileQuery:
+    """把共享粗召回投影为 ``doc_id`` 排名，并只执行一次文件级 rerank。
+
+    文件检索不再维护独立 BM25/Sparse/heading 检索栈。它直接消费普通
+    ``query`` 在 Jina passage rerank 前产生的四路粗召回计划：先在各 Route
+    内把 passage 排名聚合成 document 排名，再与轻量文件名排名做 WRRF。
+    每个候选文件只选择少量高相关且不重复的 evidence，构造固定预算 dossier
+    交给 Jina，因此文档长度不会线性放大最终 prefill。
+    """
+
+    _DOC_HIT_LIMIT_PER_ROUTE = 3
+    _EVIDENCE_POOL_PER_DOC = 10
+    _EVIDENCE_LIMIT = 3
+    _EVIDENCE_CONTENT_CHARS = 180
+    _HEADING_CHARS = 140
+    _MIN_FILE_RERANK_CANDIDATES = 24
+    _MAX_FILE_RERANK_CANDIDATES = 32
+    _FILENAME_WEIGHT = 1.0
+    _DUPLICATE_SIMILARITY = 0.82
+    _STRONG_FILENAME_REASONS = {
+        "exact",
+        "standard",
+        "prefix",
+        "compact_prefix",
+        "contains",
+        "compact_contains",
+    }
+
+    def __init__(
+        self,
+        cfg: Any,
+        http: Any,
+        dsl: Any,
+        query_service: ClauseFuseQuery,
+        reranker: Optional[Any],
+        logger: logging.Logger,
+    ) -> None:
+        """初始化文件目录索引与共享粗召回依赖。
+
+        Args:
+            cfg: RAG 运行配置。
+            http: OpenSearch HTTP 客户端。
+            dsl: metadata filter DSL 解析器。
+            query_service: 普通 query 使用的共享粗召回服务。
+            reranker: 可选文件级 reranker；存在时每次文件查询只调用一次。
+            logger: 运行日志记录器。
+
+        Returns:
+            None。
+        """
+        self.cfg = cfg
+        self.http = http
+        self.dsl = dsl
+        self.query_service = query_service
+        self.reranker = reranker
+        self._log = logger
+        self.file_index = FileIndex(config=cfg, http=http, logger=logger)
+
+    def close(self) -> None:
+        """结束文件查询生命周期。
+
+        FileQuery 不再拥有线程池或模型资源，因此无需释放独占资源。该方法保留
+        OpenSearchEngine 既有生命周期调用契约。
+
+        Returns:
+            None。
+        """
+
+    def query(
+        self,
+        query_text: str,
+        metadata_filter: Optional[Any],
+        doc_id_set: Optional[List[str]],
+        main_labels: List[str],
+        rerank_topk: int,
+        score_threshold: Optional[float],
+        seen_chunks: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[Dict[str, Any]]:
+        """返回文件排名及代表性 chunk 证据。
+
+        Args:
+            query_text: 检索问题。
+            metadata_filter: 可选元数据过滤条件。
+            doc_id_set: 可选文件 ID 范围。
+            main_labels: 主标签过滤条件。
+            rerank_topk: 返回文件数量上限。
+            score_threshold: 可选结果分数阈值。
+            seen_chunks: 已引用证据的 doc_id、chunk_id 身份列表。
+
+        Returns:
+            文件结果列表，每项携带文件分数及代表性证据。
+        """
+        seen_identities: set[tuple[str, int]] = set()
+        if seen_chunks is not None:
+            if not isinstance(seen_chunks, list):
+                raise ValueError("seen_chunks 必须是数组或 null")
+            for item in seen_chunks:
+                if not isinstance(item, dict):
+                    raise ValueError("seen_chunks 中每条证据必须包含 doc_id/chunk_id")
+                if "doc_id" not in item or "chunk_id" not in item:
+                    raise ValueError("seen_chunks 需要明确的 doc_id 和整数 chunk_id")
+                doc_id = item["doc_id"]
+                chunk_id = item["chunk_id"]
+                if (
+                    not isinstance(doc_id, str)
+                    or not doc_id.strip()
+                    or type(chunk_id) is not int
+                ):
+                    raise ValueError("seen_chunks 需要明确的 doc_id 和整数 chunk_id")
+                seen_identities.add((doc_id.strip(), chunk_id))
+        started = time.perf_counter()
+        query = str(query_text).strip()
+        if query == "":
+            return []
+        if int(rerank_topk) <= 0:
+            raise ValueError("rerank_topk 必须为正整数")
+
+        # The four-route plan stays unchanged; only file candidate lookup moves.
+        coarse_started = time.perf_counter()
+        request = QueryRequest(
+            query_text=[query],
+            rerank_topk=int(rerank_topk),
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            main_labels=main_labels,
+            score_threshold=None,
+        )
+        plans = self.query_service.retrieve_plans(request)
+        if len(plans) != 1:
+            raise RuntimeError(
+                f"文件检索粗召回计划数量异常：expected=1 actual={len(plans)}"
+            )
+        plan = plans[0]
+        # main_label in chunk DSL is a field over chunks; the document catalogue
+        # stores their union in main_labels, and metadata/doc_id filters are kept.
+        coarse_ms = (time.perf_counter() - coarse_started) * 1000.0
+        scope_started = time.perf_counter()
+        catalogue_filter = self.dsl.parse(metadata_filter)
+        filename_hits = self.file_index.query_filename(
+            query,
+            max(int(self.cfg.filename_candidate_topk), int(rerank_topk) * 5),
+            set(doc_id_set) if doc_id_set is not None else None,
+            main_labels=main_labels,
+            filter_dsl=catalogue_filter,
+        )
+        candidate_doc_ids = {str(item["doc_id"]) for item in plan.parents.values()}
+        candidate_doc_ids.update(str(hit["doc_id"]) for hit in filename_hits)
+        if doc_id_set is not None:
+            candidate_doc_ids.intersection_update(doc_id_set)
+        docs = self.file_index.records(candidate_doc_ids, main_labels, catalogue_filter)
+        if not docs:
+            return []
+        doc_map = {str(item["doc_id"]): item for item in docs}
+        allowed_doc_ids = set(doc_map)
+        filename_hits = [
+            hit for hit in filename_hits if hit["doc_id"] in allowed_doc_ids
+        ]
+        scope_source = "file_index"
+        scope_ms = (time.perf_counter() - scope_started) * 1000.0
+        records = self._aggregate(plan, filename_hits, doc_map, seen_identities)
+
+        desired_candidates = max(
+            self._MIN_FILE_RERANK_CANDIDATES,
+            int(rerank_topk) * 2,
+        )
+        candidate_limit = max(
+            int(rerank_topk),
+            min(self._MAX_FILE_RERANK_CANDIDATES, desired_candidates),
+        )
+        candidates = self._shortlist(records, candidate_limit)
+        rerank_started = time.perf_counter()
+        items = self._rerank(query, candidates, int(rerank_topk))
+        rerank_ms = (time.perf_counter() - rerank_started) * 1000.0
+
+        if score_threshold is not None:
+            threshold = float(score_threshold)
+            if threshold < 0:
+                raise ValueError("score_threshold 不能小于 0")
+            items = [item for item in items if float(item["score"]) >= threshold]
+
+        total_ms = (time.perf_counter() - started) * 1000.0
+        self._log.info(
+            "[FileQuery] output=%d docs=%d merged=%d rerank_input=%d "
+            "scope_source=%s scope=%.2fms coarse=%.2fms rerank=%.2fms total=%.2fms",
+            len(items),
+            len(docs),
+            len(records),
+            len(candidates),
+            scope_source,
+            scope_ms,
+            coarse_ms,
+            rerank_ms,
+            total_ms,
+        )
+        return items
+
+    def _aggregate(
+        self,
+        plan: Any,
+        filename_hits: List[Dict[str, Any]],
+        doc_map: Dict[str, Dict[str, str]],
+        seen_identities: set[tuple[str, int]],
+    ) -> List[FileQueryChunk]:
+        """排除已引用 chunk，按剩余 passage 聚合 document 与 evidence。"""
+        records: Dict[str, FileQueryChunk] = {}
+        evidence_strength: Dict[str, Dict[str, float]] = defaultdict(dict)
+        evidence_routes: Dict[str, Dict[str, set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        rrf_k = float(self.cfg.rrf_k)
+
+        # 在现有粗召回计划里复用已见 chunk 的 passage；不为历史证据追加
+        # OpenSearch 查询，也不扩大没有 seen_chunks 时的检索工作量。
+        seen_passages: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        if seen_identities:
+            for key, source in plan.parents.items():
+                identity = (str(source["doc_id"]), source["chunk_id"])
+                if identity in seen_identities and key in plan.top1:
+                    seen_passages[identity[0]].append(
+                        self._evidence_from_plan(key, 0.0, plan, ())
+                    )
+        near_seen: Dict[str, bool] = {}
+
+        for route in ROUTES:
+            route_scores = plan.route_maps[route.route]
+            ranked = sorted(
+                route_scores.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            per_doc_score: Dict[str, float] = defaultdict(float)
+            per_doc_hits: Dict[str, int] = defaultdict(int)
+            for passage_rank, (key, _raw_score) in enumerate(ranked, start=1):
+                # Route 的轻量 Top30 与融合后的 Top50 取数集合不同；
+                # 文件 evidence 只能消费已经在第二阶段取回正文的候选。
+                if key not in plan.parents:
+                    continue
+                source = plan.parents[key]
+                doc_id = str(source["doc_id"])
+                if (
+                    doc_id not in doc_map
+                    or (doc_id, source["chunk_id"]) in seen_identities
+                ):
+                    continue
+                if doc_id in seen_passages:
+                    references = seen_passages[doc_id]
+                    if key not in near_seen:
+                        candidate = self._evidence_from_plan(key, 0.0, plan, ())
+                        near_seen[key] = any(
+                            self._evidence_similarity(candidate, reference)
+                            >= self._DUPLICATE_SIMILARITY
+                            for reference in references
+                        )
+                    if near_seen[key]:
+                        continue
+                hit_index = per_doc_hits[doc_id]
+                if hit_index < self._DOC_HIT_LIMIT_PER_ROUTE:
+                    decay = 0.5**hit_index
+                    per_doc_score[doc_id] += decay / (rrf_k + passage_rank)
+                    per_doc_hits[doc_id] += 1
+                passage_strength = route.weight / (rrf_k + passage_rank)
+                current = evidence_strength[doc_id].get(key, 0.0)
+                evidence_strength[doc_id][key] = current + passage_strength
+                evidence_routes[doc_id][key].add(route.route)
+
+            doc_ranking = sorted(
+                per_doc_score.items(),
+                key=lambda item: (-item[1], item[0]),
+            )
+            for doc_rank, (doc_id, route_doc_score) in enumerate(doc_ranking, start=1):
+                if doc_id not in records:
+                    records[doc_id] = self._new_record(doc_id, doc_map[doc_id])
+                record = records[doc_id]
+                record["channels"].add("label_chunks")
+                record["file_fusion_score"] += route.weight / (rrf_k + doc_rank)
+                record["route_evidence"][route.route] = {
+                    "rank": doc_rank,
+                    "score": float(route_doc_score),
+                    "hit_count": int(per_doc_hits[doc_id]),
+                }
+
+        for hit in filename_hits:
+            doc_id = str(hit["doc_id"])
+            if doc_id not in doc_map:
+                continue
+            if doc_id not in records:
+                records[doc_id] = self._new_record(doc_id, doc_map[doc_id])
+            record = records[doc_id]
+            record["channels"].add("file_name")
+            record["filename_matches"].append(copy.deepcopy(hit))
+            record["file_fusion_score"] += self._FILENAME_WEIGHT / (
+                rrf_k + int(hit["rank"])
+            )
+            record["strong_filename_match"] = bool(
+                self._STRONG_FILENAME_REASONS.intersection(hit["match_reasons"])
+            )
+
+        for doc_id, record in records.items():
+            candidates = sorted(
+                evidence_strength[doc_id].items(),
+                key=lambda item: (-item[1], item[0]),
+            )[: self._EVIDENCE_POOL_PER_DOC]
+            record["evidence_chunks"] = self._select_evidence(
+                candidates,
+                plan,
+                evidence_routes[doc_id],
+            )
+            self._populate_compatibility_evidence(record)
+
+        # 已引用过的文件，只有检出新的 evidence 才能再次进入文件结果。
+        seen_doc_ids = {doc_id for doc_id, _chunk_id in seen_identities}
+        ordered = sorted(
+            (
+                record
+                for record in records.values()
+                if record["doc_id"] not in seen_doc_ids or record["evidence_chunks"]
+            ),
+            key=lambda record: (
+                -float(record["file_fusion_score"]),
+                str(record["file_name"]),
+                str(record["doc_id"]),
+            ),
+        )
+        max_score = max(
+            (float(record["file_fusion_score"]) for record in ordered),
+            default=0.0,
+        )
+        for rank, record in enumerate(ordered, start=1):
+            normalized = (
+                float(record["file_fusion_score"]) / max_score
+                if max_score > 0.0
+                else 0.0
+            )
+            record["pre_rank"] = rank
+            record["pre_score"] = normalized
+            record["score"] = normalized
+        return ordered
+
+    @staticmethod
+    def _new_record(doc_id: str, doc: Dict[str, str]) -> FileQueryChunk:
+        """创建一个新的 document 聚合记录，不修改调用方输入。"""
+        return FileQueryChunk(
+            {
+                "channel": "file",
+                "doc_id": doc_id,
+                "file_name": doc["file_name"],
+                "channels": set(),
+                "filename_matches": [],
+                "headings": [],
+                "document_chunks": [],
+                "section_header_chunks": [],
+                "evidence_chunks": [],
+                "route_evidence": {},
+                "file_fusion_score": 0.0,
+                "strong_filename_match": False,
+                "pre_rank": 0,
+                "pre_score": 0.0,
+                "rerank_score": None,
+                "score": 0.0,
+            }
+        )
+
+    def _select_evidence(
+        self,
+        candidates: Sequence[Tuple[str, float]],
+        plan: Any,
+        routes_by_key: Dict[str, set[str]],
+    ) -> List[Dict[str, Any]]:
+        """用 relevance-first MMR-like 去冗余选择代表 passage。"""
+        selected: List[Dict[str, Any]] = []
+        remaining = list(candidates)
+        strongest = max((score for _key, score in remaining), default=1.0)
+        while remaining and len(selected) < self._EVIDENCE_LIMIT:
+            best_index = -1
+            best_value = float("-inf")
+            best_evidence: Optional[Dict[str, Any]] = None
+            for index, (key, score) in enumerate(remaining):
+                evidence = self._evidence_from_plan(
+                    key, score, plan, routes_by_key[key]
+                )
+                relevance = score / strongest if strongest > 0.0 else 0.0
+                redundancy = max(
+                    (
+                        self._evidence_similarity(evidence, chosen)
+                        for chosen in selected
+                    ),
+                    default=0.0,
+                )
+                value = relevance - 0.2 * redundancy
+                if redundancy >= self._DUPLICATE_SIMILARITY:
+                    value -= 1.0
+                if value > best_value:
+                    best_value = value
+                    best_index = index
+                    best_evidence = evidence
+            if best_evidence is None:
+                break
+            selected.append(best_evidence)
+            remaining.pop(best_index)
+        return selected
+
+    def _evidence_from_plan(
+        self,
+        key: str,
+        score: float,
+        plan: Any,
+        routes: Iterable[str],
+    ) -> Dict[str, Any]:
+        """把父块与其 parent-local semantic Top1 变成紧凑 evidence。"""
+        source = plan.parents[key]
+        passage = plan.top1[key]
+        headings = [
+            str(value).strip()
+            for value in source.get("headings", [])
+            if str(value).strip()
+        ]
+        labels = [
+            str(value).strip()
+            for value in source.get("labels", [])
+            if str(value).strip()
+        ]
+        content = re.sub(r"\s+", " ", str(passage["text"])).strip()
+        return {
+            "chunk_id": source.get("chunk_id"),
+            "heading_path": headings,
+            "heading_text": " > ".join(headings),
+            "page_start": source.get("page_start"),
+            "page_end": source.get("page_end"),
+            "main_label": source.get("main_label"),
+            "labels": labels,
+            "content": content,
+            "score": float(score),
+            "routes": sorted(routes),
+            "passage_route": passage["route"],
+            "segment_id": passage["segment_id"],
+        }
+
+    @staticmethod
+    def _evidence_similarity(left: Dict[str, Any], right: Dict[str, Any]) -> float:
+        """返回短文本字符 bigram Jaccard，仅用于近重复抑制。"""
+        left_heading = tuple(left["heading_path"])
+        right_heading = tuple(right["heading_path"])
+        if left_heading and left_heading == right_heading:
+            heading_bonus = 0.35
+        else:
+            heading_bonus = 0.0
+        left_set = FileQuery._bigrams(str(left["content"]))
+        right_set = FileQuery._bigrams(str(right["content"]))
+        if not left_set or not right_set:
+            return heading_bonus
+        union = left_set | right_set
+        lexical = len(left_set & right_set) / len(union)
+        return min(1.0, lexical + heading_bonus)
+
+    @staticmethod
+    def _bigrams(text: str) -> set[str]:
+        """生成去空白后的字符 bigram 集合。"""
+        compact = re.sub(r"\s+", "", text).casefold()
+        if len(compact) < 2:
+            return {compact} if compact else set()
+        return {compact[index : index + 2] for index in range(len(compact) - 1)}
+
+    def _populate_compatibility_evidence(self, record: FileQueryChunk) -> None:
+        """保留旧 query_file 字段，并从新 evidence 投影 headings/结构 chunks。"""
+        seen_headings: set[Tuple[str, ...]] = set()
+        for evidence in record["evidence_chunks"]:
+            heading_path = tuple(evidence["heading_path"])
+            if heading_path and heading_path not in seen_headings:
+                seen_headings.add(heading_path)
+                record["headings"].append(
+                    {
+                        "chunk_id": evidence["chunk_id"],
+                        "heading_path": list(heading_path),
+                        "heading_text": evidence["heading_text"],
+                        "page_start": evidence["page_start"],
+                        "page_end": evidence["page_end"],
+                        "score": evidence["score"],
+                    }
+                )
+            labels = set(evidence["labels"])
+            if "DOCUMENT_INDEX" in labels:
+                record["document_chunks"].append(copy.deepcopy(evidence))
+            if "SECTION_HEADER" in labels:
+                record["section_header_chunks"].append(copy.deepcopy(evidence))
+
+    def _shortlist(
+        self,
+        records: List[FileQueryChunk],
+        limit: int,
+    ) -> List[FileQueryChunk]:
+        """保留 coarse TopN，并保证强文件名命中不会在 rerank 前被裁掉。"""
+        if len(records) <= limit:
+            return records
+        strong = [record for record in records if record["strong_filename_match"]]
+        chosen: List[FileQueryChunk] = []
+        chosen_ids: set[str] = set()
+        for record in strong:
+            if len(chosen) >= limit:
+                break
+            chosen.append(record)
+            chosen_ids.add(record["doc_id"])
+        for record in records:
+            if len(chosen) >= limit:
+                break
+            if record["doc_id"] in chosen_ids:
+                continue
+            chosen.append(record)
+            chosen_ids.add(record["doc_id"])
+        return chosen
+
+    def _dossier(self, record: FileQueryChunk) -> str:
+        """构造固定 evidence 数量和字符预算的 document rerank 文本。"""
+        parts = [
+            "[DOCUMENT]",
+            f"File: {record['file_name']}",
+        ]
+        for index, evidence in enumerate(record["evidence_chunks"], start=1):
+            heading = str(evidence["heading_text"])[: self._HEADING_CHARS]
+            content = str(evidence["content"])[: self._EVIDENCE_CONTENT_CHARS]
+            parts.extend(
+                [
+                    "",
+                    f"[EVIDENCE {index}]",
+                    f"Heading: {heading}" if heading else "Heading:",
+                    f"Content: {content}",
+                ]
+            )
+        return "\n".join(parts)
+
+    def _rerank(
+        self,
+        query_text: str,
+        records: List[FileQueryChunk],
+        topk: int,
+    ) -> List[Dict[str, Any]]:
+        """对 compact document dossier 精排一次，并稳定映射回 doc_id。"""
+        if not records:
+            return []
+        if self.reranker is None:
+            return [self._public_item(record) for record in records[:topk]]
+
+        hits = [
+            {
+                "_id": record["doc_id"],
+                "_source": {
+                    "content": self._dossier(record),
+                    "_file_query_index": index,
+                },
+            }
+            for index, record in enumerate(records)
+        ]
+        reranked = self.reranker.forward(query_text, hits)
+        apply_rerank_score_norm(reranked)
+
+        output: List[Dict[str, Any]] = []
+        used: set[int] = set()
+        required = min(topk, len(records))
+        for hit in reranked:
+            source = hit["_source"]
+            index = int(source["_file_query_index"])
+            if index < 0 or index >= len(records):
+                raise RuntimeError(f"文件 rerank 返回非法候选索引：{index}")
+            if index in used:
+                raise RuntimeError(f"文件 rerank 返回重复候选索引：{index}")
+            record = records[index]
+            record["rerank_score"] = float(hit["rerank_score"])
+            record["score"] = float(hit["score"])
+            output.append(self._public_item(record))
+            used.add(index)
+            if len(output) >= required:
+                break
+        if len(output) != required:
+            raise RuntimeError(
+                f"文件 rerank 返回结果不足：expected={required} actual={len(output)}"
+            )
+        return output
+
+    @staticmethod
+    def _public_item(record: FileQueryChunk) -> Dict[str, Any]:
+        """返回兼容旧字段并附带代表性 evidence 的公开对象。"""
+        item = dict(record)
+        item["channels"] = sorted(item["channels"])
+        item["_score"] = float(item["score"])
+        item.pop("file_fusion_score")
+        item.pop("strong_filename_match")
+        return item

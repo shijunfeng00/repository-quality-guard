@@ -5,30 +5,57 @@ from __future__ import annotations
 import ast
 import hashlib
 from collections import defaultdict, deque
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
-from .analysis_snapshot import RepositoryAnalysisSnapshot
-from .ast_utils import decorator_names
+from .analysis_snapshot import (
+    PythonUnit,
+    RepositoryAnalysisSnapshot,
+)
+from .interop_contracts import InteropEndpoint
+from .relation_partitions import RelationPartitions
+from .local_material import (
+    load_local_material,
+    local_rule_revision,
+    local_material_path,
+    save_local_material,
+)
+from .syntax_projection import SyntaxFact, project_source_syntax
+from .graph_source_evidence import (
+    materialize_syntax_facts,
+    link_clang_llvm_source,
+    link_c_compiler_source,
+)
+from .cpp_build_contract import TranslationUnitBuildSpec
+from .ast_utils import decorator_names, inheritance_base_name, parent_nodes
 from .docstrings import definition_code_lines, function_parameter_names
-from .config import is_test_path
-from .model import Finding, InterfaceChange, InterfaceDiffReport
-from .lexical_scope_facts import function_scope_names
+from .config import GuardConfig, is_test_path
+from .model import InterfaceChange
+from .lexical_scope_facts import (
+    function_scope_facts,
+    lexical_callable_aliases,
+)
 from .python_dependency_facts import StaticPythonDependencyResolver
 from .python_import_resolution import resolve_local_import_symbol
+from .relation_topology_projection import project_relation_topology
+
+# Compatibility exports keep callers on the existing graph API.
+from .relation_impact_reporting import (
+    build_relation_graph_summary as build_relation_graph_summary,
+    apply_relation_finding_context as apply_relation_finding_context,
+    enrich_findings_with_relations as enrich_findings_with_relations,
+    suppress_preserved_direct_edge_findings as suppress_preserved_direct_edge_findings,
+)
 from .topology_facts import (
-    OwnerFact,
-    OwnerKind,
     RepositoryTopology,
-    SymbolFact,
-    UsageEdge,
     UsageKind,
-    Visibility,
+    RelationNode,
+    UnresolvedCallFact,
 )
 
 _MAX_PATH_DEPTH = 24
-_MAX_RENDERED_ITEMS = 12
 
 
 def _module_name(path: str) -> str:
@@ -86,143 +113,6 @@ def _resolve_relative_module(path: str, module: str, level: int) -> str:
     return ".".join(base)
 
 
-def _lexical_callable_aliases(function: ast.FunctionDef | ast.AsyncFunctionDef):
-    """Return single-assignment, straight-line callable name bindings.
-
-    Only exact `alias = name` declarations at the function's top level are
-    candidates. Conditional writes, duplicate writes and nested scopes cannot
-    certify a forwarding edge; dynamic binding stays unresolved.
-    """
-    writes: dict[str, int] = defaultdict(int)
-    bindings = []
-
-    class _Writes(ast.NodeVisitor):
-        """Count rebinding operations in the immediate lexical scope."""
-        def visit_FunctionDef(self, node):
-            """Treat nested definitions as assignments without descending into their bodies.
-
-            Args:
-                node: Nested function or class definition.
-
-            Returns:
-                None; updates binding counts.
-            """
-            writes[node.name] += 1
-            return None
-
-        visit_AsyncFunctionDef = visit_FunctionDef
-        visit_ClassDef = visit_FunctionDef
-
-        def visit_Lambda(self, node):
-            """Skip lambda-local bindings outside the current scope.
-
-            Args:
-                node: Lambda whose local body is not visited.
-
-            Returns:
-                None; the enclosing binding analysis is unchanged.
-            """
-            return None
-
-        def visit_Import(self, node):
-            """Count local identifiers assigned by import statements.
-
-            Args:
-                node: Import statement with bound module names.
-
-            Returns:
-                None; updates binding counts.
-            """
-            for item in node.names:
-                writes[item.asname or item.name.split(".", 1)[0]] += 1
-
-        def visit_ImportFrom(self, node):
-            """Count local identifiers assigned by from-import statements.
-
-            Args:
-                node: Import-from statement with bound exports.
-
-            Returns:
-                None; updates binding counts.
-            """
-            for item in node.names:
-                writes[item.asname or item.name] += 1
-
-        def visit_ExceptHandler(self, node):
-            """Record a named exception binding and visit its handler body.
-
-            Args:
-                node: Exception handler with optional local alias.
-
-            Returns:
-                None; updates the binding analysis.
-            """
-            if node.name:
-                writes[node.name] += 1
-            self.generic_visit(node)
-
-        def visit_Name(self, node):
-            """Record each lexical name write or deletion.
-
-            Args:
-                node: Name access with AST load/store context.
-
-            Returns:
-                None; updates binding counts.
-            """
-            if isinstance(node.ctx, (ast.Store, ast.Del)):
-                writes[node.id] += 1
-
-    for formal in (
-        *function.args.posonlyargs,
-        *function.args.args,
-        *function.args.kwonlyargs,
-    ):
-        writes[formal.arg] += 1
-    if function.args.vararg is not None:
-        writes[function.args.vararg.arg] += 1
-    if function.args.kwarg is not None:
-        writes[function.args.kwarg.arg] += 1
-    visitor = _Writes()
-    for stmt in function.body:
-        visitor.visit(stmt)
-        if (
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and isinstance(stmt.value, ast.Name)
-        ):
-            bindings.append((stmt.targets[0].id, stmt.value.id, stmt.lineno))
-    return tuple(
-        (dest, source, line)
-        for dest, source, line in bindings
-        if writes.get(dest) == 1 and dest != source
-    )
-
-
-@dataclass(slots=True, frozen=True)
-class _RelationNode:
-    """保存一个可参与仓库关系分析的模块、类、函数、方法或测试节点。"""
-
-    node_id: str
-    kind: str
-    path: str
-    module: str
-    qualname: str
-    name: str
-    line: int
-    end_line: int
-    lines: int
-    parameter_count: int
-    decorators: tuple[str, ...]
-    bases: tuple[str, ...]
-    owner: str
-    private: bool
-    nested: bool
-    test: bool
-    fingerprint: str
-
-
 @dataclass(slots=True, frozen=True)
 class _RelationEdge:
     """保存两个仓库节点之间的一条确定静态关系。"""
@@ -240,6 +130,7 @@ class _ResolvedReference:
     target: str
     line: int
     kind: UsageKind
+    column: int = 1
 
 
 @dataclass(slots=True, frozen=True)
@@ -261,8 +152,12 @@ class _ExternalBase:
 
 
 @dataclass(slots=True, frozen=True)
-class _TopologyProjectionSource:
-    """Immutable relation facts consumed by the language-neutral topology projector."""
+class TopologyProjectionSource:
+    """提供给基础拓扑投影所有者的不可变关系事实。
+
+    字段保留同一快照的模块归属、显式导出、已解析引用、字段访问、闭包捕获
+    和外部继承目标；投影消费者读取这些事实，关系解析仍由原图统一负责。
+    """
 
     module_nodes: tuple[tuple[str, str], ...]
     explicit_exports: tuple[tuple[str, tuple[str, ...]], ...]
@@ -270,46 +165,6 @@ class _TopologyProjectionSource:
     field_accesses: tuple[_ResolvedFieldAccess, ...]
     closure_captures: tuple[tuple[str, str, str, int], ...]
     external_bases: tuple[_ExternalBase, ...]
-
-
-@dataclass(slots=True, frozen=True)
-class _InterfaceImpact:
-    """保存一个接口变化对应的静态调用方、传递影响和受影响测试。"""
-
-    change: str
-    kind: str
-    path: str
-    symbol: str
-    node_id: str
-    direct_callers: tuple[str, ...]
-    transitive_dependents: tuple[str, ...]
-    affected_tests: tuple[str, ...]
-    affected_test_files: tuple[str, ...]
-
-    def to_dict(self) -> dict[str, object]:
-        """把接口影响转换为紧凑可序列化事实。
-
-        Returns:
-            包含静态 caller、传递依赖和受影响测试数量及样例的映射。
-        """
-        return {
-            "change": self.change,
-            "kind": self.kind,
-            "path": self.path,
-            "symbol": self.symbol,
-            "node_id": self.node_id,
-            "direct_callers": list(self.direct_callers[:_MAX_RENDERED_ITEMS]),
-            "direct_caller_count": len(self.direct_callers),
-            "transitive_dependents": list(
-                self.transitive_dependents[:_MAX_RENDERED_ITEMS]
-            ),
-            "transitive_dependent_count": len(self.transitive_dependents),
-            "affected_tests": list(self.affected_tests[:_MAX_RENDERED_ITEMS]),
-            "affected_test_count": len(self.affected_tests),
-            "affected_test_files": list(self.affected_test_files[:_MAX_RENDERED_ITEMS]),
-            "affected_test_file_count": len(self.affected_test_files),
-            "resolution": "static",
-        }
 
 
 class _Collector(ast.NodeVisitor):
@@ -327,13 +182,21 @@ class _Collector(ast.NodeVisitor):
         """
         self.path = path
         self.module = _module_name(path)
+        # One immutable repository-relative path is classified once per module;
+        # repeated pathlib normalization for every definition dominated the
+        # self-scan profile without changing any scope or Profile semantics.
+        self.test_path = is_test_path(path)
         self.source_digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:20]
         self.class_stack: list[str] = []
         self.function_stack: list[str] = []
         self.scope_stack: list[str] = []
         self.function_scopes: list[tuple[str, set[str]]] = []
-        self.nodes: list[_RelationNode] = []
+        self.function_scope_bindings: dict[str, frozenset[str]] = {}
+        self.function_imports: dict[str, dict[str, tuple[str, int]]] = {}
+        self.nodes: list[RelationNode] = []
         self.imports: dict[str, str] = {}
+        self.import_lines: dict[str, int] = {}
+        self.module_rebindings: dict[str, list[int]] = defaultdict(list)
         self.ambiguous_imports: set[str] = set()
         self.calls: list[tuple[str, ast.expr]] = []
         self.callable_aliases: list[tuple[str, str, str, int]] = []
@@ -343,6 +206,103 @@ class _Collector(ast.NodeVisitor):
         self.closure_captures: list[tuple[str, str, str, int]] = []
         self.classes: dict[str, tuple[str, ...]] = {}
         self.explicit_exports: set[str] = set()
+        self._top_level_import_ids: set[int] = set()
+
+    def material(self, expressions: tuple[ast.expr, ...]) -> tuple:
+        """Store AST references as indices into the parser's own postorder.
+
+        Args:
+            expressions: Parser-owned expression index in deterministic traversal order.
+        Returns:
+            Raw occurrences, declarations and syntax facts with integer expression references.
+        """
+        positions = {node: index for index, node in enumerate(expressions)}
+        return (
+            [astuple(node) for node in self.nodes],
+            self.imports,
+            self.import_lines,
+            dict(self.module_rebindings),
+            self.function_scope_bindings,
+            self.function_imports,
+            self.explicit_exports,
+            self.classes,
+            self.callable_aliases,
+            self.field_accesses,
+            self.closure_captures,
+            [(owner, positions[node]) for owner, node in self.calls],
+            [
+                (owner, positions[node], kind.value)
+                for owner, node, kind in self.references
+            ],
+        )
+
+    def restore(self, data: tuple, expressions: tuple[ast.expr, ...]) -> None:
+        """Bind references to this snapshot's nodes, never a previous Python AST.
+
+        Args:
+            data: Verified module material with references to indexed expressions.
+            expressions: Live expression nodes of the matching source unit.
+        Returns:
+            None. Reconstructed collections belong to this graph.
+        """
+        (
+            nodes,
+            self.imports,
+            self.import_lines,
+            self.module_rebindings,
+            self.function_scope_bindings,
+            self.function_imports,
+            self.explicit_exports,
+            self.classes,
+            self.callable_aliases,
+            self.field_accesses,
+            self.closure_captures,
+            calls,
+            references,
+        ) = data
+        self.nodes = [RelationNode(*fields) for fields in nodes]
+        self.calls = [(owner, expressions[index]) for owner, index in calls]
+        self.references = [
+            (owner, expressions[index], UsageKind(kind))
+            for owner, index, kind in references
+        ]
+
+    def collect_or_restore(self, unit: PythonUnit) -> bool:
+        """Reuse only raw syntax material. Repository-sensitive links run later.
+
+        Args:
+            unit: Current module with optional parser expression index.
+        Returns:
+            True when visiting the module was necessary. False identifies a restored partition.
+        """
+        if unit.expressions is None:
+            self.collect_module(unit.tree)
+            return True
+        revision = local_rule_revision(
+            (
+                "relation_graph",
+                "topology_facts",
+                "lexical_scope_facts",
+                "docstrings",
+                "ast_utils",
+            )
+        )
+        cache = local_material_path(
+            "relation-material-v2",
+            (
+                revision,
+                self.path,
+                self.test_path,
+                hashlib.sha256(unit.source.encode()).digest(),
+            ),
+        )
+        stored = load_local_material(cache)
+        if stored is not None and stored[0] == cache.stem:
+            self.restore(stored[1], unit.expressions)
+            return False
+        self.collect_module(unit.tree)
+        save_local_material(cache, (cache.stem, self.material(unit.expressions)))
+        return True
 
     @property
     def caller(self) -> str:
@@ -364,7 +324,7 @@ class _Collector(ast.NodeVisitor):
             None.
         """
         self.nodes.append(
-            _RelationNode(
+            RelationNode(
                 node_id=f"module:{self.path}",
                 kind="module",
                 path=self.path,
@@ -386,10 +346,15 @@ class _Collector(ast.NodeVisitor):
                 owner="",
                 private=False,
                 nested=False,
-                test=is_test_path(self.path),
+                test=self.test_path,
                 fingerprint=self.source_digest,
             )
         )
+        self._top_level_import_ids = {
+            id(stmt)
+            for stmt in tree.body
+            if isinstance(stmt, (ast.Import, ast.ImportFrom))
+        }
         self.visit(tree)
 
     def visit_Import(self, node: ast.Import) -> None:
@@ -401,9 +366,11 @@ class _Collector(ast.NodeVisitor):
         Returns:
             None.
         """
+        if id(node) not in self._top_level_import_ids:
+            return
         for alias in node.names:
             local = alias.asname or alias.name.split(".", 1)[0]
-            self._bind_import(local, alias.name)
+            self._bind_import(local, alias.name, node.lineno)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         """记录绝对或相对 from-import 的本地绑定。
@@ -414,6 +381,8 @@ class _Collector(ast.NodeVisitor):
         Returns:
             None.
         """
+        if id(node) not in self._top_level_import_ids:
+            return
         module = _resolve_relative_module(self.path, node.module or "", node.level)
         if not module:
             return
@@ -421,23 +390,42 @@ class _Collector(ast.NodeVisitor):
             if alias.name == "*":
                 continue
             local = alias.asname or alias.name
-            self._bind_import(local, f"{module}.{alias.name}")
+            self._bind_import(local, f"{module}.{alias.name}", node.lineno)
 
-    def _bind_import(self, local: str, target: str) -> None:
+    def _bind_import(self, local: str, target: str, line: int) -> None:
         """Record one import binding or deliberately leave a conflicting alias open.
 
         Multiple imported targets for the same local spelling cannot prove a
         call target.  Dropping the binding prevents every downstream graph rule
         from selecting whichever import happened to be visited last.
         """
+        if self.scope_stack:
+            return  # Lexical imports must not escape into module or sibling scopes.
         existing = self.imports.get(local)
         if local in self.ambiguous_imports:
             return
         if existing is None or existing == target:
             self.imports[local] = target
+            self.import_lines[local] = line
             return
         self.imports.pop(local, None)
+        self.import_lines.pop(local, None)
         self.ambiguous_imports.add(local)
+
+    def _record_module_rebindings(
+        self, targets: tuple[ast.expr, ...], line: int
+    ) -> None:
+        """Record module-scope writes that shadow an earlier imported name."""
+        if self.scope_stack:
+            return
+        for target in targets:
+            for item in ast.walk(target):
+                if (
+                    isinstance(item, ast.Name)
+                    and isinstance(item.ctx, (ast.Store, ast.Del))
+                    and item.id in self.import_lines
+                ):
+                    self.module_rebindings[item.id].append(line)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         """记录类节点、父类声明并继续遍历类体。
@@ -448,12 +436,17 @@ class _Collector(ast.NodeVisitor):
         Returns:
             None.
         """
+        self._record_module_rebindings(
+            (ast.Name(id=node.name, ctx=ast.Store()),), node.lineno
+        )
         qualname = ".".join([*self.scope_stack, node.name])
         node_id = f"{self.module}.{qualname}" if self.module else qualname
         owner = ".".join(self.scope_stack)
-        bases = tuple(filter(None, (_dotted(base) for base in node.bases)))
+        bases = tuple(
+            filter(None, (inheritance_base_name(base) for base in node.bases))
+        )
         self.nodes.append(
-            _RelationNode(
+            RelationNode(
                 node_id=node_id,
                 kind="class",
                 path=self.path,
@@ -470,7 +463,7 @@ class _Collector(ast.NodeVisitor):
                 private=node.name.startswith("_")
                 and not (node.name.startswith("__") and node.name.endswith("__")),
                 nested=bool(self.function_stack),
-                test=is_test_path(self.path),
+                test=self.test_path,
                 fingerprint=_class_digest(node),
             )
         )
@@ -506,6 +499,9 @@ class _Collector(ast.NodeVisitor):
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         """建立函数/方法/测试节点并在 caller 栈下遍历函数体。"""
+        self._record_module_rebindings(
+            (ast.Name(id=node.name, ctx=ast.Store()),), node.lineno
+        )
         qualname = ".".join([*self.scope_stack, node.name])
         node_id = f"{self.module}.{qualname}" if self.module else qualname
         owner = ".".join(self.scope_stack)
@@ -513,10 +509,35 @@ class _Collector(ast.NodeVisitor):
             "method"
             if self.class_stack
             else "test"
-            if is_test_path(self.path) and node.name.startswith("test")
+            if self.test_path and node.name.startswith("test")
             else "function"
         )
-        bound_names, loaded_names, loaded_lines = function_scope_names(node)
+        (
+            bound_names,
+            loaded_names,
+            loaded_lines,
+            direct_imports,
+            write_counts,
+        ) = function_scope_facts(node)
+        # CPython classifies formal parameters and assignments as function-local
+        # even when a module-level import has the same spelling. Preserve these
+        # authored scope facts for later call-edge binding.
+        self.function_scope_bindings[node_id] = frozenset(bound_names)
+        local_imports = {}
+        for local, (imported, line, source_module, level) in direct_imports.items():
+            from_import = source_module is not None or level > 0
+            module = (
+                _resolve_relative_module(self.path, source_module or "", level)
+                if from_import
+                else ""
+            )
+            if from_import and not module:
+                continue
+            local_imports[local] = (
+                f"{module}.{imported}" if from_import else imported,
+                line,
+            )
+        self.function_imports[node_id] = local_imports
         if self.function_scopes:
             free_names = loaded_names - bound_names
             for name in sorted(free_names):
@@ -528,7 +549,7 @@ class _Collector(ast.NodeVisitor):
                     )
                     break
         self.nodes.append(
-            _RelationNode(
+            RelationNode(
                 node_id=node_id,
                 kind=kind,
                 path=self.path,
@@ -545,17 +566,19 @@ class _Collector(ast.NodeVisitor):
                 private=node.name.startswith("_")
                 and not (node.name.startswith("__") and node.name.endswith("__")),
                 nested=bool(self.function_stack),
-                test=is_test_path(self.path),
+                test=self.test_path,
                 fingerprint=hashlib.sha256(
                     ast.dump(
-                        node, annotate_fields=True, include_attributes=False
+                        node, annotate_fields=False, include_attributes=False
                     ).encode("utf-8")
                 ).hexdigest()[:20],
             )
         )
         self.callable_aliases.extend(
             (node_id, destination, source, line)
-            for destination, source, line in _lexical_callable_aliases(node)
+            for destination, source, line in lexical_callable_aliases(
+                node, write_counts
+            )
         )
         self.function_stack.append(node.name)
         self.scope_stack.append(node.name)
@@ -576,13 +599,34 @@ class _Collector(ast.NodeVisitor):
             None.
         """
         self.calls.append((self.caller, node.func))
+
+        # The callable expression may itself contain a call, e.g.
+        # ``factory(arg).method(inner(arg))``. Visit its nested calls without
+        # treating the function-designator Name as an ordinary callback
+        # reference (which would fabricate a second, non-call relation).
+        def visit_nested_callee_calls(expression: ast.AST) -> None:
+            """Collect calls embedded in the callable expression.
+
+            Args:
+                expression: Current callee expression and any nested receivers.
+
+            Returns:
+                None; only recursively discovered Call nodes are visited.
+            """
+            if isinstance(expression, ast.Call):
+                self.visit(expression)
+                return
+            for child in ast.iter_child_nodes(expression):
+                visit_nested_callee_calls(child)
+
+        visit_nested_callee_calls(node.func)
         for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
             self.reference_context.append(UsageKind.CALLBACK_REGISTRATION)
             self.visit(argument)
             self.reference_context.pop()
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        """记录静态 ``__all__`` 导出并继续遍历赋值值。
+        """记录模块级重绑定、静态 ``__all__`` 导出并继续遍历赋值值。
 
         Args:
             node: 当前赋值 AST 节点。
@@ -590,6 +634,7 @@ class _Collector(ast.NodeVisitor):
         Returns:
             None.
         """
+        self._record_module_rebindings(tuple(node.targets), node.lineno)
         export_assignment = any(
             isinstance(target, ast.Name) and target.id == "__all__"
             for target in node.targets
@@ -603,7 +648,7 @@ class _Collector(ast.NodeVisitor):
         self.visit(node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        """记录带类型注解赋值中的状态写入与引用。
+        """记录带类型注解赋值中的模块重绑定、状态写入与引用。
 
         Args:
             node: 当前注解赋值 AST 节点。
@@ -611,10 +656,38 @@ class _Collector(ast.NodeVisitor):
         Returns:
             None.
         """
+        if node.value is not None:
+            self._record_module_rebindings((node.target,), node.lineno)
         self.visit(node.target)
         self.visit(node.annotation)
         if node.value is not None:
             self.visit(node.value)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        """记录增量赋值引起的模块级重绑定，并继续遍历目标和值。
+
+        Args:
+            node: 当前增量赋值 AST 节点。
+
+        Returns:
+            None.
+        """
+        self._record_module_rebindings((node.target,), node.lineno)
+        self.visit(node.target)
+        self.visit(node.value)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        """记录删除操作对模块级导入绑定的失效影响。
+
+        Args:
+            node: 当前删除 AST 节点。
+
+        Returns:
+            None.
+        """
+        self._record_module_rebindings(tuple(node.targets), node.lineno)
+        for target in node.targets:
+            self.visit(target)
 
     def visit_Name(self, node: ast.Name) -> None:
         """记录非调用位置的名称引用候选。
@@ -684,15 +757,24 @@ class RepositoryRelationGraph:
             None.
         """
         self.snapshot = snapshot
-        self.nodes: dict[str, _RelationNode] = {}
+        self.nodes: dict[str, RelationNode] = {}
         self.edges: set[_RelationEdge] = set()
+        self.syntax_facts_by_id: dict[str, SyntaxFact] = {}
+        self.interop_contracts: dict[
+            tuple[str, str], tuple[InteropEndpoint, InteropEndpoint]
+        ] = {}
         self._out: dict[str, dict[str, set[str]]] = defaultdict(
             lambda: defaultdict(set)
         )
         self._in: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
         self._imports: dict[str, dict[str, str]] = {}
+        self._import_lines: dict[str, dict[str, int]] = {}
+        self._module_rebindings: dict[str, dict[str, tuple[int, ...]]] = {}
+        self._function_scope_bindings: dict[str, frozenset[str]] = {}
+        self._function_imports: dict[str, dict[str, tuple[str, int]]] = {}
         self._class_bases: dict[str, tuple[str, ...]] = {}
         self._pending_calls: list[tuple[str, str, ast.expr]] = []
+        self._unresolved_calls_by_source: dict[str, list[ast.expr]] = defaultdict(list)
         self._pending_callable_aliases: list[tuple[str, str, str, str, int]] = []
         self._pending_references: list[tuple[str, str, ast.expr, UsageKind]] = []
         self._pending_field_accesses: list[tuple[str, str, str, int]] = []
@@ -705,13 +787,26 @@ class RepositoryRelationGraph:
             _module_name(path): f"module:{path}" for path in self.snapshot.paths
         }
         self._module_test_nodes: dict[str, set[str]] = defaultdict(set)
+        self.collected_paths: list[str] = []
+        self.reused_paths: list[str] = []
         self._collect_snapshot()
+        self.partitions = RelationPartitions(snapshot, "links")
+        for module, imports in self._imports.items():
+            for target in imports.values():
+                self.partitions.add_import(module, target)
+        for caller, imports in self._function_imports.items():
+            owner = self.nodes.get(caller)
+            if owner is not None:
+                for target, _ in imports.values():
+                    self.partitions.add_import(owner.module, target)
+        self.partitions.load()
         self._index_definitions()
         self._link_imports()
         resolved_bases = self._link_inheritance()
         self._link_calls()
         self._link_overrides(resolved_bases)
-        self.topology_source = _TopologyProjectionSource(
+        self.partitions.save()
+        self.topology_source = TopologyProjectionSource(
             module_nodes=tuple(sorted(self._module_nodes.items())),
             explicit_exports=tuple(
                 (module, tuple(sorted(names)))
@@ -722,6 +817,192 @@ class RepositoryRelationGraph:
             closure_captures=tuple(self._pending_closure_captures),
             external_bases=tuple(self._external_bases),
         )
+
+    def source_syntax_facts(self) -> tuple[SyntaxFact, ...]:
+        """Project source-level syntax evidence from this Graph's authoritative Snapshot.
+
+        This opt-in view does not create another graph, read files or strengthen
+        compiler binding certainty. Ordinary graph construction never downloads
+        parser assets or imports an optional Grammar dependency.
+
+        Returns:
+            From this same Snapshot, immutable syntax-only facts with UNKNOWN binding.
+        """
+        return project_source_syntax(self.snapshot)
+
+    def materialize_source_syntax(self) -> tuple[SyntaxFact, ...]:
+        """把同一 Snapshot 的语法事实写入唯一 Graph。
+
+        只显式增加源级包含节点和边；不自动触发 Grammar 下载，
+        也不把任何语法节点绑定冒充编译器已证明的调用或类型关系。
+
+        Returns:
+            原始 SyntaxFact 证据，所有语义绑定保持 UNKNOWN。
+        """
+        return materialize_syntax_facts(self)
+
+    def source_syntax_relations(self) -> tuple[tuple[str, str], ...]:
+        """Return verified syntax containment links already in this relation graph.
+
+        Returns:
+            Deterministically ordered existing node ID pairs, without mutation.
+        """
+        return tuple(
+            sorted(
+                (edge.source, edge.target)
+                for edge in self.edges
+                if edge.kind == "SYNTAX_CONTAINS"
+            )
+        )
+
+    def observe_c_compiler(
+        self, spec: TranslationUnitBuildSpec, trusted_compile: bool = False
+    ) -> dict[str, object]:
+        """Observe C-only compiler bindings against this graph's source snapshot.
+
+        Args:
+            spec: Authored C compilation database contract.
+            trusted_compile: Explicit permission to invoke the original compiler.
+
+        Returns:
+            Source-bound C declarations and direct/indirect call proof.
+        """
+        return link_c_compiler_source(self, spec, trusted_compile)
+
+    def observe_clang_llvm_graph(
+        self, spec: TranslationUnitBuildSpec, trusted_compile: bool = False
+    ) -> dict[str, object]:
+        """关联经过真实 Clang 编译器验证的 LLVM 指令源位置。
+
+        使用 Snapshot 已核验的编译数据库；源码变动或未授权时不入图。
+        LLVM SSA 仍停留在指令等级，不能升格为源码数据流证明。
+
+        Args:
+            spec: 真实 compilation database 内的编译契约。
+            trusted_compile: 是否明确授权执行受信任 Clang 编译命令。
+
+        Returns:
+            原生观测及 Graph 源位置链接；缺证据时返回 UNKNOWN。
+        """
+        return link_clang_llvm_source(self, spec, trusted_compile)
+
+    def observe_java_compiler(self, trusted_compile: bool = False) -> dict[str, object]:
+        """Observe javac on this Snapshot and attach source-set evidence to this Graph.
+
+        Args:
+            trusted_compile: Explicit authorization to run the Java compiler.
+
+        Returns:
+            Actual javac result and source-position evidence links. Method calls
+            and overload bindings stay UNKNOWN until independently verified.
+        """
+        from .graph_source_evidence import link_java_compiled_sources
+
+        return link_java_compiled_sources(self, trusted_compile)
+
+    def observe_java_semantics(
+        self,
+        trusted_compile: bool = False,
+        classpath: tuple[Path, ...] = (),
+        modulepath: tuple[Path, ...] = (),
+    ) -> dict[str, object]:
+        """Resolve Java symbols with real javac Trees/Elements in the same Graph.
+
+        Args:
+            trusted_compile: Explicit authorization to execute the compiler.
+            classpath: Existing compiled project dependencies.
+            modulepath: Existing compiled Java module dependencies.
+
+        Returns:
+            Source-bound declarations and resolved references, with dynamic
+            dispatch kept separate from execution reachability.
+        """
+        from .graph_source_evidence import link_java_semantic_source
+
+        return link_java_semantic_source(self, trusted_compile, classpath, modulepath)
+
+    def observe_go_semantics(
+        self,
+        trusted_compile: bool = False,
+        build_tags: tuple[str, ...] = (),
+    ) -> dict[str, object]:
+        """Resolve Go source declarations with real go list/go/types evidence.
+
+        Args:
+            trusted_compile: Explicit authorization to run the Go toolchain.
+            build_tags: Caller-specified Go build constraints.
+
+        Returns:
+            Canonical source-bound Go symbols and reference Graph links.
+        """
+        from .graph_source_evidence import link_go_semantic_source
+
+        return link_go_semantic_source(self, trusted_compile, build_tags)
+
+    def observe_rust_semantics(
+        self, trusted_compile: bool = False, features: tuple[str, ...] = ()
+    ) -> dict[str, object]:
+        """Observe authorized Cargo/rust-analyzer bindings in the sole relation graph.
+
+        Args:
+            trusted_compile: Permit native compiler and analyzer execution.
+            features: Explicit Cargo feature selection.
+
+        Returns:
+            Source-bound Rust symbol facts and verified local reference edges.
+        """
+        from .graph_source_evidence import link_rust_semantic_source
+
+        return link_rust_semantic_source(self, trusted_compile, features)
+
+    def match_interop_contract(
+        self, consumer: InteropEndpoint, producer: InteropEndpoint
+    ) -> dict[str, object]:
+        """Attach only an explicitly typed and source-pinned cross-language contract.
+
+        Args:
+            consumer: Authored interface use with current source evidence.
+            producer: Authored interface export with current source evidence.
+
+        Returns:
+            Conservative contract match, never a runtime MUST call edge.
+        """
+        from .interop_contracts import match_interop_contract
+
+        result = match_interop_contract(self, consumer, producer)
+        if result["status"] == "SOURCE_BOUND_MAY":
+            key = (consumer.node_id, producer.node_id)
+            self.interop_contracts[key] = (consumer, producer)
+            self._add_edge(*key, "INTEROP_DECLARED_CONTRACT")
+        return result
+
+    def add_evidence_edge(self, source: str, target: str, kind: str) -> None:
+        """只允许已知来源的语法、编译器符号与源位置证据进入同一 Graph。
+
+        Args:
+            source: 已入图的来源节点 ID。
+            target: 已入图的目标节点 ID。
+            kind: 已知编译器/语法证据关系；C 编译器直接绑定
+                不证明运行时执行或闭世界调用图。
+
+        Returns:
+            None；复用标准边去重及正反邻接索引。
+
+        Raises:
+            ValueError: 未经授权的证据边类型。
+        """
+        if kind not in {
+            "SYNTAX_CONTAINS",
+            "LLVM_SOURCE_LOCATION",
+            "JAVA_COMPILER_SOURCE_SET",
+            "JAVA_COMPILER_RESOLVED_REFERENCE",
+            "JAVA_COMPILER_INHERITANCE",
+            "GO_TYPES_RESOLVED_REFERENCE",
+            "RUST_ANALYZER_RESOLVED_REFERENCE",
+            "C_COMPILER_RESOLVED_CALL",
+        }:
+            raise ValueError("不允许把源位置证据冒充其他 Graph 关系")
+        self._add_edge(source, target, kind)
 
     def _add_edge(self, source: str, target: str, kind: str) -> None:
         """加入一条两端均已解析的去重关系边。"""
@@ -734,6 +1015,256 @@ class RepositoryRelationGraph:
         self._out[kind][source].add(target)
         self._in[kind][target].add(source)
 
+    def unresolved_source_calls(self, caller_id: str) -> tuple[UnresolvedCallFact, ...]:
+        """Expose source callsites without a directly certified repository target.
+
+        This is a read-only projection of calls already examined by this Graph.
+        A typed or dispatch MAY candidate may independently exist for a callsite;
+        missing direct binding does not prove absence of runtime dispatch.
+
+        Args:
+            caller_id: Exact authored callable node ID.
+
+        Returns:
+            Located open-world callsite observations, never negative proof.
+        """
+        owner = self.nodes.get(caller_id)
+        if owner is None:
+            return ()
+        return tuple(
+            UnresolvedCallFact(
+                source_id=caller_id,
+                path=Path(owner.path),
+                line=expr.lineno,
+                column=expr.col_offset + 1,
+                callee_expression=ast.unparse(expr)[:160],
+                reason="direct repository target not proven",
+            )
+            for expr in self._unresolved_calls_by_source.get(caller_id, ())
+        )
+
+    def callable_alias_facts(self, caller_id: str) -> tuple[dict[str, object], ...]:
+        """Expose exact authored callable aliases without internal graph mutation.
+
+        Args:
+            caller_id: Exact caller symbol ID.
+
+        Returns:
+            Source-located lexical alias evidence, not executed callback proof.
+        """
+        return tuple(
+            {
+                "binding": destination,
+                "source_name": source,
+                "line": line,
+                "capability": "SOURCE_BOUND_MAY",
+            }
+            for _module, caller, destination, source, line in self._pending_callable_aliases
+            if caller == caller_id
+        )
+
+    def source_callable_declaration(
+        self,
+        node_id: str,
+    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        """取既有符号对应的唯一声明 AST，不按同名函数另选目标。
+
+        Args:
+            node_id: 已入图的完整词法符号身份。
+
+        Returns:
+            同一快照中的唯一原始函数声明；身份或声明不唯一时为空。
+        """
+        node = self.nodes.get(node_id)
+        if node is None or node.kind not in {"function", "method", "test"}:
+            return None
+        tree = self.snapshot.units[node.path].tree
+        if tree is None:
+            return None
+        candidates = self._source_declarations.get(
+            (node.path, node.name, node.line, node.end_line), ()
+        )
+        return candidates[0] if len(candidates) == 1 else None
+
+    @cached_property
+    def _source_declarations(self):
+        """按已有快照的源码身份索引声明，供参数合同复用。"""
+        declarations = defaultdict(list)
+        for path, unit in self.snapshot.units.items():
+            if unit.tree is None:
+                continue
+            for part in ast.walk(unit.tree):
+                if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    declarations[
+                        (path, part.name, part.lineno, part.end_lineno)
+                    ].append(part)
+        return declarations
+
+    @cached_property
+    def _source_references_by_target(self):
+        """复用已解析边的目标索引，避免每个参数合同重扫整个关系图。"""
+        expressions = {
+            (caller, expression.lineno, expression.col_offset + 1): expression
+            for _module, caller, expression in self._pending_calls
+        }
+        expressions.update(
+            {
+                (caller, expression.lineno, expression.col_offset + 1): expression
+                for _module, caller, expression, _kind in self._pending_references
+            }
+        )
+        references = defaultdict(list)
+        for reference in self._resolved_references:
+            references[reference.target].append(
+                (
+                    reference.source,
+                    expressions[(reference.source, reference.line, reference.column)],
+                    reference.kind,
+                )
+            )
+        return {target: tuple(rows) for target, rows in references.items()}
+
+    def source_callable_references(
+        self,
+        node_id: str,
+    ) -> tuple[tuple[str, ast.expr, UsageKind], ...]:
+        """交付既有关系解析器保留的调用、注册和普通引用源节点。
+
+        Args:
+            node_id: 被引用函数的完整词法身份。
+
+        Returns:
+            caller、原表达式和消费种类；仍是源码关系，不升级为原生 MUST。
+        """
+        return self._source_references_by_target.get(node_id, ())
+
+    @cached_property
+    def native_scalar_origins(self):
+        """本轮 Graph 的参数/生产者共同消费同一个原生值来源账目。"""
+        from .native_value_origins import NativeScalarOrigins
+
+        return NativeScalarOrigins(self.snapshot)
+
+    @cached_property
+    def _source_parent_indexes(self) -> dict[str, dict[ast.AST, ast.AST]]:
+        """本次快照的父节点索引由调用绑定、值域及消费者共同持有。"""
+        return {}
+
+    def source_parents(self, path: str) -> dict[ast.AST, ast.AST]:
+        """复用同一源码单元的父节点身份，不在每次调用上重复遍历模块。"""
+        if path not in self._source_parent_indexes:
+            self._source_parent_indexes[path] = parent_nodes(
+                self.snapshot.units[path].tree
+            )
+        return self._source_parent_indexes[path]
+
+    @cached_property
+    def _source_call_targets(self) -> dict[ast.expr, set[str]]:
+        """反向投影已解析调用边；多目标引用保持歧义。"""
+        targets = defaultdict(set)
+        for target, rows in self._source_references_by_target.items():
+            for _, expression, kind in rows:
+                if kind is UsageKind.DIRECT_CALL:
+                    targets[expression].add(target)
+        return dict(targets)
+
+    def source_unique_call_target(self, call: ast.Call) -> str | None:
+        """复用唯一源码调用边；这仍是观察目标，不等同运行时闭合。"""
+        targets = self._source_call_targets.get(call.func, ())
+        return next(iter(targets)) if len(targets) == 1 else None
+
+    def source_local_call_target(self, call: ast.Call) -> str | None:
+        """只返回现有关系图中唯一且经词法核验的局部调用目标。"""
+        target = self.source_unique_call_target(call)
+        if target is None:
+            return None
+        if self.local_callable_binding_gap(target, call.func) is not None:
+            return None
+        declaration = self.source_callable_declaration(target)
+        owner = self.source_parents(self.nodes[target].path)[declaration]
+        if any(
+            (
+                isinstance(part, ast.Name)
+                and isinstance(part.ctx, ast.Load)
+                and part.id in {"locals", "globals", "vars", "eval", "exec"}
+            )
+            or (
+                isinstance(part, ast.Attribute)
+                and part.attr in {"f_locals", "f_globals", "currentframe", "_getframe"}
+            )
+            for part in ast.walk(owner)
+        ):
+            return None
+        return target
+
+    def local_callable_binding_gap(
+        self,
+        node_id: str,
+        expression: ast.expr,
+    ) -> str | None:
+        """在原目标解析后核对唯一局部绑定，避免同名或重绑定冒充该声明。
+
+        Args:
+            node_id: 既有关系解析选出的目标。
+            expression: 原始引用表达式，不接受字符串重建的目标。
+
+        Returns:
+            无缺口时为空；返回具体保守边界，不补造另一套目标解析算法。
+        """
+        from .typed_receiver_graph import function_binding_writes
+
+        declaration = self.source_callable_declaration(node_id)
+        node = self.nodes[node_id]
+        if (
+            declaration is None
+            or not isinstance(expression, ast.Name)
+            or expression.id != node.name
+        ):
+            return "indirect_or_ambiguous_target"
+        parents = self.source_parents(node.path)
+        owner = parents.get(declaration)
+        if not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return "not_a_direct_lexical_local_function"
+        if declaration.decorator_list:
+            return "decorated_target"
+        if function_binding_writes(owner)[node.name] != 1 or any(
+            argument is not None and argument.arg == node.name
+            for argument in (
+                *owner.args.posonlyargs,
+                *owner.args.args,
+                *owner.args.kwonlyargs,
+                owner.args.vararg,
+                owner.args.kwarg,
+            )
+        ):
+            return "local_target_rebound"
+        current = parents.get(expression)
+        while current is not owner:
+            if current is None:
+                return "reference_outside_lexical_owner"
+            if isinstance(current, (ast.Lambda, ast.ClassDef)):
+                return "unsupported_reference_scope"
+            if isinstance(
+                current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+            ):
+                if any(
+                    isinstance(part, ast.Name) and part.id == node.name
+                    for generator in current.generators
+                    for part in ast.walk(generator.target)
+                ):
+                    return "comprehension_shadowing"
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                bound_names = function_scope_facts(current)[0]
+                if node.name in bound_names:
+                    return "inner_scope_shadowing"
+                if any(
+                    isinstance(part, ast.Global) and node.name in part.names
+                    for part in ast.walk(current)
+                ):
+                    return "global_binding_boundary"
+            current = parents.get(current)
+        return None
+
     def _collect_snapshot(self) -> None:
         """从已有 AST 收集节点、import、继承声明和待解析调用。"""
         for path in self.snapshot.paths:
@@ -741,8 +1272,18 @@ class RepositoryRelationGraph:
             if unit.tree is None:
                 continue
             collector = _Collector(path, unit.source)
-            collector.collect_module(unit.tree)
+            if collector.collect_or_restore(unit):
+                self.collected_paths.append(path)
+            else:
+                self.reused_paths.append(path)
             self._imports[collector.module] = collector.imports
+            self._import_lines[collector.module] = collector.import_lines
+            self._module_rebindings[collector.module] = {
+                name: tuple(lines)
+                for name, lines in collector.module_rebindings.items()
+            }
+            self._function_scope_bindings.update(collector.function_scope_bindings)
+            self._function_imports.update(collector.function_imports)
             self._explicit_exports[collector.module] = collector.explicit_exports
             self._class_bases.update(collector.classes)
             for node in collector.nodes:
@@ -767,26 +1308,46 @@ class RepositoryRelationGraph:
                 continue
             if node.test and node.kind == "test":
                 self._module_test_nodes[node.module].add(node_id)
-            owner_id = (
-                f"{node.module}.{node.owner}"
-                if node.module and node.owner
-                else node.owner or f"module:{node.path}"
-            )
-            if owner_id in self.nodes:
+            answers = self.partitions.answers.setdefault(node.module, {})
+            key = ("owner", node_id)
+            if key not in answers:
+                owner_id = (
+                    f"{node.module}.{node.owner}"
+                    if node.module and node.owner
+                    else node.owner or f"module:{node.path}"
+                )
+                answers[key] = owner_id if owner_id in self.nodes else None
+            owner_id = answers[key]
+            if owner_id is not None:
                 self._add_edge(owner_id, node_id, "DEFINES")
 
     def _link_imports(self) -> None:
         """把模块 import 声明解析为仓库内部模块关系。"""
-        for module, imports in self._imports.items():
+        all_imports = {
+            module: set(imports.values()) for module, imports in self._imports.items()
+        }
+        for caller, scoped in self._function_imports.items():
+            owner = self.nodes.get(caller)
+            if owner is not None:
+                all_imports.setdefault(owner.module, set()).update(
+                    target for target, _line in scoped.values()
+                )
+        for module, imports in all_imports.items():
             if module not in self._module_nodes:
                 continue
             source = self._module_nodes[module]
-            for imported in imports.values():
-                target_module = imported
-                while target_module and target_module not in self._module_nodes:
-                    target_module = target_module.rpartition(".")[0]
-                if target_module:
-                    self._add_edge(source, self._module_nodes[target_module], "IMPORTS")
+            for imported in imports:
+                answers = self.partitions.answers.setdefault(module, {})
+                key = ("import", imported)
+                if key not in answers:
+                    target_module = imported
+                    while target_module and target_module not in self._module_nodes:
+                        target_module = target_module.rpartition(".")[0]
+                    answers[key] = (
+                        self._module_nodes[target_module] if target_module else None
+                    )
+                if answers[key]:
+                    self._add_edge(source, answers[key], "IMPORTS")
 
     def _link_inheritance(self) -> dict[str, tuple[str, ...]]:
         """解析内部继承，并记录无法解析到项目节点的外部父类名称。"""
@@ -795,7 +1356,13 @@ class RepositoryRelationGraph:
             node = self.nodes[class_id]
             targets: list[str] = []
             for base in bases:
-                target = self._resolve_name(node.module, class_id, base)
+                answers = self.partitions.answers.setdefault(node.module, {})
+                key = ("base", class_id, base)
+                if key not in answers:
+                    answers[key] = self._resolve_name(
+                        node.module, class_id, base, node.line
+                    )
+                target = answers[key]
                 if target is not None:
                     if self.nodes[target].kind == "class":
                         targets.append(target)
@@ -854,11 +1421,29 @@ class RepositoryRelationGraph:
                 name = source_name
             return None
 
+        def binding(module, caller, expr, call):
+            """Resolve one call or reuse the matching answer within the verified dependency closure."""
+            answers = self.partitions.answers.setdefault(module, {})
+            key = (
+                "binding",
+                caller,
+                call,
+                expr.lineno,
+                expr.col_offset,
+                expr.end_lineno,
+                expr.end_col_offset,
+            )
+            if key not in answers:
+                target = self._resolve_expr(module, caller, expr)
+                if target is None and call:
+                    target = alias_target(module, caller, expr)
+                answers[key] = target
+            return answers[key]
+
         for module, caller, expr in self._pending_calls:
-            target = self._resolve_expr(module, caller, expr)
+            target = binding(module, caller, expr, True)
             if target is None:
-                target = alias_target(module, caller, expr)
-            if target is None:
+                self._unresolved_calls_by_source[caller].append(expr)
                 continue
             target_node = self.nodes[target]
             constructor = f"{target}.__init__"
@@ -866,17 +1451,25 @@ class RepositoryRelationGraph:
                 target = constructor
             self._add_edge(caller, target, "CALLS")
             self._resolved_references.append(
-                _ResolvedReference(caller, target, expr.lineno, UsageKind.DIRECT_CALL)
+                _ResolvedReference(
+                    caller,
+                    target,
+                    expr.lineno,
+                    UsageKind.DIRECT_CALL,
+                    expr.col_offset + 1,
+                )
             )
 
         for module, caller, expr, kind in self._pending_references:
-            target = self._resolve_expr(module, caller, expr)
+            target = binding(module, caller, expr, False)
             if target is None or target == caller:
                 continue
             if self.nodes[target].kind not in {"class", "function", "method", "test"}:
                 continue
             self._resolved_references.append(
-                _ResolvedReference(caller, target, expr.lineno, kind)
+                _ResolvedReference(
+                    caller, target, expr.lineno, kind, expr.col_offset + 1
+                )
             )
 
         for caller, class_id, field_name, line in self._pending_field_accesses:
@@ -894,22 +1487,105 @@ class RepositoryRelationGraph:
             class_id = f"{node.module}.{node.owner}" if node.module else node.owner
             if class_id not in resolved_bases:
                 continue
-            for base_id in resolved_bases[class_id]:
-                target = f"{base_id}.{node.name}"
-                if target in self.nodes:
-                    self._add_edge(node_id, target, "OVERRIDES")
+            answers = self.partitions.answers.setdefault(node.module, {})
+            key = ("overrides", node_id)
+            if key not in answers:
+                answers[key] = [
+                    f"{base_id}.{node.name}"
+                    for base_id in resolved_bases[class_id]
+                    if f"{base_id}.{node.name}" in self.nodes
+                ]
+            for target in answers[key]:
+                self._add_edge(node_id, target, "OVERRIDES")
 
-    def _resolve_name(self, module: str, caller: str, name: str) -> str | None:
+    def _resolve_scoped_import(
+        self, module: str, caller: str, dotted: str, line: int | None
+    ) -> str | None:
+        """Resolve only one unshadowed function-body import preceding its use.
+
+        Args:
+            module: Source module identity.
+            caller: Exact lexical function owner.
+            dotted: Imported local name, possibly followed by authored attributes.
+            line: Callsite source line, required for import order proof.
+
+        Returns:
+            Existing authored symbol, or None if source identity is not proven.
+        """
+        if line is None:
+            return None
+        root, dot, suffix = dotted.partition(".")
+        entry = self._function_imports.get(caller, {}).get(root)
+        if entry is None or entry[1] >= line:
+            return None
+        candidate = entry[0] + (f".{suffix}" if dot else "")
+        return resolve_local_import_symbol(candidate, self._imports, self.nodes)
+
+    def _lexically_bound(self, caller: str, name: str) -> bool:
+        """Return whether a function lexical scope owns the name instead of imports.
+
+        A static declaration establishes only local ownership, not a unique
+        callable target. If an enclosing function shadows an import, we cannot
+        certify that imported target from spelling alone either.
+        """
+        owner = self.nodes.get(caller)
+        if owner is None or owner.kind == "module":
+            return False
+        scope = owner.qualname
+        while scope:
+            symbol = f"{owner.module}.{scope}" if owner.module else scope
+            if name in self._function_scope_bindings.get(symbol, ()):
+                return True
+            scope = scope.rpartition(".")[0]
+        return False
+
+    def _resolve_name(
+        self, module: str, caller: str, name: str, line: int | None = None
+    ) -> str | None:
         """按显式 import、词法作用域和模块作用域解析静态名称。"""
         if name in {"self", "cls", "super"}:
             return None
         imports = self._imports[module] if module in self._imports else {}
         root, dot, suffix = name.partition(".")
+        scoped = self._resolve_scoped_import(module, caller, name, line)
+        if scoped is not None:
+            return scoped
+        if self._lexically_bound(caller, root):
+            # Authored nested declarations have a lexical identity independent
+            # of module-level imports. Preserve that compiler-like binding,
+            # but never substitute an imported symbol for an ordinary local.
+            if not dot and caller in self.nodes:
+                scope = self.nodes[caller].qualname
+                while scope:
+                    candidate = (
+                        f"{module}.{scope}.{name}" if module else f"{scope}.{name}"
+                    )
+                    if candidate in self.nodes and self.nodes[candidate].kind in {
+                        "class",
+                        "function",
+                        "method",
+                        "test",
+                    }:
+                        return candidate
+                    scope = scope.rpartition(".")[0]
+            return None
         if root in imports:
-            candidate = imports[root] + (f".{suffix}" if dot else "")
-            resolved = resolve_local_import_symbol(candidate, self._imports, self.nodes)
-            if resolved is not None:
-                return resolved
+            import_line = self._import_lines.get(module, {}).get(root)
+            rebound_lines = self._module_rebindings.get(module, {}).get(root, ())
+            import_is_active = line is None or (
+                import_line is not None
+                and import_line < line
+                and not any(
+                    import_line < rebound_line < line for rebound_line in rebound_lines
+                )
+            )
+            if import_is_active:
+                candidate = imports[root] + (f".{suffix}" if dot else "")
+                resolved = resolve_local_import_symbol(
+                    candidate, self._imports, self.nodes
+                )
+                if resolved is not None:
+                    return resolved
         caller_node = self.nodes[caller] if caller in self.nodes else None
         if caller_node is not None and not dot:
             qualname = caller_node.qualname
@@ -940,75 +1616,83 @@ class RepositoryRelationGraph:
             candidate = f"{current}.{method_name}"
             if candidate in self.nodes:
                 return candidate
-            for base in sorted(self._out["INHERITS"][current]):
+            for base in sorted(self._out.get("INHERITS", {}).get(current, ())):
                 if base not in seen:
                     seen.add(base)
                     queue.append(base)
         return None
 
+    def _captured_instance_class(
+        self, caller_node: RelationNode, variable: str
+    ) -> str | None:
+        """Validate a nested closure's actual captured receiver formal.
+
+        A locally rebound variable is not a class instance, even if named self.
+
+        Args:
+            caller_node: Nested callable resolved from the same source AST.
+            variable: Captured receiver name at the authored call site.
+
+        Returns:
+            Bound containing class, or None when lexical evidence is insufficient.
+        """
+        capturers = {
+            outer_id
+            for nested_id, outer_id, captured, _line in self._pending_closure_captures
+            if nested_id == caller_node.node_id and captured == variable
+        }
+        if len(capturers) != 1:
+            return None
+        outer = self.nodes.get(next(iter(capturers)))
+        if outer is None or outer.kind != "method":
+            return None
+        unit = self.snapshot.units.get(outer.path)
+        if unit is None or unit.tree is None:
+            return None
+        outer_method = next(
+            (
+                node
+                for node in ast.walk(unit.tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.lineno == outer.line
+                and node.name == outer.name
+            ),
+            None,
+        )
+        if outer_method is None:
+            return None
+        formals = [*outer_method.args.posonlyargs, *outer_method.args.args]
+        if not formals or formals[0].arg != variable:
+            return None
+        if any(
+            isinstance(item, ast.Name)
+            and item.id == variable
+            and isinstance(item.ctx, (ast.Store, ast.Del))
+            for statement in outer_method.body
+            for item in ast.walk(statement)
+        ):
+            return None
+        outer_class = f"{outer.module}.{outer.owner}" if outer.module else outer.owner
+        if outer_class in self.nodes and self.nodes[outer_class].kind == "class":
+            return outer_class
+        return None
+
     def _resolve_owned_attribute(
         self,
         module: str,
-        caller_node: _RelationNode | None,
+        caller_node: RelationNode | None,
         parts: list[str],
     ) -> str | None:
         """解析 self/cls/super 属性调用到当前类或确定父类成员。"""
         if caller_node is None or not caller_node.owner:
             return None
         class_id = f"{module}.{caller_node.owner}" if module else caller_node.owner
-        # Nested closures keep their lexical method as owner, not their class.
-        # Resolve a captured ``self`` only when the collector has a specific
-        # capture fact linking this function to a method of a known class.
+        # Nested closure may refer to captured instance formal. It must be
+        # established by real lexical capture evidence, never a name heuristic.
         if class_id not in self.nodes or self.nodes[class_id].kind != "class":
-            capturers = {
-                outer_id
-                for nested_id, outer_id, variable, _line in self._pending_closure_captures
-                if nested_id == caller_node.node_id and variable == parts[0]
-            }
-            if len(capturers) == 1:
-                outer_id = next(iter(capturers))
-                outer = self.nodes.get(outer_id)
-                if outer is not None and outer.kind == "method":
-                    # Verify this lexical capture actually binds the class
-                    # instance formal, rather than a reassigned local named self.
-                    unit = self.snapshot.units.get(outer.path)
-                    outer_method = (
-                        next(
-                            (
-                                node
-                                for node in ast.walk(unit.tree)
-                                if isinstance(
-                                    node, (ast.FunctionDef, ast.AsyncFunctionDef)
-                                )
-                                and node.lineno == outer.line
-                                and node.name == outer.name
-                            ),
-                            None,
-                        )
-                        if unit is not None and unit.tree is not None
-                        else None
-                    )
-                    if outer_method is None:
-                        return None
-                    formals = [*outer_method.args.posonlyargs, *outer_method.args.args]
-                    if not formals or formals[0].arg != parts[0]:
-                        return None
-                    for statement in outer_method.body:
-                        for item in ast.walk(statement):
-                            if (
-                                isinstance(item, ast.Name)
-                                and item.id == parts[0]
-                                and isinstance(item.ctx, (ast.Store, ast.Del))
-                            ):
-                                return None
-                    outer_class = (
-                        f"{outer.module}.{outer.owner}" if outer.module else outer.owner
-                    )
-                    if (
-                        outer_class in self.nodes
-                        and self.nodes[outer_class].kind == "class"
-                    ):
-                        class_id = outer_class
+            recovered = self._captured_instance_class(caller_node, parts[0])
+            if recovered is not None:
+                class_id = recovered
         if class_id not in self.nodes or self.nodes[class_id].kind != "class":
             return None
         if parts[0] in {"self", "cls"}:
@@ -1018,7 +1702,7 @@ class RepositoryRelationGraph:
             return candidate if candidate in self.nodes else None
         if parts[0] != "super":
             return None
-        for base in self._out["INHERITS"][class_id]:
+        for base in self._out.get("INHERITS", {}).get(class_id, ()):
             candidate = f"{base}.{parts[-1]}"
             if candidate in self.nodes:
                 return candidate
@@ -1027,7 +1711,7 @@ class RepositoryRelationGraph:
     def _resolve_expr(self, module: str, caller: str, expr: ast.expr) -> str | None:
         """解析调用表达式到唯一静态目标；动态目标保持未知。"""
         if isinstance(expr, ast.Name):
-            return self._resolve_name(module, caller, expr.id)
+            return self._resolve_name(module, caller, expr.id, expr.lineno)
         if not isinstance(expr, ast.Attribute):
             return None
         dotted = _dotted(expr)
@@ -1038,6 +1722,11 @@ class RepositoryRelationGraph:
         owned = self._resolve_owned_attribute(module, caller_node, parts)
         if owned is not None:
             return owned
+        scoped = self._resolve_scoped_import(module, caller, dotted, expr.lineno)
+        if scoped is not None:
+            return scoped
+        if self._lexically_bound(caller, parts[0]):
+            return None
         imports = self._imports[module] if module in self._imports else {}
         if parts[0] not in imports:
             return None
@@ -1104,7 +1793,7 @@ class RepositoryRelationGraph:
             next_level = {
                 base
                 for current in frontier
-                for base in self._out["INHERITS"][current]
+                for base in self._out.get("INHERITS", {}).get(current, ())
                 if base not in visited
             }
             if not next_level:
@@ -1130,7 +1819,7 @@ class RepositoryRelationGraph:
         Returns:
             目标节点标识的稳定排序元组。
         """
-        return tuple(sorted(self._out[kind][node_id]))
+        return tuple(sorted(self._out.get(kind, {}).get(node_id, ())))
 
     def incoming(self, node_id: str, kind: str = "CALLS") -> tuple[str, ...]:
         """返回指定关系的稳定排序入边来源。
@@ -1142,7 +1831,7 @@ class RepositoryRelationGraph:
         Returns:
             来源节点标识的稳定排序元组。
         """
-        return tuple(sorted(self._in[kind][node_id]))
+        return tuple(sorted(self._in.get(kind, {}).get(node_id, ())))
 
     def shortest_path(
         self, source: str, target: str, kind: str = "CALLS"
@@ -1165,7 +1854,7 @@ class RepositoryRelationGraph:
             current, path = queue.popleft()
             if len(path) > _MAX_PATH_DEPTH:
                 continue
-            for target_id in sorted(self._out[kind][current]):
+            for target_id in sorted(self._out.get(kind, {}).get(current, ())):
                 if target_id == target:
                     return (*path, target_id)
                 if target_id not in seen:
@@ -1192,7 +1881,7 @@ class RepositoryRelationGraph:
         while queue:
             current = queue.popleft()
             for kind in requested:
-                for source in self._in[kind][current]:
+                for source in self._in.get(kind, {}).get(current, ()):
                     if source in seen:
                         continue
                     seen.add(source)
@@ -1226,7 +1915,7 @@ class RepositoryRelationGraph:
         seen_modules = set(queue)
         while queue:
             current = queue.popleft()
-            for importer in sorted(self._in["IMPORTS"][current]):
+            for importer in sorted(self._in.get("IMPORTS", {}).get(current, ())):
                 if importer in seen_modules:
                     continue
                 seen_modules.add(importer)
@@ -1267,298 +1956,18 @@ class RepositoryRelationGraph:
         """
         result = {"nodes": len(self.nodes), "edges": len(self.edges)}
         for kind in ("DEFINES", "IMPORTS", "CALLS", "INHERITS", "OVERRIDES"):
-            result[kind.lower()] = sum(len(items) for items in self._out[kind].values())
+            result[kind.lower()] = sum(
+                len(items) for items in self._out.get(kind, {}).values()
+            )
         return result
-
-
-def _normalized_visibility(name: str, private: bool) -> Visibility:
-    """Map Python naming/access evidence onto shared visibility facts."""
-    if name.startswith("__") and not name.endswith("__"):
-        return Visibility.PRIVATE
-    if private:
-        return Visibility.INTERNAL
-    return Visibility.PUBLIC
-
-
-def _project_authored_topology(
-    graph: RepositoryRelationGraph, source: _TopologyProjectionSource
-) -> tuple[dict[str, OwnerFact], dict[str, SymbolFact]]:
-    """Project authored module/class/function facts without supplemental relations."""
-    module_nodes = dict(source.module_nodes)
-    explicit_exports = dict(source.explicit_exports)
-    owner_map: dict[str, OwnerFact] = {}
-    symbol_map: dict[str, SymbolFact] = {}
-    for node_id, node in graph.nodes.items():
-        if node.kind == "module":
-            owner_map[node_id] = OwnerFact(
-                owner_id=node_id,
-                language="python",
-                kind=OwnerKind.MODULE,
-                path=Path(node.path),
-                line=1,
-            )
-            continue
-
-        module_owner = module_nodes[node.module]
-        lexical_owner = (
-            f"{node.module}.{node.owner}" if node.module and node.owner else node.owner
-        )
-        if lexical_owner in graph.nodes and graph.nodes[lexical_owner].kind == "class":
-            owner_id = lexical_owner
-            owner_kind = OwnerKind.CLASS
-        elif node.nested and lexical_owner:
-            owner_id = lexical_owner
-            owner_kind = OwnerKind.UNKNOWN
-        else:
-            owner_id = module_owner
-            owner_kind = OwnerKind.MODULE
-
-        normalized_kind = (
-            "function" if node.nested and node.kind == "method" else node.kind
-        )
-        symbol_map[node_id] = SymbolFact(
-            symbol_id=node_id,
-            language="python",
-            kind=normalized_kind,
-            owner_id=owner_id,
-            owner_kind=owner_kind,
-            visibility=_normalized_visibility(node.name, node.private),
-            path=Path(node.path),
-            line=node.line,
-            end_line=node.end_line,
-            lines=node.lines,
-            parameter_count=node.parameter_count,
-            name=node.name,
-            module=node.module,
-            qualname=node.qualname,
-            decorators=node.decorators,
-            bases=node.bases,
-            exported=(not node.owner and node.name in explicit_exports[node.module]),
-            nested=node.nested,
-            test=node.test,
-            fingerprint=node.fingerprint,
-        )
-        if node.kind == "class":
-            owner_map[node_id] = OwnerFact(
-                owner_id=node_id,
-                language="python",
-                kind=OwnerKind.CLASS,
-                path=Path(node.path),
-                line=node.line,
-            )
-    return owner_map, symbol_map
-
-
-def _project_legacy_topology_edges(
-    graph: RepositoryRelationGraph,
-) -> set[UsageEdge]:
-    """Project established relation-graph edges into normalized usage kinds."""
-    legacy_kinds = {
-        "IMPORTS": UsageKind.DEPENDENCY,
-        "INHERITS": UsageKind.INHERITANCE,
-        "OVERRIDES": UsageKind.OVERRIDE,
-    }
-    result: set[UsageEdge] = set()
-    for edge in graph.edges:
-        if edge.kind not in legacy_kinds:
-            continue
-        source = graph.nodes[edge.source]
-        result.add(
-            UsageEdge(
-                source_id=edge.source,
-                target_id=edge.target,
-                kind=legacy_kinds[edge.kind],
-                path=Path(source.path),
-                line=source.line,
-            )
-        )
-    return result
-
-
-def _populate_external_protocols(
-    graph: RepositoryRelationGraph,
-    source: _TopologyProjectionSource,
-    dependency_resolver: StaticPythonDependencyResolver,
-    owner_map: dict[str, OwnerFact],
-    symbol_map: dict[str, SymbolFact],
-    edges: set[UsageEdge],
-) -> None:
-    """Enrich topology with statically resolved external inheritance/protocol hooks."""
-    methods_by_owner: dict[str, list[_RelationNode]] = defaultdict(list)
-    for node in graph.nodes.values():
-        if node.kind == "method":
-            owner_id = f"{node.module}.{node.owner}" if node.module else node.owner
-            methods_by_owner[owner_id].append(node)
-
-    for external_base in source.external_bases:
-        external = dependency_resolver.resolve_class(external_base.qualified_name)
-        if external is None:
-            continue
-        class_node = graph.nodes[external_base.class_id]
-        external_class_id = f"external:{external.qualified_name}"
-        external_module = external.qualified_name.rpartition(".")[0]
-        external_owner_id = f"external-module:{external_module}"
-        owner_map[external_owner_id] = OwnerFact(
-            owner_id=external_owner_id,
-            language="python",
-            kind=OwnerKind.MODULE,
-            path=external.source,
-            line=1,
-        )
-        symbol_map[external_class_id] = SymbolFact(
-            symbol_id=external_class_id,
-            language="python",
-            kind="class",
-            owner_id=external_owner_id,
-            owner_kind=OwnerKind.MODULE,
-            visibility=Visibility.PUBLIC,
-            path=external.source,
-            line=external.line,
-            end_line=external.line,
-            lines=1,
-            name=external.qualified_name.rpartition(".")[2],
-            module=external_module,
-            qualname=external.qualified_name,
-            foreign=True,
-        )
-        edges.add(
-            UsageEdge(
-                source_id=external_base.class_id,
-                target_id=external_class_id,
-                kind=UsageKind.INHERITANCE,
-                path=Path(class_node.path),
-                line=class_node.line,
-                confidence=external.confidence,
-            )
-        )
-        external_methods = frozenset(external.methods)
-        # ``ast.NodeVisitor.visit`` dispatches ``visit_<NodeType>`` using the
-        # runtime node class. These methods are protocol implementations even
-        # though no visit_<NodeType> method is declared in its base class.
-        # Only a resolved stdlib AST owner establishes this protocol edge.
-        ast_visitor = external.qualified_name in {
-            "ast.NodeVisitor",
-            "ast.NodeTransformer",
-        }
-        for method in methods_by_owner[external_base.class_id]:
-            if method.name not in external_methods and not (
-                ast_visitor
-                and method.name.startswith("visit_")
-                and len(method.name) > len("visit_")
-            ):
-                continue
-            external_method_id = f"external:{external.qualified_name}.{method.name}"
-            symbol_map[external_method_id] = SymbolFact(
-                symbol_id=external_method_id,
-                language="python",
-                kind="method",
-                owner_id=external_class_id,
-                owner_kind=OwnerKind.CLASS,
-                visibility=Visibility.PUBLIC,
-                path=external.source,
-                line=external.line,
-                end_line=external.line,
-                lines=1,
-                name=method.name,
-                module=external_module,
-                qualname=f"{external.qualified_name}.{method.name}",
-                foreign=True,
-            )
-            edges.add(
-                UsageEdge(
-                    source_id=method.node_id,
-                    target_id=external_method_id,
-                    kind=UsageKind.PROTOCOL_HOOK,
-                    path=Path(method.path),
-                    line=method.line,
-                    confidence=external.confidence,
-                )
-            )
-
-
-def _populate_local_reuse_facts(
-    graph: RepositoryRelationGraph,
-    source: _TopologyProjectionSource,
-    symbol_map: dict[str, SymbolFact],
-    edges: set[UsageEdge],
-) -> None:
-    """Project callable references, state access and lexical captures resolved by the graph."""
-    for reference in source.references:
-        caller = graph.nodes[reference.source]
-        edges.add(
-            UsageEdge(
-                source_id=reference.source,
-                target_id=reference.target,
-                kind=reference.kind,
-                path=Path(caller.path),
-                line=reference.line,
-            )
-        )
-
-    for access in source.field_accesses:
-        caller = graph.nodes[access.source]
-        owner = graph.nodes[access.class_id]
-        field_id = f"field:{access.class_id}.{access.field_name}"
-        symbol_map[field_id] = SymbolFact(
-            symbol_id=field_id,
-            language="python",
-            kind="field",
-            owner_id=access.class_id,
-            owner_kind=OwnerKind.CLASS,
-            visibility=_normalized_visibility(
-                access.field_name, access.field_name.startswith("_")
-            ),
-            path=Path(caller.path),
-            line=access.line,
-            end_line=access.line,
-            lines=1,
-            name=access.field_name,
-            module=owner.module,
-            qualname=f"{owner.qualname}.{access.field_name}",
-        )
-        edges.add(
-            UsageEdge(
-                source_id=access.source,
-                target_id=field_id,
-                kind=UsageKind.FIELD_ACCESS,
-                path=Path(caller.path),
-                line=access.line,
-            )
-        )
-
-    for source_id, outer_id, name, line in source.closure_captures:
-        nested = graph.nodes[source_id]
-        outer = graph.nodes[outer_id]
-        binding_id = f"binding:{outer_id}:{name}"
-        symbol_map[binding_id] = SymbolFact(
-            symbol_id=binding_id,
-            language="python",
-            kind="binding",
-            owner_id=outer_id,
-            owner_kind=OwnerKind.UNKNOWN,
-            visibility=Visibility.INTERNAL,
-            path=Path(outer.path),
-            line=outer.line,
-            end_line=outer.line,
-            lines=1,
-            name=name,
-            module=outer.module,
-            qualname=f"{outer.qualname}:{name}",
-        )
-        edges.add(
-            UsageEdge(
-                source_id=source_id,
-                target_id=binding_id,
-                kind=UsageKind.CLOSURE_CAPTURE,
-                path=Path(nested.path),
-                line=line,
-            )
-        )
 
 
 def normalized_topology(
     graph: RepositoryRelationGraph,
     dependency_resolver: StaticPythonDependencyResolver | None = None,
+    selected_paths: set[str] | frozenset[str] | None = None,
+    *,
+    quality_config: GuardConfig | None = None,
 ) -> RepositoryTopology:
     """Project authoritative Python relation facts into the language-neutral topology.
 
@@ -1568,48 +1977,24 @@ def normalized_topology(
     Args:
         graph: Authoritative repository relation graph built from one analysis snapshot.
         dependency_resolver: Optional static resolver for external protocol contracts.
+        selected_paths: Optional repository-relative paths for supplemental projections.
+        quality_config: 审计规则配置；提供时仅为尚需 Task 正证的 helper 获取异步增强。
+            显式图查询省略该参数，继续提供完整的异步证据投影。
 
     Returns:
         Normalized owners, symbols and typed usage edges for shared quality policy.
     """
-    source = graph.topology_source
-    owner_map, symbol_map = _project_authored_topology(graph, source)
-    edges = _project_legacy_topology_edges(graph)
-    _populate_local_reuse_facts(graph, source, symbol_map, edges)
-    from .typed_receiver_graph import typed_receiver_edges
-
-    edges.update(typed_receiver_edges(graph))
-    from .executor_dispatch_edges import executor_dispatch_edges
-
-    edges.update(executor_dispatch_edges(graph, edges))
-    if dependency_resolver is not None:
-        _populate_external_protocols(
-            graph, source, dependency_resolver, owner_map, symbol_map, edges
-        )
+    base = project_relation_topology(graph, dependency_resolver)
     from .instance_field_access import instance_field_accesses
     from .constructor_lifecycle import constructor_lifecycle
     from .typed_schema import typed_schema_facts
     from .field_must_flow import field_initialization_facts
-    from .typed_consumers import typed_consumer_facts
+    from .typed_consumers import typed_consumer_bindings, typed_consumer_facts
     from .parameter_forwarding import parameter_forwarding_facts
     from .exception_handler_flow import exception_handler_read_facts
+    from .side_effect_contracts import side_effect_facts
+    from .native_async_usage import deferred_async_usage_facts
 
-    base = RepositoryTopology(
-        symbols=tuple(sorted(symbol_map.values(), key=lambda item: item.symbol_id)),
-        owners=tuple(sorted(owner_map.values(), key=lambda item: item.owner_id)),
-        edges=tuple(
-            sorted(
-                edges,
-                key=lambda item: (
-                    item.path.as_posix(),
-                    item.line,
-                    item.source_id,
-                    item.target_id,
-                    item.kind,
-                ),
-            )
-        ),
-    )
     fields, producers = typed_schema_facts(graph.snapshot, base)
     schema_topology = replace(
         base, typed_schema_fields=fields, typed_producers=producers
@@ -1621,353 +2006,34 @@ def normalized_topology(
         instance_field_accesses=field_observations,
         constructor_lifecycles=constructors,
     )
-    return replace(
+    enriched = replace(
         complete,
-        typed_consumers=typed_consumer_facts(graph.snapshot, schema_topology),
+        typed_consumers=typed_consumer_facts(
+            graph.snapshot,
+            schema_topology,
+            typed_consumer_bindings(graph.snapshot, schema_topology),
+        ),
         field_initializations=field_initialization_facts(graph.snapshot, complete),
         parameter_forwardings=parameter_forwarding_facts(graph.snapshot, complete),
-        exception_handler_reads=exception_handler_read_facts(graph.snapshot, complete),
+        exception_handler_reads=exception_handler_read_facts(
+            graph.snapshot, complete, selected_paths
+        ),
     )
-
-
-def _changed_symbols(
-    base: RepositoryRelationGraph,
-    current: RepositoryRelationGraph,
-) -> tuple[set[str], set[str], set[str]]:
-    """返回 added/removed/modified 节点集合。"""
-    base_ids = set(base.nodes)
-    current_ids = set(current.nodes)
-    added = current_ids - base_ids
-    removed = base_ids - current_ids
-    modified = {
-        node_id
-        for node_id in base_ids & current_ids
-        if base.nodes[node_id].fingerprint != current.nodes[node_id].fingerprint
-    }
-    return added, removed, modified
-
-
-def _preserved_direct_edges(
-    base: RepositoryRelationGraph,
-    current: RepositoryRelationGraph,
-    modified: set[str],
-) -> list[dict[str, object]]:
-    """找出 BASE 直接调用边消失但 TARGET 传递可达性仍存在的关系。"""
-    rows: list[dict[str, object]] = []
-    for edge in sorted(
-        base.edges, key=lambda item: (item.source, item.target, item.kind)
-    ):
-        if edge.kind != "CALLS" or edge.source not in modified:
-            continue
-        if edge.source not in current.nodes or edge.target not in current.nodes:
-            continue
-        if edge.target in current.outgoing(edge.source, "CALLS"):
-            continue
-        path = current.shortest_path(edge.source, edge.target, "CALLS")
-        if len(path) >= 3:
-            rows.append(
-                {
-                    "source": edge.source,
-                    "target": edge.target,
-                    "path": list(path),
-                    "distance_before": 1,
-                    "distance_after": len(path) - 1,
-                }
-            )
-        if len(rows) >= _MAX_RENDERED_ITEMS:
-            break
-    return rows
-
-
-def _interface_impacts(
-    base: RepositoryRelationGraph,
-    current: RepositoryRelationGraph,
-    interface_diff: InterfaceDiffReport,
-) -> list[_InterfaceImpact]:
-    """为修改/删除的函数、方法和类计算 blast radius。"""
-    impacts: list[_InterfaceImpact] = []
-    for change in interface_diff.changes:
-        if (
-            is_test_path(change.path)
-            or change.kind not in {"function", "method", "class"}
-            or change.change == "added"
-        ):
-            continue
-        graph = current if change.change == "modified" else base
-        node_id = graph.node_for_interface_change(change)
-        if node_id is None:
-            continue
-        direct = graph.incoming(node_id, "CALLS")
-        dependents = graph.reverse_impact(node_id)
-        tests = tuple(
-            node
-            for node in dependents
-            if node in graph.nodes
-            and graph.nodes[node].test
-            and graph.nodes[node].kind == "test"
-        )
-        test_files = tuple(sorted({graph.nodes[node].path for node in tests}))
-        impacts.append(
-            _InterfaceImpact(
-                change=change.change,
-                kind=change.kind,
-                path=change.path,
-                symbol=change.symbol,
-                node_id=node_id,
-                direct_callers=direct,
-                transitive_dependents=dependents,
-                affected_tests=tests,
-                affected_test_files=test_files,
-            )
-        )
-    return impacts
-
-
-def build_relation_graph_summary(
-    base_snapshot: RepositoryAnalysisSnapshot | None,
-    current_snapshot: RepositoryAnalysisSnapshot,
-    interface_diff: InterfaceDiffReport,
-    base_graph: RepositoryRelationGraph | None = None,
-    current_graph: RepositoryRelationGraph | None = None,
-) -> tuple[
-    RepositoryRelationGraph | None,
-    RepositoryRelationGraph | None,
-    dict[str, object],
-]:
-    """派生 BASE/TARGET 关系图及面向审计的紧凑差分事实。
-
-    Args:
-        base_snapshot: Git 基线快照；无可用 Git 基线时为 ``None``。
-        current_snapshot: 当前比较目标的统一仓库快照。
-        interface_diff: 已由现有接口审计生成的接口差分。
-        base_graph: 可选的已构建基线图；存在时直接复用。
-        current_graph: 可选的已构建目标图；存在时直接复用。
-
-    Returns:
-        BASE 图、TARGET 图与紧凑关系摘要；缺少 Git 基线时返回两个 ``None`` 和空摘要。
-    """
-    if base_snapshot is None:
-        current = (
-            current_graph
-            if current_graph is not None
-            else RepositoryRelationGraph(current_snapshot)
-        )
-        return (
-            None,
-            current,
-            {
-                "base": "N/A",
-                "current": current.stats(),
-                "changed_symbols": "N/A",
-                "interface_impacts": [],
-                "affected_tests": [],
-                "affected_test_count": 0,
-                "affected_test_nodes": [],
-                "affected_test_node_count": 0,
-                "preserved_reachability": [],
-                "suppressed_direct_edge_findings": [],
-            },
-        )
-    base = (
-        base_graph if base_graph is not None else RepositoryRelationGraph(base_snapshot)
+    # 调度身份不能证明 helper 的业务必要性。异步交付仅由显式图查询消费，
+    # 默认审计不为三条 helper 规则启动 Task 模型查询或无模型探针。
+    async_calls, async_queries = (
+        deferred_async_usage_facts(graph.snapshot, enriched, selected_paths)
+        if quality_config is None
+        else ((), ())
     )
-    current = (
-        current_graph
-        if current_graph is not None
-        else RepositoryRelationGraph(current_snapshot)
+    return replace(
+        enriched,
+        # 队列副作用仅供显式图导出使用，当前 QG 没有该投影的消费者。
+        side_effects=(
+            side_effect_facts(graph.snapshot, enriched)
+            if quality_config is None
+            else ()
+        ),
+        deferred_async_calls=async_calls,
+        async_usage_queries=async_queries,
     )
-    added, removed, modified = _changed_symbols(base, current)
-    changed_production = {
-        node_id
-        for node_id in (added | modified)
-        if node_id in current.nodes and not current.nodes[node_id].test
-    }
-    affected: set[str] = set()
-    for node_id in changed_production:
-        affected.update(current.affected_tests(node_id))
-    for node_id in removed:
-        if node_id in base.nodes and not base.nodes[node_id].test:
-            affected.update(base.affected_tests(node_id))
-    affected_files = tuple(
-        sorted(
-            {
-                graph.nodes[node_id].path
-                for graph in (base, current)
-                for node_id in affected
-                if node_id in graph.nodes and graph.nodes[node_id].test
-            }
-        )
-    )
-    summary: dict[str, object] = {
-        "base": base.stats(),
-        "current": current.stats(),
-        "changed_symbols": {
-            "added": sorted(added)[:_MAX_RENDERED_ITEMS],
-            "added_count": len(added),
-            "removed": sorted(removed)[:_MAX_RENDERED_ITEMS],
-            "removed_count": len(removed),
-            "modified": sorted(modified)[:_MAX_RENDERED_ITEMS],
-            "modified_count": len(modified),
-        },
-        "preserved_reachability": _preserved_direct_edges(base, current, modified),
-        "interface_impacts": [
-            item.to_dict() for item in _interface_impacts(base, current, interface_diff)
-        ],
-        "affected_tests": list(affected_files[:_MAX_RENDERED_ITEMS]),
-        "affected_test_count": len(affected_files),
-        "affected_test_nodes": sorted(affected)[:_MAX_RENDERED_ITEMS],
-        "affected_test_node_count": len(affected),
-        "suppressed_direct_edge_findings": [],
-    }
-    return base, current, summary
-
-
-def enrich_findings_with_relations(
-    findings: list[Finding],
-    graph: RepositoryRelationGraph,
-    base_graph: RepositoryRelationGraph | None = None,
-) -> list[Finding]:
-    """为 helper finding 增补关系事实并标记需语义裁决的责任边界。
-
-    Args:
-        findings: 现有静态 finding 列表，不删除 QG001/QG010/QG168 本体。
-        graph: 当前 TARGET 关系图。
-        base_graph: 可选 BASE 关系图，用于区分历史节点与本轮修改节点。
-
-    Returns:
-        保留原规则编码并补充 caller/callee/affected-tests 证据的 finding 列表。
-    """
-    from dataclasses import replace
-
-    enriched: list[Finding] = []
-    helper_codes = {"QG001", "QG010", "QG168"}
-    for finding in findings:
-        if finding.symbol not in graph.nodes or finding.code not in helper_codes:
-            enriched.append(finding)
-            continue
-        node = graph.nodes[finding.symbol]
-        callers = graph.incoming(node.node_id, "CALLS")
-        callees = graph.outgoing(node.node_id, "CALLS")
-        affected_tests = graph.affected_tests(node.node_id)
-        evidence = dict(finding.evidence)
-        evidence.update(
-            {
-                "relation_direct_callers": list(callers[:_MAX_RENDERED_ITEMS]),
-                "relation_direct_caller_count": len(callers),
-                "relation_callees": list(callees[:_MAX_RENDERED_ITEMS]),
-                "relation_callee_count": len(callees),
-                "relation_affected_tests": list(affected_tests[:_MAX_RENDERED_ITEMS]),
-                "relation_affected_test_count": len(affected_tests),
-            }
-        )
-        base_node = (
-            base_graph.nodes[node.node_id]
-            if base_graph is not None and node.node_id in base_graph.nodes
-            else None
-        )
-        changed = base_node is None or base_node.fingerprint != node.fingerprint
-        if (
-            finding.code == "QG001"
-            and changed
-            and len(callers) == 1
-            and len(callees) >= 3
-        ):
-            evidence.update(
-                {
-                    "semantic_review_required": True,
-                    "semantic_review_question": "Q3,Q4",
-                    "semantic_review_kind": "single-use-responsibility-boundary",
-                    "qg179_exempt": True,
-                }
-            )
-        enriched.append(replace(finding, evidence=evidence))
-    return enriched
-
-
-def suppress_preserved_direct_edge_findings(
-    findings: list[Finding],
-    graph: RepositoryRelationGraph,
-) -> tuple[list[Finding], list[dict[str, object]]]:
-    """移除仅因直接边消失产生且已有替代传递路径证明的 QG162 误报。
-
-    Args:
-        findings: 当前生产 finding 列表。
-        graph: TARGET 关系图，用于验证父类能力是否仍静态可达。
-
-    Returns:
-        未被抑制的 findings 与被抑制 QG162 的替代关系路径证据。
-    """
-    kept: list[Finding] = []
-    suppressed: list[dict[str, object]] = []
-    for finding in findings:
-        if finding.code != "QG162":
-            kept.append(finding)
-            continue
-        source_candidates = [
-            node_id
-            for node_id, node in graph.nodes.items()
-            if node.path == finding.path and node.qualname == finding.symbol
-        ]
-        if not source_candidates:
-            source_candidates = [
-                node_id
-                for node_id, node in graph.nodes.items()
-                if node.path == finding.path and node_id.endswith(f".{finding.symbol}")
-            ]
-        parent = str(finding.evidence["parent"]) if "parent" in finding.evidence else ""
-        method = str(finding.evidence["method"]) if "method" in finding.evidence else ""
-        target_candidates = [
-            node_id
-            for node_id, node in graph.nodes.items()
-            if node.kind == "method" and node.qualname.endswith(f"{parent}.{method}")
-        ]
-        preserved_path: tuple[str, ...] = ()
-        source_id = source_candidates[0] if len(source_candidates) == 1 else ""
-        target_id = ""
-        for candidate in target_candidates if source_id else ():
-            path = graph.shortest_path(source_id, candidate, "CALLS")
-            if len(path) >= 3:
-                preserved_path = path
-                target_id = candidate
-                break
-        if not preserved_path:
-            kept.append(finding)
-            continue
-        suppressed.append(
-            {
-                "code": "QG162",
-                "path": finding.path,
-                "symbol": finding.symbol,
-                "source": source_id,
-                "target": target_id,
-                "replacement_path": list(preserved_path),
-            }
-        )
-    return kept, suppressed
-
-
-def apply_relation_finding_context(
-    findings: list[Finding],
-    graph: RepositoryRelationGraph | None,
-    base_graph: RepositoryRelationGraph | None,
-    summary: dict[str, object],
-    interface_diff: InterfaceDiffReport,
-) -> tuple[list[Finding], dict[str, object]]:
-    """把关系图证据安全应用到既有 findings 与报告摘要。
-
-    Args:
-        findings: 当前生产 finding 列表。
-        graph: TARGET 关系图；无 Git 基线时为 ``None``。
-        base_graph: BASE 关系图；无 Git 基线时为 ``None``。
-        summary: 当前关系摘要；无 Git 基线时为空映射。
-        interface_diff: 既有接口差分，用于生成关系型新增召回候选。
-
-    Returns:
-        增强后的 findings 与包含 QG162 抑制路径的关系摘要。无图时原样返回。
-    """
-    if graph is None:
-        return findings, summary
-    kept, suppressed = suppress_preserved_direct_edge_findings(findings, graph)
-    updated_summary = dict(summary)
-    updated_summary["suppressed_direct_edge_findings"] = suppressed
-    return enrich_findings_with_relations(kept, graph, base_graph), updated_summary

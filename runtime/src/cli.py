@@ -5,14 +5,13 @@ import copy
 from fnmatch import fnmatch
 import hashlib
 import io
-import json
 import os
 import subprocess
 import sys
 import tarfile
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,11 +24,13 @@ from .audit_target import (
     resolve_target as resolve_target,
     git_comparison_plan,
     apply_audit_mode,
-    git_stdout,
+    resolve_git_commit,
 )
 from .baseline_parallel import GitBaselineTask
+from .native_audit import native_audit
 from .analysis_snapshot import (
     RepositoryAnalysisSnapshot,
+    capture_index_inputs,
     directory_analysis_snapshot,
     index_analysis_snapshot,
     revision_analysis_snapshot,
@@ -38,8 +39,14 @@ from .analysis_snapshot import (
 from .api_catalog import apply_search_strategy, build_api_catalog, search_api_catalog
 from .architecture_diff import compare_git_architecture
 from .call_chain_rules import single_use_chain_findings
-from .config import GuardConfig, is_test_path
+from .config import (
+    GuardConfig,
+    graph_runtime_identity,
+    is_test_path,
+    runtime_cache_root,
+)
 from .fallback_laundering import fallback_laundering_findings
+from .gate_status import INTERFACE_APPROVAL_CAPABILITY
 from .integrity import INTEGRITY_RULE_CODE, verify_release_integrity
 from .interface_diff import GitWorktreeInterfaceComparator, PythonInterfaceExtractor
 from .interface_policy_rules import (
@@ -89,12 +96,21 @@ from .relation_graph import (
     build_relation_graph_summary,
     normalized_topology,
 )
+from .relation_impact_reporting import (
+    attach_business_contract_evidence,
+    enrich_findings_with_relations,
+    suppress_preserved_direct_edge_findings,
+)
 from .python_dependency_facts import StaticPythonDependencyResolver
 from .ruff_runner import RuffRunner
 from .scanner import RepositoryScanner, snapshot_only_rule_findings
 from .scoped_rule_policy import ScopedRuleMatcher
 from .semantic_heuristic_candidates import semantic_heuristic_candidate_findings
-from .semantic_review import annotate_semantic_review, semantic_review_key
+from .semantic_review import (
+    annotate_semantic_review,
+    is_unresolved_quality_candidate,
+    semantic_review_key,
+)
 
 MODIFICATION_REPORT_NAME = REPORT_FILENAME
 REPORT_GATE_EXIT_CODE = 3
@@ -120,28 +136,14 @@ def _filter_test_quality_findings(
         in {
             "QG000",
             "QG149",
-            "QG240",
             "QG241",
             "QG242",
             "QG243",
             "QG244",
             "QG245",
-            "QG246",
         }
         or item.source in {"ruff", "integration"}
     ]
-
-
-def _cache_root() -> Path:
-    """
-    返回 Ruff/uv 运行时缓存根目录。
-
-    Returns:
-        可写缓存目录路径。
-    """
-    if "REPO_QUALITY_GUARD_CACHE_DIR" in os.environ:
-        return Path(os.environ["REPO_QUALITY_GUARD_CACHE_DIR"])
-    return Path(tempfile.gettempdir()) / "repository-quality-guard"
 
 
 def _filter_interface_diff(
@@ -228,7 +230,7 @@ def _apply_focus(report: ScanReport, target: AuditTarget) -> ScanReport:
         report.focus_paths = tuple(
             sorted(str(path) for path in (*target.focus_files, *target.focus_roots))
         )
-    report.scope_notes = (
+    target_notes = (
         (
             *target.notes,
             target.git_issue_message or "Git 历史比较不可用；当前源码扫描正常完成。",
@@ -236,6 +238,12 @@ def _apply_focus(report: ScanReport, target: AuditTarget) -> ScanReport:
         if not target.git_enabled
         else target.notes
     )
+    report.scope_notes = tuple(dict.fromkeys((*report.scope_notes, *target_notes)))
+    if graph_runtime_identity() == "UNAVAILABLE":
+        report.scope_notes = (
+            *report.scope_notes,
+            "Native Graph CLI 不可用：原生关系与数据流证据为 UNKNOWN；保留既有源码规则结果，不代表原生覆盖完整。",
+        )
     report.findings.sort(
         key=lambda item: (
             -SEVERITY_RANK[item.severity],
@@ -379,20 +387,24 @@ def _profile_custom_findings(
     return findings
 
 
-def _quality_baseline(report: ScanReport, revision: str) -> QualityBaseline:
+def _quality_baseline(
+    report: ScanReport, revision: str, *, test_scope: bool = False
+) -> QualityBaseline:
     """把一次基线扫描压缩为可比较的质量摘要。
 
     Args:
         report: 已完成聚焦处理的基线扫描报告。
         revision: Git 基线 revision。
+        test_scope: 测试范围保留原独立质量账本；生产未决候选才分流到 SEM。
 
     Returns:
         严重级别、规则和文件维度的基线摘要。
     """
+    findings = annotate_semantic_review(list(report.findings))
     summary = {"critical": 0, "error": 0, "warning": 0, "info": 0}
     by_rule: dict[str, dict[str, int]] = {}
     by_file: dict[str, dict[str, int]] = {}
-    for finding in report.findings:
+    for finding in findings:
         summary[finding.severity] += 1
         if finding.code not in by_rule:
             by_rule[finding.code] = {
@@ -420,16 +432,22 @@ def _quality_baseline(report: ScanReport, revision: str) -> QualityBaseline:
         summary=summary,
         by_rule=by_rule,
         by_file=by_file,
+        nesting_by_fingerprint={
+            finding.fingerprint: finding.evidence["max_nesting"]
+            for finding in findings
+            if finding.code == "QG016"
+        },
         finding_severities={
             finding.fingerprint: finding.severity
-            for finding in report.findings
+            for finding in findings
             if finding.severity in {"critical", "error", "warning"}
             and not finding.code.startswith("QG98")
+            and (test_scope or not is_unresolved_quality_candidate(finding))
         },
         semantic_review_fingerprints=dict(
             Counter(
                 semantic_review_key(finding)
-                for finding in annotate_semantic_review(list(report.findings))
+                for finding in findings
                 if finding.evidence.get("semantic_review_required") is True
             )
         ),
@@ -461,136 +479,33 @@ def _baseline_target(target: AuditTarget, baseline_root: Path) -> AuditTarget:
     )
 
 
-_BASELINE_CACHE_SCHEMA = "repository-quality-guard/baseline-cache-v3"
-
-
-def baseline_cache_path(
-    target: AuditTarget, config: GuardConfig, revision: str
-) -> Path | None:
-    """Key immutable baseline cache entries by revision, policy and scan scope.
-
-    A resolved Git commit, release seal, target root, effective GuardConfig and
-    focused paths all contribute to the cache identity; unknown refs bypass it.
+def _native_cpp_chain_findings(
+    snapshot: RepositoryAnalysisSnapshot,
+    config: GuardConfig,
+    *,
+    build_root: Path | None = None,
+) -> tuple[list[Finding], str | None]:
+    """Run QG168 after Clang and native Graph agree on the call inventory.
 
     Args:
-        target: Repository and optional focus paths for the baseline scan.
-        config: Effective policy whose findings are preserved in the cache.
-        revision: Git revision to resolve to an immutable commit object.
+        snapshot: Source view whose compilation and calls must agree.
+        config: Effective production rule configuration for this view.
+        build_root: Original location for absolute paths in a Git baseline.
 
     Returns:
-        Content-addressed baseline cache path, or None when Git cannot
-        resolve revision to a commit.
+        Findings with native evidence and the certified source path, if any.
     """
-    resolved_revision = git_stdout(
-        target.root, ("rev-parse", "--verify", f"{revision}^{{commit}}")
-    )
-    if not resolved_revision:
-        return None
-    focus_files = sorted(
-        path.relative_to(target.root).as_posix() for path in target.focus_files
-    )
-    focus_roots = sorted(
-        path.relative_to(target.root).as_posix() for path in target.focus_roots
-    )
-    payload = json.dumps(
-        {
-            "schema": _BASELINE_CACHE_SCHEMA,
-            "root": str(target.root.resolve()),
-            "revision": resolved_revision,
-            "release_seal": os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"],
-            "config": repr(config),
-            "focus_files": focus_files,
-            "focus_roots": focus_roots,
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    key = hashlib.sha256(payload).hexdigest()
-    return _cache_root() / "baseline-v3" / f"{key}.json"
+    from .cpp_topology import native_certified_cpp_calls
 
-
-def _baseline_payload(item: QualityBaseline) -> dict[str, object]:
-    """把质量基线转换为稳定缓存结构。"""
-    return {
-        "revision": item.revision,
-        "files_scanned": item.files_scanned,
-        "definitions": item.definitions,
-        "documented_definitions": item.documented_definitions,
-        "complete_docstrings": item.complete_docstrings,
-        "docstring_definitions": item.docstring_definitions,
-        "summary": item.summary,
-        "by_rule": item.by_rule,
-        "by_file": item.by_file,
-        "finding_severities": item.finding_severities,
-        "semantic_review_fingerprints": item.semantic_review_fingerprints,
-    }
-
-
-def _baseline_from_payload(payload: dict[str, object]) -> QualityBaseline:
-    """从已验证 schema 的缓存结构恢复质量基线。"""
-    return QualityBaseline(
-        revision=str(payload["revision"]),
-        files_scanned=int(payload["files_scanned"]),
-        definitions=int(payload["definitions"]),
-        documented_definitions=int(payload["documented_definitions"]),
-        complete_docstrings=int(payload["complete_docstrings"]),
-        docstring_definitions=int(payload["docstring_definitions"]),
-        summary=dict(payload["summary"]),
-        by_rule=dict(payload["by_rule"]),
-        by_file=dict(payload["by_file"]),
-        finding_severities=dict(payload["finding_severities"]),
-        semantic_review_fingerprints={
-            str(key): int(value)
-            for key, value in dict(payload["semantic_review_fingerprints"]).items()
-        },
-    )
-
-
-def load_baseline_cache(
-    path: Path | None,
-) -> tuple[QualityBaseline, QualityBaseline] | None:
-    """Read a previously frozen pair of production and test baselines.
-
-    The cache stores two independently classified QualityBaseline records;
-    absent files or an older payload schema are cache misses, not findings.
-
-    Args:
-        path: Cache file selected from the revision/policy fingerprint, or
-            None for an uncacheable revision.
-
-    Returns:
-        Production and test baselines on a valid cache hit; otherwise None.
-    """
-    if path is None or not path.is_file():
-        return None
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if payload["schema"] != _BASELINE_CACHE_SCHEMA:
-        return None
-    return (
-        _baseline_from_payload(payload["production"]),
-        _baseline_from_payload(payload["test"]),
-    )
-
-
-def _write_baseline_cache(
-    path: Path | None, production: QualityBaseline, test: QualityBaseline
-) -> None:
-    """原子写入不可变 Git 基线缓存，不改变任何审计结果。"""
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "schema": _BASELINE_CACHE_SCHEMA,
-        "production": _baseline_payload(production),
-        "test": _baseline_payload(test),
-    }
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    native = native_certified_cpp_calls(snapshot, build_root=build_root)
+    if native is None:
+        return [], None
+    topology, receipt = native
+    findings = [
+        replace(finding, evidence={**finding.evidence, "native_cpp_calls": receipt})
+        for finding in single_use_chain_findings(snapshot.root, config, topology)
+    ]
+    return findings, str(receipt["source_path"])
 
 
 def _compute_git_baseline(
@@ -622,7 +537,10 @@ def _compute_git_baseline(
     if archive.returncode != 0:
         detail = archive.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"无法生成 Git 基线 `{revision}`: {detail}")
-    with tempfile.TemporaryDirectory(prefix="quality-guard-baseline-") as temp_dir:
+    with (
+        tempfile.TemporaryDirectory(prefix="quality-guard-baseline-") as temp_dir,
+        native_audit(target.root),
+    ):
         baseline_root = Path(temp_dir).resolve()
         with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tar:
             for member in tar.getmembers():
@@ -643,11 +561,15 @@ def _compute_git_baseline(
             baseline_analysis = replace(revision_snapshot, root=baseline_root)
         else:
             baseline_analysis = directory_analysis_snapshot(baseline_root, config)
+        baseline_relation_graph = RepositoryRelationGraph(baseline_analysis)
         baseline_topology = normalized_topology(
-            RepositoryRelationGraph(baseline_analysis),
+            baseline_relation_graph,
             StaticPythonDependencyResolver.from_environment(),
+            quality_config=config,
         )
-        shared_snapshot_findings = snapshot_only_rule_findings(baseline_analysis)
+        shared_snapshot_findings = snapshot_only_rule_findings(
+            baseline_analysis, relation_graph=baseline_relation_graph
+        )
         production_scanner = RepositoryScanner(
             baseline_root,
             production_config,
@@ -661,12 +583,16 @@ def _compute_git_baseline(
             production_config,
             baseline_topology,
         )
+        cpp_findings, certified_cpp_path = _native_cpp_chain_findings(
+            baseline_analysis, production_config, build_root=target.root
+        )
+        baseline_architecture_findings.extend(cpp_findings)
         merge_findings(
             production_report,
             (
                 item
                 for item in baseline_architecture_findings
-                if not is_test_path(item.path, config.project_name)
+                if not baseline_analysis.is_test_path(item.path, config.project_name)
             ),
         )
         if production_config.project_name:
@@ -717,7 +643,9 @@ def _compute_git_baseline(
         test_files = {
             path
             for path in test_scanner.discover_python_files()
-            if is_test_path(path.relative_to(baseline_root), config.project_name)
+            if baseline_analysis.is_test_path(
+                path.relative_to(baseline_root), config.project_name
+            )
         }
         test_report = test_scanner.scan(selected_files=test_files)
         test_report.findings = _filter_test_quality_findings(
@@ -729,13 +657,14 @@ def _compute_git_baseline(
             (
                 item
                 for item in baseline_architecture_findings
-                if is_test_path(item.path, config.project_name)
+                if baseline_analysis.is_test_path(item.path, config.project_name)
             ),
         )
         ruff_runner = RuffRunner(
             baseline_root,
-            cache_root=_cache_root(),
+            cache_root=runtime_cache_root(),
             environment=os.environ,
+            exclude=config.exclude,
         )
         ruff_findings = ruff_runner.run(check_format=True)
         merge_findings(
@@ -743,7 +672,7 @@ def _compute_git_baseline(
             (
                 item
                 for item in ruff_findings
-                if not is_test_path(item.path, config.project_name)
+                if not baseline_analysis.is_test_path(item.path, config.project_name)
             ),
         )
         merge_findings(
@@ -751,7 +680,7 @@ def _compute_git_baseline(
             (
                 item
                 for item in ruff_findings
-                if is_test_path(item.path, config.project_name)
+                if baseline_analysis.is_test_path(item.path, config.project_name)
             ),
         )
         language_findings, language_summary = multilang_findings(
@@ -760,9 +689,8 @@ def _compute_git_baseline(
         merge_findings(production_report, language_findings)
         production_report.multilang_summary = language_summary
         identity_findings = release_identity_findings(baseline_root, production_config)
-        # Release/version identity is always a semantic-review concern. Keep test
-        # candidates in the main report so QG203/QG205 cannot become a hidden
-        # test-only static rejection path.
+        # 仅消费 Profile 显式启用的发布政策；基线与当前树使用同一政策 owner。
+        # 项目政策统一进入生产报告，保留其完整语义义务和历史比较。
         merge_findings(production_report, identity_findings)
         custom_findings = _profile_custom_findings(
             profile,
@@ -777,7 +705,7 @@ def _compute_git_baseline(
             (
                 item
                 for item in custom_findings
-                if not is_test_path(item.path, config.project_name)
+                if not baseline_analysis.is_test_path(item.path, config.project_name)
             ),
         )
         merge_findings(
@@ -785,8 +713,17 @@ def _compute_git_baseline(
             (
                 item
                 for item in custom_findings
-                if is_test_path(item.path, config.project_name)
+                if baseline_analysis.is_test_path(item.path, config.project_name)
             ),
+        )
+        baseline_findings, _ = suppress_preserved_direct_edge_findings(
+            list(production_report.findings), baseline_relation_graph
+        )
+        production_report.findings = attach_business_contract_evidence(
+            enrich_findings_with_relations(
+                baseline_findings, baseline_relation_graph, baseline_relation_graph
+            ),
+            baseline_relation_graph,
         )
         _apply_profile_rule_policy(production_report, production_config)
         _apply_profile_rule_policy(test_report, test_config)
@@ -794,9 +731,13 @@ def _compute_git_baseline(
         _apply_report_extensions(test_report, profile)
         _apply_focus(production_report, baseline_target)
         _apply_focus(test_report, baseline_target)
-        return (
-            _quality_baseline(production_report, revision),
-            _quality_baseline(test_report, revision),
+        production_baseline = _quality_baseline(production_report, revision)
+        if certified_cpp_path is not None:
+            production_baseline.native_cpp_qg168_coverage[certified_cpp_path] = (
+                "CERTIFIED"
+            )
+        return production_baseline, _quality_baseline(
+            test_report, revision, test_scope=True
         )
 
 
@@ -809,8 +750,8 @@ def scan_git_baseline(
 ) -> tuple[QualityBaseline, QualityBaseline]:
     """Produce both baseline ledgers for one immutable Git revision.
 
-    Preserve the production/test distinction and reuse a compatible cache;
-    on a miss, scan the frozen source and atomically write the resulting pair.
+    Compute from the frozen source on every audit. Only this worker's
+    temporary response carries the two ledgers back to its caller.
 
     Args:
         target: Repository whose revision is being compared to the worktree.
@@ -822,15 +763,12 @@ def scan_git_baseline(
     Returns:
         A tuple of production and test QualityBaseline records.
     """
-    cache_path = baseline_cache_path(target, config, revision)
-    cached = load_baseline_cache(cache_path)
-    if cached is not None:
-        return cached
-    production, test = _compute_git_baseline(
-        target, config, revision, profile, revision_snapshot
+    resolved_commit = resolve_git_commit(target.root, revision)
+    if revision_snapshot is not None and revision_snapshot.label != resolved_commit:
+        raise RuntimeError("Git baseline snapshot revision mismatch")
+    return _compute_git_baseline(
+        target, config, resolved_commit, profile, revision_snapshot
     )
-    _write_baseline_cache(cache_path, production, test)
-    return production, test
 
 
 def _annotate_interface_changes(
@@ -927,7 +865,16 @@ def _run_interface_diff(
     production_changes = [
         change
         for change in interface_diff.changes
-        if not is_test_path(change.path, config.project_name)
+        if not (
+            target_analysis.is_test_path(change.path, config.project_name)
+            if target_analysis is not None
+            and change.path in target_analysis.inputs
+            and target_analysis.inputs[change.path].role
+            not in {"missing", "non_regular"}
+            else base_analysis.is_test_path(change.path, config.project_name)
+            if base_analysis is not None
+            else is_test_path(change.path, config.project_name, config.test_roots)
+        )
     ]
     added = [
         change
@@ -951,7 +898,11 @@ def _run_interface_diff(
     ]
     policy_findings.extend(
         InterfaceDefinitionGrowthRule().evaluate(
-            InterfaceGrowthContext(tuple(added), tuple(removed))
+            InterfaceGrowthContext(
+                tuple(added),
+                tuple(removed),
+                INTERFACE_APPROVAL_CAPABILITY in config.profile_capabilities,
+            )
         )
     )
     return replace(
@@ -1146,6 +1097,51 @@ def _apply_git_quality_baseline(
         return
     report.baseline = production_baseline
     report.test_baseline = test_baseline
+    native_paths = {
+        finding.path
+        for finding in report.findings
+        if finding.code == "QG168"
+        and isinstance(finding.evidence.get("native_cpp_calls"), dict)
+        and finding.evidence["native_cpp_calls"].get("source_path") == finding.path
+    }
+    undecided = native_paths - production_baseline.native_cpp_qg168_coverage.keys()
+    if undecided:
+        tree = subprocess.run(
+            [
+                "git",
+                "ls-tree",
+                "-r",
+                "-z",
+                "--name-only",
+                "--full-tree",
+                production_baseline.revision,
+            ],
+            cwd=target.root,
+            capture_output=True,
+            check=False,
+        )
+        paths = set(tree.stdout.split(b"\0")) if tree.returncode == 0 else set()
+        for path in undecided:
+            status = (
+                "ABSENT"
+                if tree.returncode == 0
+                and os.fsencode(path) not in paths
+                and not any(
+                    os.fsencode(path).startswith(entry + b"/")
+                    for entry in paths
+                    if entry
+                )
+                else "UNKNOWN"
+            )
+            production_baseline.native_cpp_qg168_coverage[path] = status
+        if any(
+            production_baseline.native_cpp_qg168_coverage[p] == "UNKNOWN"
+            for p in undecided
+        ):
+            report.scope_notes = (
+                *report.scope_notes,
+                "C++ QG168 baseline coverage is UNKNOWN for one or more native-certified current paths.",
+            )
     _append_docstring_regression_finding(report)
     _append_quality_count_regression_finding(report)
 
@@ -1153,12 +1149,14 @@ def _apply_git_quality_baseline(
 def _scan_target_impl(
     args: argparse.Namespace,
     baseline_task: GitBaselineTask,
+    progress: Callable[[str], None] | None,
 ) -> tuple[AuditTarget, ScanReport, InterfaceDiffReport]:
     """
     执行目标解析、生产/测试分账扫描、Git 差分、Ruff 与基线计算。
 
     Args:
         args: 现有扫描内核兼容的命令行参数命名空间。
+        progress: 可选阶段通知入口。
 
     Returns:
         解析后的审计目标、生产扫描报告与接口差分报告。
@@ -1167,6 +1165,11 @@ def _scan_target_impl(
         resolve_target(args), args.mode, args.diff_base, args.staged
     )
     comparison = git_comparison_plan(target, args)
+    # Keep the caller's Namespace aligned with the immutable comparison plan.
+    # The CLI later renders modification-report facts from this same object;
+    # leaving args.diff_base as the original alias (e.g. HEAD) would reintroduce
+    # a mutable revision in fallback/report paths when no baseline is attached.
+    args.diff_base = comparison.base_revision or None
     scan_args = copy.copy(args)
     scan_args.diff_base = comparison.base_revision
     if scan_args.resolved_profile_source:
@@ -1180,27 +1183,16 @@ def _scan_target_impl(
         selection = _profile_selection(target.root, scan_args.profile)
     scan_args.profile = selection.reference
     profile = get_project_profile(scan_args.profile)
-    if target.git_enabled and scan_args.staged:
-        staged_config = subprocess.run(
-            ["git", "show", ":pyproject.toml"],
-            cwd=target.root,
-            capture_output=True,
-            check=False,
-        )
-        if staged_config.returncode == 0:
-            with tempfile.TemporaryDirectory(prefix="rqg-staged-config-") as config_dir:
-                (Path(config_dir) / "pyproject.toml").write_bytes(staged_config.stdout)
-                source_config = GuardConfig.load(Path(config_dir))
-        else:
-            indexed_files = subprocess.run(
-                ["git", "ls-files", "--cached", "--", "pyproject.toml"],
-                cwd=target.root,
-                capture_output=True,
-                check=False,
-            )
-            if indexed_files.returncode != 0 or indexed_files.stdout.strip():
-                raise RuntimeError("无法读取已暂存的 pyproject.toml 配置")
-            source_config = GuardConfig()
+    staged_inputs = (
+        capture_index_inputs(target.root)
+        if target.git_enabled and scan_args.staged
+        else None
+    )
+    if staged_inputs is not None:
+        with tempfile.TemporaryDirectory(prefix="rqg-staged-config-") as config_dir:
+            for filename, source in staged_inputs.project_configs.items():
+                (Path(config_dir) / filename).write_text(source, encoding="utf-8")
+            source_config = GuardConfig.load(Path(config_dir))
     else:
         source_config = GuardConfig.load(target.root)
     base_config = apply_project_profile(
@@ -1212,13 +1204,31 @@ def _scan_target_impl(
         base_config.with_overrides(include_tests=False),
         base_config.with_overrides(include_tests=True),
     )
+    if progress is not None:
+        progress("source_snapshots")
     current_analysis = (
-        worktree_analysis_snapshot(target.root, base_config)
+        index_analysis_snapshot(
+            target.root,
+            base_config,
+            include_syntax_candidates=True,
+            inputs=staged_inputs,
+        )
+        if staged_inputs is not None
+        else worktree_analysis_snapshot(
+            target.root, base_config, include_syntax_candidates=True
+        )
         if target.git_enabled
-        else directory_analysis_snapshot(target.root, base_config)
+        else directory_analysis_snapshot(
+            target.root, base_config, include_syntax_candidates=True
+        )
     )
     base_analysis = (
-        revision_analysis_snapshot(target.root, scan_args.diff_base, base_config)
+        revision_analysis_snapshot(
+            target.root,
+            scan_args.diff_base,
+            base_config,
+            include_syntax_candidates=True,
+        )
         if target.git_enabled
         else None
     )
@@ -1229,19 +1239,14 @@ def _scan_target_impl(
             scan_args.diff_base,
             scan_args.profile or "",
             base_analysis,
-            cached=load_baseline_cache(
-                baseline_cache_path(target, base_config, scan_args.diff_base)
-            ),
         )
-    comparison_analysis = (
-        index_analysis_snapshot(target.root, base_config)
-        if target.git_enabled and scan_args.staged
-        else current_analysis
-    )
+    comparison_analysis = current_analysis
     # The staged target is the INDEX, including its test source.  A working
     # tree scan here would silently approve an invalid staged test when the
     # corresponding file has already been fixed but not re-staged.
     active_analysis = comparison_analysis
+    if progress is not None:
+        progress("interface_and_topology")
     interface_diff = _run_interface_diff(
         target,
         base_config,
@@ -1252,8 +1257,16 @@ def _scan_target_impl(
     )
 
     current_relation_graph = RepositoryRelationGraph(active_analysis)
+    selected_snapshot_paths = (
+        {path.relative_to(target.root).as_posix() for path in target.focus_files}
+        if target.focus_files
+        else None
+    )
     production_topology = normalized_topology(
-        current_relation_graph, StaticPythonDependencyResolver.from_environment()
+        current_relation_graph,
+        StaticPythonDependencyResolver.from_environment(),
+        selected_paths=selected_snapshot_paths,
+        quality_config=base_config,
     )
     compiler_entry = os.environ.get("RQG_PYRIGHT_ENTRY")
     checker = None
@@ -1261,30 +1274,49 @@ def _scan_target_impl(
     if compiler_entry and not scan_args.staged:
         from shutil import which
         from .compiler_provider_audit import collect
-        from .compiler_contracts import r2_initialization_observations
+        from .compiler_contracts import compiler_initialization_observations
 
         checker = collect(target.root, Path(compiler_entry))
         pyrefly_executable = which("pyrefly")
         if pyrefly_executable is None:
             raise RuntimeError("Compiler provider was requested but pyrefly is missing")
+        pyrefly_path = Path(pyrefly_executable).resolve(strict=True)
+        pyrefly_version = subprocess.run(
+            [str(pyrefly_path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if pyrefly_version.returncode != 0 or not (
+            pyrefly_version.stdout.strip() or pyrefly_version.stderr.strip()
+        ):
+            raise RuntimeError(
+                "Compiler provider was requested but pyrefly identity is unavailable"
+            )
         provider_identity = {
             "pyright_version": checker["version"],
             "pyright_sha256": checker["provider_entry_sha256"],
+            "node_version": checker["node_version"],
+            "node_sha256": checker["node_executable_sha256"],
             "typeshed_sha256": checker["stdlib_builtins_sha256"],
-            "pyrefly_sha256": hashlib.sha256(
-                Path(pyrefly_executable).read_bytes()
-            ).hexdigest(),
+            "pyrefly_version": (
+                pyrefly_version.stdout.strip() or pyrefly_version.stderr.strip()
+            ),
+            "pyrefly_sha256": hashlib.sha256(pyrefly_path.read_bytes()).hexdigest(),
         }
         production_topology = replace(
             production_topology,
-            compiler_diagnostics=r2_initialization_observations(
+            compiler_diagnostics=compiler_initialization_observations(
                 active_analysis,
                 checker["observations"],
                 production_topology,
                 provider_identity=provider_identity,
             ),
         )
-    shared_snapshot_findings = snapshot_only_rule_findings(active_analysis)
+    shared_snapshot_findings = snapshot_only_rule_findings(
+        active_analysis, selected_snapshot_paths, current_relation_graph
+    )
     production_scanner = RepositoryScanner(
         target.root,
         production_config,
@@ -1297,6 +1329,8 @@ def _scan_target_impl(
         if target.focus_files and not target.git_enabled
         else None
     )
+    if progress is not None:
+        progress("production_rules")
     report = production_scanner.scan(selected_files=selected_files)
     # Compiler evidence is optional until the offline toolchain is certified for
     # every supported deployment. Explicit activation must fail visibly on an
@@ -1305,21 +1339,30 @@ def _scan_target_impl(
         from .python_compiler_provider import (
             certified_static_call_mismatches,
         )
-        from .compiler_contracts import r1_bound_call_findings
+        from .compiler_contracts import (
+            compiler_bound_call_findings,
+            merge_compiler_call_findings,
+        )
 
         witnesses = certified_static_call_mismatches(
             current_analysis, checker["observations"]
         )
-        merge_findings(
+        merge_compiler_call_findings(
             report,
-            r1_bound_call_findings(
+            compiler_bound_call_findings(
                 active_analysis, witnesses, provider_identity=provider_identity
             ),
         )
+    report.source_manifest = active_analysis.input_manifest()
+    if base_analysis is not None:
+        report.source_manifest["base"] = base_analysis.input_manifest()
     report.interface_diff = interface_diff
     report.comparison_mode = f"{args.mode}: {comparison.mode}"
     report.comparison_target = comparison.target_label
+    report.git_repository = target.git_repository
 
+    if progress is not None:
+        progress("test_rules_and_relations")
     base_relation_graph = (
         RepositoryRelationGraph(base_analysis) if base_analysis is not None else None
     )
@@ -1344,7 +1387,7 @@ def _scan_target_impl(
         (
             finding
             for finding in interface_diff.contract_findings
-            if not is_test_path(finding.path, base_config.project_name)
+            if not active_analysis.is_test_path(finding.path, base_config.project_name)
         ),
     )
 
@@ -1358,7 +1401,9 @@ def _scan_target_impl(
     test_files = {
         path
         for path in test_scanner.discover_python_files()
-        if is_test_path(path.relative_to(target.root), base_config.project_name)
+        if active_analysis.is_test_path(
+            path.relative_to(target.root), base_config.project_name
+        )
     }
     if selected_files is not None:
         test_files &= selected_files
@@ -1368,8 +1413,18 @@ def _scan_target_impl(
         base_config.profile_test_baseline_passthrough_paths,
     )
 
+    # 当前源码的 helper/原生调用链不依赖 Git 历史；ignore-diff 仍须运行。
+    architecture_findings = single_use_chain_findings(
+        target.root,
+        production_config,
+        production_topology,
+    )
+    if not scan_args.staged:
+        cpp_findings, _ = _native_cpp_chain_findings(
+            current_analysis, production_config
+        )
+        architecture_findings.extend(cpp_findings)
     if target.git_enabled:
-        architecture_findings = []
         if not scan_args.staged:
             architecture_findings.extend(
                 compare_git_architecture(
@@ -1378,13 +1433,6 @@ def _scan_target_impl(
                     scan_args.diff_base,
                     base_analysis=base_analysis,
                     target_analysis=current_analysis,
-                )
-            )
-            architecture_findings.extend(
-                single_use_chain_findings(
-                    target.root,
-                    production_config,
-                    production_topology,
                 )
             )
         architecture_findings.extend(
@@ -1412,22 +1460,22 @@ def _scan_target_impl(
                     target_analysis=comparison_analysis,
                 )
             )
-        merge_findings(
-            report,
-            (
-                item
-                for item in architecture_findings
-                if not is_test_path(item.path, base_config.project_name)
-            ),
-        )
-        merge_findings(
-            test_report,
-            (
-                item
-                for item in architecture_findings
-                if is_test_path(item.path, base_config.project_name)
-            ),
-        )
+    merge_findings(
+        report,
+        (
+            item
+            for item in architecture_findings
+            if not active_analysis.is_test_path(item.path, base_config.project_name)
+        ),
+    )
+    merge_findings(
+        test_report,
+        (
+            item
+            for item in architecture_findings
+            if active_analysis.is_test_path(item.path, base_config.project_name)
+        ),
+    )
     report.findings, report.relation_graph = apply_relation_finding_context(
         list(report.findings),
         relation_graph,
@@ -1436,6 +1484,8 @@ def _scan_target_impl(
         interface_diff,
     )
 
+    if progress is not None:
+        progress("ruff_and_release_identity")
     # Ruff must analyze the same Git INDEX revision as the AST scanner.  A
     # working-tree Ruff invocation here can silently approve an invalid
     # staged file or reject an unstaged edit that is not part of the change.
@@ -1473,7 +1523,10 @@ def _scan_target_impl(
                 f"gitdir: {git_dir.stdout.strip()}\n", encoding="utf-8"
             )
             ruff_findings = RuffRunner(
-                index_root, cache_root=_cache_root(), environment=os.environ
+                index_root,
+                cache_root=runtime_cache_root(),
+                environment=os.environ,
+                exclude=base_config.exclude,
             ).run(check_format=True)
             identity_findings = release_identity_findings(index_root, production_config)
             custom_findings = _profile_custom_findings(
@@ -1490,15 +1543,21 @@ def _scan_target_impl(
             )
     else:
         ruff_findings = RuffRunner(
-            target.root, cache_root=_cache_root(), environment=os.environ
-        ).run(check_format=True)
+            target.root,
+            cache_root=runtime_cache_root(),
+            environment=os.environ,
+            exclude=base_config.exclude,
+        ).run(
+            check_format=True,
+            worktree=active_analysis if target.git_enabled else None,
+        )
         identity_findings = release_identity_findings(target.root, production_config)
     merge_findings(
         report,
         (
             item
             for item in ruff_findings
-            if not is_test_path(item.path, base_config.project_name)
+            if not active_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     merge_findings(
@@ -1506,18 +1565,21 @@ def _scan_target_impl(
         (
             item
             for item in ruff_findings
-            if is_test_path(item.path, base_config.project_name)
+            if active_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
+    if progress is not None:
+        progress("multilang_native")
     language_findings, language_summary = multilang_findings(
         comparison_analysis,
         production_config,
         base_analysis if target.git_enabled else None,
     )
+    if progress is not None:
+        progress("policy_and_report")
     merge_findings(report, language_findings)
     report.multilang_summary = language_summary
-    # QG203/QG205 are semantic candidates regardless of whether the evidence
-    # lives in production code, tests, fixtures or configuration.
+    # Profile 显式声明的政策统一覆盖其路径范围，默认审计没有此类候选。
     merge_findings(report, identity_findings)
     if not scan_args.staged:
         custom_findings = _profile_custom_findings(
@@ -1537,7 +1599,7 @@ def _scan_target_impl(
         (
             item
             for item in custom_findings
-            if not is_test_path(item.path, base_config.project_name)
+            if not active_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     merge_findings(
@@ -1545,8 +1607,11 @@ def _scan_target_impl(
         (
             item
             for item in custom_findings
-            if is_test_path(item.path, base_config.project_name)
+            if active_analysis.is_test_path(item.path, base_config.project_name)
         ),
+    )
+    report.findings = attach_business_contract_evidence(
+        list(report.findings), current_relation_graph
     )
     _apply_profile_rule_policy(report, production_config)
     _apply_profile_rule_policy(test_report, test_config)
@@ -1556,12 +1621,17 @@ def _scan_target_impl(
     report.findings = annotate_semantic_review(list(report.findings))
     _apply_focus(report, target)
     _apply_focus(test_report, target)
+    report.scope_notes = tuple(
+        dict.fromkeys((*report.scope_notes, *test_report.scope_notes))
+    )
     report.test_findings, report.test_files_scanned, report.test_definitions = (
         list(test_report.findings),
         test_report.files_scanned,
         test_report.definitions,
     )
 
+    if progress is not None:
+        progress("quality_baseline")
     if target.git_enabled:
         _apply_git_quality_baseline(
             target,
@@ -1577,6 +1647,7 @@ def _scan_target_impl(
 
 def scan_target(
     args: argparse.Namespace,
+    progress: Callable[[str], None] | None = None,
 ) -> tuple[AuditTarget, ScanReport, InterfaceDiffReport]:
     """Scan the requested repository while owning the baseline child lifetime.
 
@@ -1585,12 +1656,13 @@ def scan_target(
 
     Args:
         args: Parsed CLI scan arguments, including diff base and Profile.
+        progress: Optional observer of named scanning stages.
 
     Returns:
         Resolved AuditTarget, completed ScanReport and interface delta report.
     """
-    with GitBaselineTask() as baseline_task:
-        return _scan_target_impl(args, baseline_task)
+    with GitBaselineTask() as baseline_task, native_audit():
+        return _scan_target_impl(args, baseline_task, progress)
 
 
 def _review_required_notice(
@@ -1605,7 +1677,7 @@ def _review_required_notice(
     ]
     for change in interface_diff.changes:
         if (
-            is_test_path(change.path, report.project_name)
+            report.is_test_path(change.path)
             or change.change == "removed"
             or change.kind == "file"
         ):
@@ -1615,7 +1687,7 @@ def _review_required_notice(
             f"- [{change.change.upper()}][{change.kind}] {change.path}:{change.symbol}（{details}）"
         )
     for finding in interface_diff.contract_findings:
-        if finding.code != "QG182" or is_test_path(finding.path, report.project_name):
+        if finding.code != "QG182" or report.is_test_path(finding.path):
             continue
         lines.append(
             f"- [PROTOCOL][{finding.code}] {finding.path}:{finding.symbol}（{finding.message}）"

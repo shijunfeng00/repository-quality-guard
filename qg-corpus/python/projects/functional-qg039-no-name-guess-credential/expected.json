@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg039-no-name-guess-credential",
+  "present": [],
+  "absent": [
+    "QG039"
+  ]
+}

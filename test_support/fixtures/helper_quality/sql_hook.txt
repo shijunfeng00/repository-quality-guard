@@ -1,0 +1,625 @@
+# -*- coding: utf-8 -*-
+"""
+sql_executor.py
+
+ SQLite / MySQL 执行器。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+import re
+import sqlite3
+import threading
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from urllib.parse import parse_qs, unquote, urlparse
+
+
+_ASYNC_TRANSACTION_RETRIES = 2
+_ASYNC_TRANSACTION_RETRY_BASE_SECONDS = 0.01
+_MYSQL_RETRYABLE_TRANSACTION_ERRORS = {1205, 1213}
+
+
+class SQLExecutor:
+    """SQLite 执行器。"""
+
+    def __init__(
+        self,
+        db_path: str | Path,
+        busy_timeout_ms: int = 30000,
+    ) -> None:
+        """
+        初始化 SQLite 执行器。
+
+        Args:
+            db_path: 数据库文件路径。
+            busy_timeout_ms: busy_timeout 毫秒数。
+        """
+        self.db_path = Path(db_path)
+        self.busy_timeout_ms = int(busy_timeout_ms)
+
+    def connect(self) -> sqlite3.Connection:
+        """
+        打开 SQLite 连接。
+
+        Returns:
+            sqlite3.Connection: 数据库连接。
+        """
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(
+            self.db_path,
+            timeout=max(self.busy_timeout_ms / 1000.0, 0.1),
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute(f"PRAGMA busy_timeout = {self.busy_timeout_ms}")
+        return connection
+
+    def fetchone(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
+        """
+        查询单行。
+
+        Args:
+            sql: SQL 语句。
+            params: 绑定参数。
+
+        Returns:
+            sqlite3.Row | None: 单行记录。
+        """
+        with self.connect() as connection:
+            return connection.execute(sql, tuple(params)).fetchone()
+
+    def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        """
+        查询多行。
+
+        Args:
+            sql: SQL 语句。
+            params: 绑定参数。
+
+        Returns:
+            list[sqlite3.Row]: 结果集。
+        """
+        with self.connect() as connection:
+            return connection.execute(sql, tuple(params)).fetchall()
+
+    def transaction(self, callback: Callable[[sqlite3.Connection], Any]) -> Any:
+        """
+        在单事务内执行回调。
+
+        Args:
+            callback: 事务回调。
+
+        Returns:
+            Any: 回调返回值。
+        """
+        with self.connect() as connection:
+            try:
+                result = callback(connection)
+                connection.commit()
+                return result
+            except Exception:
+                connection.rollback()
+                raise
+
+    def close(self) -> None:
+        """SQLite 每次操作独立建连，无需保留连接池。"""
+
+
+class _MySQLCursor:
+    """将 PyMySQL 游标暴露成 SQLite 游标使用的最小公共接口。"""
+
+    def __init__(self, cursor: Any) -> None:
+        self.rowcount = int(getattr(cursor, "rowcount", -1))
+        self.lastrowid = getattr(cursor, "lastrowid", None)
+        self._rows = [dict(row) for row in cursor.fetchall()]
+        cursor.close()
+
+    def fetchone(self) -> dict[str, Any] | None:
+        """读取一行字典结果。"""
+        if not self._rows:
+            return None
+        return self._rows.pop(0)
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        """读取全部字典结果。"""
+        rows = self._rows
+        self._rows = []
+        return rows
+
+    def close(self) -> None:
+        """释放底层游标。"""
+        self._rows = []
+
+
+def _translate_mysql_sql(sql: str) -> str:
+    """将共享存储层使用的 SQLite 风格 SQL 转为 MySQL 方言。"""
+    translated = sql.replace("INSERT OR IGNORE", "INSERT IGNORE")
+    translated = translated.replace("?", "%s")
+    translated = translated.replace(
+        "MAX(summarized_at, %s)", "GREATEST(summarized_at, %s)"
+    )
+    conflict = re.search(
+        r"ON\s+CONFLICT\s*\([^)]*\)\s+DO\s+UPDATE\s+SET\s+(.+?)\s*$",
+        translated,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if conflict is not None:
+        assignments = re.sub(
+            r"\bexcluded\.([A-Za-z_][A-Za-z0-9_]*)",
+            r"VALUES(\1)",
+            conflict.group(1),
+            flags=re.IGNORECASE,
+        )
+        translated = (
+            translated[: conflict.start()] + "ON DUPLICATE KEY UPDATE " + assignments
+        )
+    return translated
+
+
+class _SQLAlchemyCursor:
+    """将 SQLAlchemy CursorResult 暴露为存储层既有游标契约。"""
+
+    def __init__(self, result: CursorResult[Any]) -> None:
+        """__init__ 的实现。
+
+        Args:
+            result: 参数 ``result``。
+
+        Returns:
+            None: 返回该接口定义的结果。
+        """
+        self.rowcount = int(result.rowcount)
+        self.lastrowid = result.lastrowid
+        if result.returns_rows:
+            self._rows = [dict(row) for row in result.mappings().all()]
+        else:
+            self._rows = []
+
+    def fetchone(self) -> dict[str, Any] | None:
+        """读取一行字典结果。
+
+        Returns:
+            dict[str, Any] | None: 返回该接口定义的结果。
+        """
+        if not self._rows:
+            return None
+        return self._rows.pop(0)
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        """读取全部字典结果。
+
+        Returns:
+            list[dict[str, Any]]: 返回该接口定义的结果。
+        """
+        rows = self._rows
+        self._rows = []
+        return rows
+
+    def close(self) -> None:
+        """释放缓存结果。
+
+        Returns:
+            None: 返回该接口定义的结果。
+        """
+        self._rows = []
+
+
+class _SQLAlchemyConnection:
+    """为既有 HistoryStore 事务回调提供 connection.execute 兼容面。"""
+
+    def __init__(self, connection: Any, mysql: bool) -> None:
+        """__init__ 的实现。
+
+        Args:
+            connection: 数据库连接适配器。
+            mysql: 参数 ``mysql``。
+
+        Returns:
+            None: 返回该接口定义的结果。
+        """
+        self._connection = connection
+        self._mysql = mysql
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> _SQLAlchemyCursor:
+        """执行共享存储层 SQL，并返回兼容游标。
+
+        Args:
+            sql: SQL 语句。
+            params: SQL 参数。
+
+        Returns:
+            _SQLAlchemyCursor: 返回该接口定义的结果。
+        """
+        statement = _translate_mysql_sql(sql) if self._mysql else sql
+        result = self._connection.exec_driver_sql(statement, tuple(params))
+        return _SQLAlchemyCursor(result)
+
+
+class AsyncSQLExecutor:
+    """HistoryStore 的原生 asyncio SQLAlchemy 执行器。
+
+    SQLite 使用 ``aiosqlite``，MySQL 使用 ``asyncmy``。事务回调通过
+    SQLAlchemy ``AsyncConnection.run_sync`` 在 greenlet bridge 中复用既有 SQL
+    算法；底层数据库等待仍由 async driver 交还给 asyncio event loop，不创建
+    业务线程池。
+    """
+
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        mysql_dsn: str | None = None,
+        busy_timeout_ms: int = 30000,
+        max_connections: int = 8,
+    ) -> None:
+        """__init__ 的实现。
+
+        Args:
+            db_path: 参数 ``db_path``。
+            mysql_dsn: 参数 ``mysql_dsn``。
+            busy_timeout_ms: 参数 ``busy_timeout_ms``。
+            max_connections: 参数 ``max_connections``。
+
+        Returns:
+            None: 返回该接口定义的结果。
+        """
+        if (db_path is None) == (mysql_dsn is None):
+            raise ValueError("AsyncSQLExecutor 必须且只能配置 SQLite 或 MySQL")
+        self._db_path = None if db_path is None else Path(db_path)
+        self._mysql_dsn = mysql_dsn
+        self._busy_timeout_ms = int(busy_timeout_ms)
+        self._max_connections = max(1, int(max_connections))
+        self._engine: AsyncEngine | None = None
+        self._sqlite_write_lock = asyncio.Lock() if self._db_path is not None else None
+
+    def _get_engine(self) -> AsyncEngine:
+        """惰性创建 async engine，避免同步-only 启动路径加载异步 driver。"""
+        if self._engine is not None:
+            return self._engine
+        if self._db_path is not None:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            url = f"sqlite+aiosqlite:///{self._db_path.absolute()}"
+            engine = create_async_engine(
+                url,
+                connect_args={
+                    "timeout": max(self._busy_timeout_ms / 1000.0, 0.1),
+                },
+            )
+
+            @event.listens_for(engine.sync_engine, "connect")
+            def _sqlite_pragmas(dbapi_connection: Any, _record: Any) -> None:
+                """_sqlite_pragmas 的实现。
+
+                Args:
+                    dbapi_connection: 参数 ``dbapi_connection``。
+                    _record: 参数 ``_record``。
+
+                Returns:
+                    None: 返回该接口定义的结果。
+                """
+                cursor = dbapi_connection.cursor()
+                cursor.execute("PRAGMA foreign_keys = ON")
+                cursor.execute("PRAGMA journal_mode = WAL")
+                cursor.execute("PRAGMA synchronous = NORMAL")
+                cursor.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+                cursor.close()
+
+            self._engine = engine
+            return engine
+
+        dsn = str(self._mysql_dsn).strip()
+        if dsn.startswith("mysql+pymysql://"):
+            dsn = "mysql+asyncmy://" + dsn[len("mysql+pymysql://") :]
+        elif dsn.startswith("mysql://"):
+            dsn = "mysql+asyncmy://" + dsn[len("mysql://") :]
+        elif not dsn.startswith("mysql+asyncmy://"):
+            raise ValueError(
+                "MySQL DSN 必须使用 mysql://、mysql+pymysql:// 或 mysql+asyncmy://"
+            )
+        self._engine = create_async_engine(
+            dsn,
+            pool_size=self._max_connections,
+            max_overflow=0,
+            pool_pre_ping=True,
+        )
+        return self._engine
+
+    async def fetchone(
+        self, sql: str, params: Iterable[Any] = ()
+    ) -> dict[str, Any] | None:
+        """异步查询单行。
+
+        Args:
+            sql: SQL 语句。
+            params: SQL 参数。
+
+        Returns:
+            dict[str, Any] | None: 返回该接口定义的结果。
+        """
+        engine = self._get_engine()
+        async with engine.connect() as connection:
+            return await connection.run_sync(
+                lambda sync_connection: (
+                    _SQLAlchemyConnection(
+                        sync_connection, mysql=self._mysql_dsn is not None
+                    )
+                    .execute(sql, params)
+                    .fetchone()
+                )
+            )
+
+    async def fetchall(
+        self, sql: str, params: Iterable[Any] = ()
+    ) -> list[dict[str, Any]]:
+        """异步查询多行。
+
+        Args:
+            sql: SQL 语句。
+            params: SQL 参数。
+
+        Returns:
+            list[dict[str, Any]]: 返回该接口定义的结果。
+        """
+        engine = self._get_engine()
+        async with engine.connect() as connection:
+            return await connection.run_sync(
+                lambda sync_connection: (
+                    _SQLAlchemyConnection(
+                        sync_connection, mysql=self._mysql_dsn is not None
+                    )
+                    .execute(sql, params)
+                    .fetchall()
+                )
+            )
+
+    async def transaction(
+        self, callback: Callable[[Any], Any], *, write: bool = True
+    ) -> Any:
+        """在 async driver 事务中执行既有同步 SQL 算法。
+
+        SQLite 写事务在进程内按 executor 串行进入数据库，避免多个 session
+        同时争抢单 writer 锁；等待使用 ``asyncio.Lock``，不会阻塞 event loop。
+        只读事务不经过该写入门闩。MySQL 保持连接池并发，仅对死锁/锁等待超时
+        做有限异步退避重试。
+
+        Args:
+            callback: 参数 ``callback``。
+            write: 是否为写事务；SQLite 只对写事务串行化。
+
+        Returns:
+            Any: 返回该接口定义的结果。
+        """
+        engine = self._get_engine()
+        retries = 0
+        while True:
+            guard = (
+                self._sqlite_write_lock
+                if write and self._sqlite_write_lock is not None
+                else nullcontext()
+            )
+            try:
+                async with guard:
+                    async with engine.begin() as connection:
+                        return await connection.run_sync(
+                            lambda sync_connection: callback(
+                                _SQLAlchemyConnection(
+                                    sync_connection,
+                                    mysql=self._mysql_dsn is not None,
+                                )
+                            )
+                        )
+            except OperationalError as exc:
+                if self._db_path is not None:
+                    retryable = isinstance(exc.orig, sqlite3.OperationalError) and (
+                        "database is locked" in str(exc.orig).lower()
+                    )
+                else:
+                    retryable = bool(
+                        exc.orig.args
+                        and exc.orig.args[0] in _MYSQL_RETRYABLE_TRANSACTION_ERRORS
+                    )
+                if not retryable or retries >= _ASYNC_TRANSACTION_RETRIES:
+                    raise
+                retries += 1
+                await asyncio.sleep(
+                    _ASYNC_TRANSACTION_RETRY_BASE_SECONDS * (2 ** (retries - 1))
+                )
+
+    async def close(self) -> None:
+        """关闭 async engine 及其连接池。
+
+        Returns:
+            None: 返回该接口定义的结果。
+        """
+        if self._engine is not None:
+            await self._engine.dispose()
+            self._engine = None
+
+
+class _MySQLConnection:
+    """提供 connection.execute 兼容面的 MySQL 连接包装。"""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    def execute(
+        self,
+        sql: str,
+        params: Iterable[Any] = (),
+    ) -> _MySQLCursor:
+        cursor = self._connection.cursor()
+        cursor.execute(_translate_mysql_sql(sql), tuple(params))
+        return _MySQLCursor(cursor)
+
+
+class MySQLExecutor:
+    """基于 PyMySQL 连接池的 MySQL 执行器。"""
+
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        max_connections: int = 8,
+        connect_timeout: int = 10,
+    ) -> None:
+        self.dsn = dsn
+        self.max_connections = max(1, int(max_connections))
+        self.connect_timeout = max(1, int(connect_timeout))
+        self._pool: queue.LifoQueue[Any] = queue.LifoQueue(self.max_connections)
+        self._condition = threading.Condition()
+        self._created_connections = 0
+        self._connection_kwargs = self._parse_dsn(dsn)
+
+    @staticmethod
+    def _parse_dsn(dsn: str) -> dict[str, Any]:
+        """解析 mysql:// 或 mysql+pymysql:// DSN。"""
+        normalized = dsn.strip()
+        if normalized.startswith("mysql+pymysql://"):
+            normalized = "mysql://" + normalized[len("mysql+pymysql://") :]
+        parsed = urlparse(normalized)
+        if (
+            parsed.scheme != "mysql"
+            or not parsed.hostname
+            or not parsed.path.strip("/")
+        ):
+            raise ValueError(
+                "MySQL DSN 必须是 mysql://user:password@host:3306/database"
+            )
+        query = parse_qs(parsed.query)
+        return {
+            "host": parsed.hostname,
+            "port": int(parsed.port or 3306),
+            "user": unquote(parsed.username or ""),
+            "password": unquote(parsed.password or ""),
+            "database": unquote(parsed.path.strip("/")),
+            "charset": str(query.get("charset", ["utf8mb4"])[0]),
+        }
+
+    def _new_connection(self) -> Any:
+        try:
+            import pymysql
+        except ImportError as exc:
+            raise RuntimeError("MySQL 后端需要安装 pymysql") from exc
+        connection = pymysql.connect(
+            **self._connection_kwargs,
+            cursorclass=pymysql.cursors.DictCursor,
+            autocommit=False,
+            connect_timeout=self.connect_timeout,
+            read_timeout=self.connect_timeout,
+            write_timeout=self.connect_timeout,
+        )
+        return connection
+
+    def _acquire(self) -> Any:
+        with self._condition:
+            while True:
+                try:
+                    connection = self._pool.get_nowait()
+                    try:
+                        connection.ping(reconnect=True)
+                    except Exception:
+                        connection.close()
+                        self._created_connections -= 1
+                        continue
+                    return connection
+                except queue.Empty:
+                    if self._created_connections < self.max_connections:
+                        self._created_connections += 1
+                        break
+                    self._condition.wait()
+        try:
+            return self._new_connection()
+        except Exception:
+            with self._condition:
+                self._created_connections -= 1
+                self._condition.notify()
+            raise
+
+    def _release(self, connection: Any, *, discard: bool = False) -> None:
+        if discard:
+            try:
+                connection.close()
+            finally:
+                with self._condition:
+                    self._created_connections -= 1
+                    self._condition.notify()
+            return
+        self._pool.put(connection)
+        with self._condition:
+            self._condition.notify()
+
+    def fetchone(self, sql: str, params: Iterable[Any] = ()) -> dict[str, Any] | None:
+        """查询单行字典结果。"""
+        connection = self._acquire()
+        discard = False
+        try:
+            cursor = _MySQLConnection(connection).execute(sql, params)
+            result = cursor.fetchone()
+            connection.rollback()
+            return result
+        except Exception:
+            discard = True
+            raise
+        finally:
+            self._release(connection, discard=discard)
+
+    def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
+        """查询多行字典结果。"""
+        connection = self._acquire()
+        discard = False
+        try:
+            cursor = _MySQLConnection(connection).execute(sql, params)
+            result = cursor.fetchall()
+            connection.rollback()
+            return result
+        except Exception:
+            discard = True
+            raise
+        finally:
+            self._release(connection, discard=discard)
+
+    def transaction(self, callback: Callable[[Any], Any]) -> Any:
+        """在单个 MySQL 连接事务内执行回调，并有限重试锁冲突。"""
+        for retry in range(_ASYNC_TRANSACTION_RETRIES + 1):
+            connection = self._acquire()
+            discard = False
+            try:
+                result = callback(_MySQLConnection(connection))
+                connection.commit()
+                return result
+            except Exception as exc:
+                connection.rollback()
+                discard = True
+                retryable = bool(
+                    exc.args
+                    and isinstance(exc.args[0], int)
+                    and exc.args[0] in _MYSQL_RETRYABLE_TRANSACTION_ERRORS
+                )
+                if not retryable or retry == _ASYNC_TRANSACTION_RETRIES:
+                    raise
+            finally:
+                self._release(connection, discard=discard)
+            time.sleep(_ASYNC_TRANSACTION_RETRY_BASE_SECONDS * (2**retry))
+        raise RuntimeError("MySQL transaction retry exhausted")
+
+    def close(self) -> None:
+        """关闭连接池中的空闲连接。"""
+        while True:
+            try:
+                connection = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            connection.close()
+            with self._condition:
+                self._created_connections -= 1

@@ -22,6 +22,10 @@ from urllib.parse import unquote, urlsplit
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .python_import_resolution import python_module_name
+from .process_lifecycle import (
+    register_owned_child_process,
+    unregister_owned_child_process,
+)
 
 
 def declaration_positions(
@@ -123,6 +127,7 @@ class _PyreflyLsp:
             stderr=subprocess.DEVNULL,
             cwd=root,
         )
+        register_owned_child_process(self.process)
         self.messages: queue.Queue[dict | None] = queue.Queue()
         threading.Thread(target=self._read_messages, daemon=True).start()
         self.sequence = 0
@@ -191,11 +196,15 @@ class _PyreflyLsp:
                 raise TimeoutError("Python compiler request timed out") from error
             if response is None:
                 raise RuntimeError("Python compiler LSP terminated unexpectedly")
-            if response["id"] == requested:
-                if "error" in response:
-                    raise RuntimeError("Python compiler rejected definition request")
-                return response["result"]
-            remaining = deadline - time.monotonic()
+            # LSP may emit diagnostics/progress notifications without an id
+            # between a request and its response. They are not an error and
+            # must never be mistaken for a compiler-resolved definition.
+            if not isinstance(response, dict) or response.get("id") != requested:
+                remaining = deadline - time.monotonic()
+                continue
+            if "error" in response:
+                raise RuntimeError("Python compiler rejected definition request")
+            return response.get("result")
         raise TimeoutError("Python compiler request exceeded its deadline")
 
     def definition(self, path: Path, source: str, line: int, col: int) -> object:
@@ -239,8 +248,11 @@ class _PyreflyLsp:
 
         Returns:
             None; results are stored on the visitor, emitted to the requested file, or resources are released."""
-        self.process.kill()
-        self.process.wait(timeout=3)
+        try:
+            self.process.kill()
+            self.process.wait(timeout=3)
+        finally:
+            unregister_owned_child_process(self.process)
 
 
 def project_compiler_targets(
@@ -266,8 +278,13 @@ def project_compiler_targets(
     if not candidates:
         return {}
     binary = shutil.which("pyrefly")
-    if binary is None or snapshot.label not in {"WORKTREE", "DIRECTORY"}:
+    if snapshot.label not in {"WORKTREE", "DIRECTORY"}:
         return {}
+    if binary is None:
+        raise RuntimeError(
+            "INCOMPLETE_PYREFLY_PROVIDER: eligible source calls require the activated Pyrefly provider"
+        )
+    binary = str(Path(binary).resolve(strict=True))
     root = snapshot.root.resolve()
     # An LSP resolves imports from disk. Refuse hybrid revision/live-source facts.
     for path in snapshot.paths:
@@ -331,9 +348,10 @@ def project_compiler_targets(
                 results[(source_path, expr.lineno, expr.col_offset)] = tuple(
                     sorted(targets)
                 )
-    except (OSError, RuntimeError, TimeoutError, ValueError):
-        # No compiler proof is preferable to a stale or partial proof.
-        return {}
+    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+        raise RuntimeError(
+            "Pyrefly semantic provider failed; refusing a silent UNKNOWN downgrade"
+        ) from error
     finally:
         if session is not None:
             session.close()
@@ -357,14 +375,14 @@ def certified_static_call_mismatches(
 
     Returns:
         Provable call-signature mismatch findings with the originating source and compiler witness."""
-    import inspect
+    from .source_call_contracts import source_function_signature, python_source_span
 
     if snapshot.label not in {"WORKTREE", "DIRECTORY"}:
         return []
     observations = [
         row
         for row in diagnostics
-        if row.get("native_rule") == "reportCallIssue"
+        if row.get("native_rule") in {"reportCallIssue", "reportArgumentType"}
         and row.get("native_severity") == "error"
         and row.get("source_path") in snapshot.units
     ]
@@ -386,6 +404,7 @@ def certified_static_call_mismatches(
             declarations[identity] = (path, declaration)
 
     candidates: dict[tuple[str, int, int], tuple[str, ast.Call]] = {}
+    type_observations: dict[tuple[str, int, int], list[tuple[dict, tuple[int, int]]]] = {}
     for row in observations:
         path = row["source_path"]
         unit = snapshot.units[path]
@@ -396,17 +415,20 @@ def certified_static_call_mismatches(
         line, column = row.get("line"), row.get("column")
         if not isinstance(line, int) or not isinstance(column, int):
             continue
-        # Compiler diagnostics sometimes point to an argument rather than the
-        # callable. Only accept a unique source-level call at that location.
+        # Pyright 使用 UTF-16 列；源码 AST 使用 UTF-8 字节列。
+        lines = unit.source.splitlines()
+        if not 1 <= line <= len(lines) or column < 1:
+            continue
+        prefix = lines[line - 1].encode("utf-16-le")[: 2 * (column - 1)].decode("utf-16-le")
+        point = (line, len(prefix.encode("utf-8")))
+        # 多行实参也使用原始诊断位置，只接受唯一源码调用。
         possible = [
             node
             for node in ast.walk(unit.tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, (ast.Name, ast.Attribute))
-            and node.lineno == line
-            and node.col_offset
-            <= column - 1
-            <= (node.end_col_offset or node.col_offset)
+            and (node.lineno, node.col_offset) <= point
+            < (node.end_lineno, node.end_col_offset)
         ]
         if len(possible) != 1:
             continue
@@ -415,7 +437,10 @@ def certified_static_call_mismatches(
             keyword.arg is None for keyword in call.keywords
         ):
             continue
-        candidates[(path, call.func.lineno, call.func.col_offset)] = (path, call)
+        key = (path, call.func.lineno, call.func.col_offset)
+        candidates[key] = (path, call)
+        if row["native_rule"] == "reportArgumentType":
+            type_observations.setdefault(key, []).append((row, point))
     if not candidates:
         return []
 
@@ -510,39 +535,11 @@ def certified_static_call_mismatches(
             0 if target_path == path and isinstance(function, ast.Name) else 1
         ):
             continue
-        args = declaration.args
-        positional = [*args.posonlyargs, *args.args]
-        default_at = len(positional) - len(args.defaults)
-        parameters = [
-            inspect.Parameter(
-                arg.arg,
-                inspect.Parameter.POSITIONAL_ONLY
-                if index < len(args.posonlyargs)
-                else inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                default=object() if index >= default_at else inspect.Parameter.empty,
-            )
-            for index, arg in enumerate(positional)
-        ]
-        if args.vararg:
-            parameters.append(
-                inspect.Parameter(args.vararg.arg, inspect.Parameter.VAR_POSITIONAL)
-            )
-        parameters.extend(
-            inspect.Parameter(
-                arg.arg,
-                inspect.Parameter.KEYWORD_ONLY,
-                default=object() if default is not None else inspect.Parameter.empty,
-            )
-            for arg, default in zip(args.kwonlyargs, args.kw_defaults)
-        )
-        if args.kwarg:
-            parameters.append(
-                inspect.Parameter(args.kwarg.arg, inspect.Parameter.VAR_KEYWORD)
-            )
+        signature = source_function_signature(declaration)
         try:
-            inspect.Signature(parameters).bind(
-                *[object() for _ in call.args],
-                **{keyword.arg: object() for keyword in call.keywords},
+            bound = signature.bind(
+                *call.args,
+                **{keyword.arg: keyword.value for keyword in call.keywords},
             )
         except TypeError as error:
             results.append(
@@ -561,8 +558,43 @@ def certified_static_call_mismatches(
                     "witness": str(error),
                     "capability": "COMPILER_UNIQUE_SOURCE_SIGNATURE",
                     "runtime_dispatch": "OPEN_WORLD",
-                    "rule_family": "R1_ARGUMENT_BINDING",
+                    "rule_family": "CALL_ARGUMENT_BINDING",
                     "verdict": "STATIC_ARITY_MISMATCH_REVIEW_REQUIRED",
                 }
             )
+        else:
+            for observation, point in type_observations.get(key, ()):
+                actuals = [
+                    (name, actual)
+                    for name, value in bound.arguments.items()
+                    for actual in (
+                        value.values() if isinstance(value, dict) else
+                        value if isinstance(value, tuple) else (value,)
+                    )
+                    if (actual.lineno, actual.col_offset) <= point
+                    < (actual.end_lineno, actual.end_col_offset)
+                ]
+                if len(actuals) != 1:
+                    continue
+                name, actual = actuals[0]
+                annotation = signature.parameters[name].annotation
+                if not isinstance(annotation, ast.expr):
+                    continue
+                results.append({
+                    "path": path, "line": call.lineno, "column": call.col_offset + 1,
+                    "symbol": found[0],
+                    "caller_sha256": hashlib.sha256(snapshot.units[path].source.encode()).hexdigest(),
+                    "callee_path": target_path,
+                    "callee_sha256": hashlib.sha256(snapshot.units[target_path].source.encode()).hexdigest(),
+                    "witness": observation["message"],
+                    "native_rule": "reportArgumentType",
+                    "capability": "COMPILER_UNIQUE_SOURCE_SIGNATURE",
+                    "runtime_dispatch": "OPEN_WORLD",
+                    "rule_family": "CALL_ARGUMENT_TYPE",
+                    "verdict": "STATIC_ARGUMENT_TYPE_MISMATCH_REVIEW_REQUIRED",
+                    "parameter": name,
+                    "annotation": ast.unparse(annotation),
+                    "actual_span": python_source_span(actual),
+                    "declaration_span": python_source_span(annotation),
+                })
     return results

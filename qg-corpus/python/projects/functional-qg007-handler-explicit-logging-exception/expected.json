@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-explicit-logging-exception",
+  "present": [],
+  "absent": [
+    "QG007"
+  ]
+}

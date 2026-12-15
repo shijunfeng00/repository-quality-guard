@@ -1,0 +1,379 @@
+# -*- coding: utf-8 -*-
+"""
+chunk_expander.py
+
+父子块窗口扩展逻辑：
+- 校验 window 参数
+- 拉取同文档窗口范围内的 chunk
+- 合并 content/content_raw
+- 将 chunk_id 替换为 chunk_ids
+- 做同文档内窗口去重，避免重复占用相同子块
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+Json = Dict[str, Any]
+
+
+class ChunkExpander:
+    """
+    父子块窗口扩展器。
+
+    负责把按单 chunk 命中的结果扩展成窗口文本结果，并保持返回结构与引擎约定一致：
+    - content / content_raw 改为窗口合并后的文本
+    - chunk_id 替换为 chunk_ids
+    - 不新增 child_content / child_content_raw 等额外字段
+    """
+
+    def __init__(
+        self,
+        cfg: Any,
+        http: Any,
+        tokenizer: Any,
+        logger: Optional[logging.Logger] = None,
+    ) -> None:
+        """
+        初始化 ChunkExpander。
+
+        Args:
+            cfg: OpenSearchEngineConfig 实例。
+            http: HttpClient 实例。
+            tokenizer: BGE tokenizer，用于统计窗口合并后的 token 数量。
+            logger: 可选日志对象。
+
+        Returns:
+            None
+        """
+        self.cfg = cfg
+        self.http = http
+        self.tokenizer = tokenizer
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+
+    def _count_tokens(self, text: str) -> int:
+        """
+        使用 BGE tokenizer 统计文本 token 数量。
+
+        Args:
+            text: 输入文本。
+
+        Returns:
+            int: token 数量。
+        """
+        value = str(text)
+        return len(self.tokenizer.encode(value, add_special_tokens=False))
+
+    def validate_window(self, window: Optional[int]) -> Optional[int]:
+        """
+        校验父子块窗口参数。
+
+        Args:
+            window: 窗口大小。None 表示关闭扩展。
+
+        Returns:
+            Optional[int]:
+                - None: 不开启窗口扩展
+                - int: 合法窗口值
+
+        Raises:
+            ValueError: window 非 None 但不是不小于 3 的奇数时抛出。
+        """
+        if window is None:
+            return None
+        try:
+            value = int(window)
+        except ValueError as e:
+            raise ValueError("window 必须为整数或 None") from e
+        if value < 3 or value % 2 == 0:
+            raise ValueError("window 必须为不小于 3 的奇数，例如 3、5、7")
+        return value
+
+    def _merge_window_texts(
+        self,
+        hits: List[Json],
+        center_chunk_id: int,
+        max_merged_tokens: Optional[int],
+    ) -> Tuple[str, str, List[int]]:
+        """
+        合并窗口内多个 chunk 的文本，并按 token 预算裁剪。
+
+        Args:
+            hits: 同一文档窗口内的 hits 列表。
+            center_chunk_id: 当前中心 chunk_id。
+            max_merged_tokens: 最大合并 token 数，None 表示不裁剪。
+
+        Returns:
+            Tuple[str, str, List[int]]:
+                - merged_content: 合并后的 content
+                - merged_content_raw: 合并后的 content_raw
+                - final_chunk_ids: 实际保留的 chunk_id 列表
+        """
+        if len(hits) == 0:
+            return "", "", []
+
+        ids: List[int] = []
+        contents: List[str] = []
+        raws: List[str] = []
+
+        for hit in hits:
+            src = hit["_source"]
+            if "chunk_id" not in src:
+                raise RuntimeError("window expand: 缺少 _source.chunk_id")
+
+            cid = int(src["chunk_id"])
+            ids.append(cid)
+
+            content = (
+                ""
+                if self.cfg.content_field not in src
+                or src[self.cfg.content_field] is None
+                else str(src[self.cfg.content_field])
+            )
+            raw = (
+                content
+                if self.cfg.content_raw_field not in src
+                or src[self.cfg.content_raw_field] is None
+                else str(src[self.cfg.content_raw_field])
+            )
+
+            contents.append(content)
+            raws.append(raw)
+
+        if max_merged_tokens is None:
+            return (
+                "\n".join([x for x in contents if x != ""]),
+                "\n".join([x for x in raws if x != ""]),
+                ids,
+            )
+
+        budget = int(max_merged_tokens)
+        if budget <= 0:
+            raise ValueError("max_merged_tokens 必须为正整数")
+
+        if int(center_chunk_id) not in ids:
+            raise RuntimeError(
+                f"window expand: 中心 chunk_id={center_chunk_id} 不在窗口结果中"
+            )
+
+        center_idx = ids.index(int(center_chunk_id))
+        keep_l = 0
+        keep_r = len(ids) - 1
+
+        def total_tokens(left: int, right: int) -> int:
+            text = "\n".join([x for x in contents[left : right + 1] if x != ""])
+            return self._count_tokens(text)
+
+        center_text = contents[center_idx]
+        if self._count_tokens(center_text) > budget:
+            return center_text, raws[center_idx], [ids[center_idx]]
+
+        while True:
+            total = total_tokens(keep_l, keep_r)
+            if total <= budget or keep_l == keep_r:
+                break
+
+            left_dist = abs(center_idx - keep_l)
+            right_dist = abs(keep_r - center_idx)
+
+            if left_dist >= right_dist and keep_l < center_idx:
+                keep_l += 1
+                continue
+            if keep_r > center_idx:
+                keep_r -= 1
+                continue
+            if keep_l < center_idx:
+                keep_l += 1
+            elif keep_r > center_idx:
+                keep_r -= 1
+
+        return (
+            "\n".join([x for x in contents[keep_l : keep_r + 1] if x != ""]),
+            "\n".join([x for x in raws[keep_l : keep_r + 1] if x != ""]),
+            ids[keep_l : keep_r + 1],
+        )
+
+    def expand(
+        self,
+        hits: List[Json],
+        window: int,
+        max_merged_tokens: Optional[int],
+        trace_id: str,
+    ) -> List[Json]:
+        """
+        对检索候选执行父子块窗口扩展。
+
+        Args:
+            hits: 内部 hit 结构列表。
+            window: 窗口大小，必须为不小于 3 的奇数。
+            max_merged_tokens: 窗口合并后的最大 token 预算。None 表示不裁剪。
+            trace_id: 链路追踪 ID。
+
+        Returns:
+            List[Json]:
+                扩展后的内部 hit 结构列表。每个元素仍保持：
+                - "_source": 扩展后的 source
+                - "score" 或 "_score": 继续保留用于后续排序
+
+                注意：
+                - 扩展后会把 _source.chunk_id 替换成 _source.chunk_ids
+                - content/content_raw 会被替换成合并后的窗口文本
+        """
+        if len(hits) == 0:
+            return hits
+
+        validated = self.validate_window(window)
+        if validated is None:
+            return hits
+        half = (validated - 1) // 2
+
+        doc_to_centers: Dict[str, List[int]] = {}
+        for hit in hits:
+            src = hit["_source"]
+            if "doc_id" not in src:
+                raise RuntimeError("window expand: 缺少 _source.doc_id")
+            if "chunk_id" not in src:
+                raise RuntimeError("window expand: 缺少 _source.chunk_id")
+
+            did = str(src["doc_id"]).strip()
+            cid = int(src["chunk_id"])
+            doc_to_centers.setdefault(did, []).append(cid)
+
+        t0 = time.perf_counter()
+        doc_chunk_map: Dict[str, Dict[int, Json]] = {}
+        center_windows: Dict[Tuple[str, int], List[int]] = {}
+
+        for did, centers in doc_to_centers.items():
+            uniq = sorted(set(centers))
+            left = max(0, uniq[0] - half)
+            right = uniq[-1] + half
+
+            body: Dict[str, Any] = {
+                "size": (right - left + 1) + 64,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"doc_id": did}},
+                            {"range": {"chunk_id": {"gte": left, "lt": right + 1}}},
+                        ]
+                    }
+                },
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+                "_source": True,
+            }
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            all_hits = resp["hits"]["hits"]
+
+            by_cid: Dict[int, Json] = {}
+            for item in all_hits:
+                src = item["_source"]
+                if "chunk_id" not in src:
+                    raise RuntimeError(
+                        f"window expand: doc_id={did} 的范围查询结果缺少 chunk_id"
+                    )
+                cid = int(src["chunk_id"])
+                if cid in by_cid:
+                    raise RuntimeError(
+                        f"window expand: doc_id={did} 存在重复 chunk_id={cid}"
+                    )
+                by_cid[cid] = item
+
+            doc_chunk_map[did] = by_cid
+
+            for center in uniq:
+                ids = [
+                    cid
+                    for cid in range(max(0, center - half), center + half + 1)
+                    if cid in by_cid
+                ]
+                center_windows[(did, center)] = ids
+
+        t1 = time.perf_counter()
+        self._log.info(
+            "[检索][trace=%s] window.fetch: %.2fms docs=%d hits=%d",
+            trace_id,
+            (t1 - t0) * 1000.0,
+            len(doc_to_centers),
+            len(hits),
+        )
+
+        expanded: List[Json] = []
+        for hit in hits:
+            src = dict(hit["_source"])
+            did = str(src["doc_id"]).strip()
+            center_cid = int(src["chunk_id"])
+
+            current_ids = center_windows[(did, center_cid)]
+            if len(current_ids) == 0:
+                raise RuntimeError(
+                    f"window expand: doc_id={did} chunk_id={center_cid} 未取到窗口结果"
+                )
+
+            win_hits = [doc_chunk_map[did][cid] for cid in current_ids]
+            merged, merged_raw, final_ids = self._merge_window_texts(
+                hits=win_hits,
+                center_chunk_id=center_cid,
+                max_merged_tokens=max_merged_tokens,
+            )
+
+            src[self.cfg.content_field] = merged
+            src[self.cfg.content_raw_field] = merged_raw
+            src["chunk_ids"] = final_ids
+            del src["chunk_id"]
+
+            item: Json = {"_source": src, "_window_center_chunk_id": center_cid}
+            if "score" in hit:
+                item["score"] = float(hit["score"])
+            elif "_score" in hit:
+                item["score"] = float(hit["_score"])
+            else:
+                item["score"] = 0.0
+            expanded.append(item)
+
+        used_chunk_ids: Dict[str, set[int]] = {}
+        deduped: List[Json] = []
+
+        for hit in expanded:
+            src = hit["_source"]
+            did = str(src["doc_id"]).strip()
+
+            if "chunk_ids" not in src:
+                raise RuntimeError("window expand: 缺少 chunk_ids")
+            original_ids = [int(x) for x in src["chunk_ids"]]
+            if len(original_ids) == 0:
+                continue
+
+            center_cid = int(hit["_window_center_chunk_id"])
+            used = used_chunk_ids.setdefault(did, set())
+            keep_ids = [cid for cid in original_ids if cid not in used]
+
+            if len(keep_ids) == 0:
+                continue
+            if center_cid not in keep_ids:
+                continue
+
+            if len(keep_ids) != len(original_ids):
+                base_doc = doc_chunk_map[did]
+                win_hits = [base_doc[cid] for cid in keep_ids]
+                merged, merged_raw, final_keep_ids = self._merge_window_texts(
+                    hits=win_hits,
+                    center_chunk_id=center_cid,
+                    max_merged_tokens=max_merged_tokens,
+                )
+                src[self.cfg.content_field] = merged
+                src[self.cfg.content_raw_field] = merged_raw
+                src["chunk_ids"] = final_keep_ids
+
+            used.update([int(x) for x in src["chunk_ids"]])
+            del hit["_window_center_chunk_id"]
+            deduped.append(hit)
+
+        self._log.info(
+            "[检索][trace=%s] window.dedup: before=%d after=%d",
+            trace_id,
+            len(expanded),
+            len(deduped),
+        )
+        return deduped

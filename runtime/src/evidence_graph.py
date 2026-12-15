@@ -23,6 +23,12 @@ def _digest(snapshot, skill_root: Path) -> str:
         item = snapshot.language_units[key]
         digest.update(key.encode("utf-8"))
         digest.update(hashlib.sha256(item.source.encode("utf-8")).digest())
+    for key, source in sorted(snapshot.script_project_configs.items()):
+        digest.update(key.encode("utf-8"))
+        digest.update(hashlib.sha256(source.encode("utf-8")).digest())
+    for key, source in sorted(snapshot.native_project_configs.items()):
+        digest.update(key.encode("utf-8"))
+        digest.update(hashlib.sha256(source.encode("utf-8")).digest())
     for key in ("config.json", "AGENTS.md", ".gitignore"):
         path = snapshot.root / key
         if path.is_file():
@@ -32,11 +38,116 @@ def _digest(snapshot, skill_root: Path) -> str:
     for path in providers:
         digest.update(path.relative_to(skill_root).as_posix().encode("utf-8"))
         digest.update(hashlib.sha256(path.read_bytes()).digest())
+    script_parser = skill_root / "runtime" / "src" / "multilang_parser.js"
+    if script_parser.is_file():
+        digest.update(script_parser.relative_to(skill_root).as_posix().encode("utf-8"))
+        digest.update(hashlib.sha256(script_parser.read_bytes()).digest())
     return digest.hexdigest()
 
 
-def _serialize(topology) -> dict:
-    """Project normalized symbol, call and parameter facts into cacheable JSON."""
+def _serialize_source_evidence(evidence) -> dict | None:
+    """Keep source/provider identity intact when normalized facts enter the cache."""
+    if evidence is None:
+        return None
+    return {
+        "path": evidence.path.as_posix(),
+        "line": evidence.line,
+        "column": evidence.column,
+        "source_sha256": evidence.source_sha256,
+        "provider": evidence.provider,
+        "provider_version": evidence.provider_version,
+        "toolchain_id": evidence.toolchain_id,
+        "invocation_digest": evidence.invocation_digest,
+        "capability": evidence.capability.value,
+        "unknown_reason": evidence.unknown_reason,
+    }
+
+
+def _serialize_cpp_includes(snapshot) -> list[dict]:
+    """Record literal repository-local C++ includes without claiming active branches."""
+    from runtime.src.multilang import (
+        cpp_include_directive,
+        cpp_include_roots,
+        cpp_resolve_include,
+    )
+
+    cpp_units = {
+        path: unit
+        for path, unit in snapshot.language_units.items()
+        if unit.language in {"c", "cpp"}
+    }
+    roots_by_token = cpp_include_roots(cpp_units)
+    includes = []
+    for path, unit in sorted(cpp_units.items()):
+        source_sha256 = hashlib.sha256(unit.source.encode("utf-8")).hexdigest()
+        for line, source_line in enumerate(unit.source.splitlines(), 1):
+            directive = cpp_include_directive(source_line)
+            if directive is None:
+                continue
+            resolved, _include_root = cpp_resolve_include(
+                path, directive, cpp_units, roots_by_token
+            )
+            if resolved is None:
+                continue
+            column = source_line.index("#") + 1
+            invocation_digest = hashlib.sha256(
+                json.dumps(
+                    [path, line, column, directive[0], directive[1], source_sha256],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            includes.append(
+                {
+                    "source_path": path,
+                    "target_path": resolved,
+                    "path": path,
+                    "line": line,
+                    "column": column,
+                    "evidence": {
+                        "path": path,
+                        "line": line,
+                        "column": column,
+                        "source_sha256": source_sha256,
+                        "provider": "cpp-include-directive",
+                        "provider_version": "1",
+                        "toolchain_id": "source-snapshot",
+                        "invocation_digest": invocation_digest,
+                        "capability": "SOURCE_BOUND_MAY",
+                        "unknown_reason": "",
+                    },
+                }
+            )
+    return includes
+
+
+def _serialize(topology, snapshot, cpp_unit_results: list[dict] | None = None) -> dict:
+    """Project normalized symbols, typed edges and source provenance into JSON."""
+    cpp_statuses: dict[str, int] = {}
+    cpp_failures = []
+    for item in cpp_unit_results or ():
+        status = str(item["status"])
+        cpp_statuses[status] = cpp_statuses.get(status, 0) + 1
+        if status != "PASS":
+            detail = str(item.get("detail", "")).splitlines()
+            diagnostic = next(
+                (
+                    line.strip()
+                    for line in detail
+                    if ": error:" in line or "fatal error:" in line
+                ),
+                detail[0].strip() if detail else "",
+            )
+            cpp_failures.append(
+                {
+                    "path": item["path"],
+                    "status": status,
+                    "diagnostic": diagnostic[:300],
+                }
+            )
+    symbol_paths = {item.symbol_id: item.path.as_posix() for item in topology.symbols}
+    owner_paths = {item.owner_id: item.path.as_posix() for item in topology.owners}
+    node_paths = {**owner_paths, **symbol_paths}
     return {
         "symbols": [
             {
@@ -46,10 +157,17 @@ def _serialize(topology) -> dict:
                 "path": s.path.as_posix(),
                 "line": s.line,
                 "end": s.end_line,
+                "column": s.evidence.column if s.evidence else 1,
                 "kind": s.kind,
                 "owner": s.owner_id,
                 "bases": list(s.bases),
                 "language": s.language,
+                "evidence_capability": (
+                    s.evidence.capability.value if s.evidence else "UNKNOWN"
+                ),
+                "provider": (s.evidence.provider if s.evidence else ""),
+                "unknown_reason": (s.evidence.unknown_reason if s.evidence else ""),
+                "evidence": _serialize_source_evidence(s.evidence),
             }
             for s in topology.symbols
         ],
@@ -60,10 +178,25 @@ def _serialize(topology) -> dict:
                 "kind": e.kind.value,
                 "path": e.path.as_posix(),
                 "line": e.line,
+                "column": e.column,
+                "source_path": node_paths.get(e.source_id, ""),
+                "target_path": node_paths.get(e.target_id, ""),
                 "confidence": e.confidence,
+                "evidence_capability": (
+                    e.evidence.capability.value if e.evidence else "UNKNOWN"
+                ),
+                "provider": (e.evidence.provider if e.evidence else ""),
+                "unknown_reason": (e.evidence.unknown_reason if e.evidence else ""),
+                "evidence": _serialize_source_evidence(e.evidence),
             }
             for e in topology.edges
         ],
+        "includes": _serialize_cpp_includes(snapshot),
+        "cpp_provider_coverage": {
+            "translation_units": sum(cpp_statuses.values()),
+            "statuses": dict(sorted(cpp_statuses.items())),
+            "failures": cpp_failures,
+        },
         "parameter_forwardings": [
             {
                 "source": f.source_symbol_id,
@@ -75,6 +208,25 @@ def _serialize(topology) -> dict:
                 "capability": f.capability,
             }
             for f in topology.parameter_forwardings
+        ],
+        "side_effects": [
+            {
+                "caller": fact.caller_symbol_id,
+                "path": fact.path.as_posix(),
+                "line": fact.line,
+                "column": fact.column,
+                "source_sha256": fact.source_sha256,
+                "receiver": fact.receiver,
+                "receiver_type": fact.receiver_type,
+                "api_id": fact.api_id,
+                "operation": fact.operation,
+                "proof_status": fact.proof_status,
+                "execution_certainty": fact.execution_certainty,
+                "effect_states": [state.value for state in fact.effect_states],
+                "witness": list(fact.witness),
+                "capability": fact.capability,
+            }
+            for fact in topology.side_effects
         ],
     }
 
@@ -104,20 +256,31 @@ def load_graph(snapshot, skill_root: Path, cache_dir: Path | None):
             entry = json.loads(cache_file.read_text(encoding="utf-8"))
         except (ValueError, OSError) as err:
             raise ValueError(f"缓存损坏，需显式清理: {cache_file}: {err}") from err
-        if entry.get("format") == "rqg-evidence-v1" and entry.get("digest") == key:
+        if entry.get("format") == "rqg-evidence-v4" and entry.get("digest") == key:
             payload = entry.get("graph")
             if (
                 not isinstance(payload, dict)
                 or not isinstance(payload.get("symbols"), list)
                 or not isinstance(payload.get("edges"), list)
+                or not isinstance(payload.get("includes"), list)
+                or not isinstance(payload.get("cpp_provider_coverage"), dict)
+                or not isinstance(payload.get("side_effects"), list)
             ):
                 raise ValueError(f"缓存结构损坏，需显式清理: {cache_file}")
             return payload, "HIT", key
+    from runtime.src.multilang_topology import normalized_multilang_topology
     from runtime.src.relation_graph import RepositoryRelationGraph, normalized_topology
+    from runtime.src.topology_facts import merge_topologies
 
-    payload = _serialize(normalized_topology(RepositoryRelationGraph(snapshot)))
+    python_topology = normalized_topology(RepositoryRelationGraph(snapshot))
+    cpp_unit_results: list[dict] = []
+    multilang_topology = normalized_multilang_topology(
+        snapshot, cpp_unit_results=cpp_unit_results
+    )
+    topology = merge_topologies((python_topology, multilang_topology))
+    payload = _serialize(topology, snapshot, cpp_unit_results)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    entry = {"format": "rqg-evidence-v1", "digest": key, "graph": payload}
+    entry = {"format": "rqg-evidence-v4", "digest": key, "graph": payload}
     encoded = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     # Same-directory atomic replacement prevents a partially written reusable graph.
     descriptor, tmp = tempfile.mkstemp(prefix=".rqg-evidence-", dir=cache_dir)
@@ -131,54 +294,19 @@ def load_graph(snapshot, skill_root: Path, cache_dir: Path | None):
     return payload, "MISS/REBUILT", key
 
 
-def _location_matches(symbols, file: str, line: int, name: str | None, kind: str):
-    """Select the narrowest authored symbol enclosing a source location."""
-    candidates = [
-        s for s in symbols if s["path"] == file and s["line"] <= line <= s["end"]
-    ]
-    if kind == "class":
-        matches = [
-            s
-            for s in candidates
-            if s["kind"] == "class" and (name is None or s["name"] == name)
-        ]
-    elif kind in ("function", "variable"):
-        matches = [s for s in candidates if s["kind"] in ("function", "method")]
-    elif name:
-        matches = [
-            s
-            for s in candidates
-            if s["name"] == name and s["kind"] in ("class", "function", "method")
-        ]
-        if not matches:
-            matches = [s for s in candidates if s["kind"] in ("method", "function")]
-    else:
-        matches = [
-            s for s in candidates if s["kind"] in ("method", "function", "class")
-        ]
-    if matches:
-        smallest = min(s["end"] - s["line"] for s in matches)
-        matches = [s for s in matches if s["end"] - s["line"] == smallest]
-    return matches
-
-
 def select_symbol(
     graph: dict,
     query: str | None,
     file: str | None,
     line: int | None,
-    name: str | None,
-    kind: str,
 ):
-    """Find an unambiguous authored symbol at the requested source location.
+    """Resolve a symbol by name, with optional file and line narrowing.
 
     Args:
         graph: Source-bound repository graph.
-        query: Exact symbol identity or name, if supplied.
-        file: Repository-relative file when selecting by location.
-        line: One-based line containing the desired owner.
-        name: Optional name narrowing the location.
-        kind: Requested symbol category.
+        query: Symbol ID, qualified name or short name.
+        file: Optional repository-relative file constraint.
+        line: Optional one-based line constraint or location selector.
 
     Returns:
         Selected symbol dictionary, or an explicit ambiguity/error result.
@@ -190,12 +318,35 @@ def select_symbol(
             matches = [
                 s for s in symbols if s["name"] == query or s["qualname"] == query
             ]
+        if file is not None:
+            matches = [s for s in matches if s["path"] == file]
+        if line is not None:
+            matches = [s for s in matches if s["line"] <= line <= s["end"]]
     else:
-        matches = _location_matches(symbols, file, line, name, kind)
+        candidates = [
+            s for s in symbols if s["path"] == file and s["line"] <= line <= s["end"]
+        ]
+        matches = [
+            s for s in candidates if s["kind"] in ("method", "function", "class")
+        ]
+        if matches:
+            smallest = min(s["end"] - s["line"] for s in matches)
+            matches = [s for s in matches if s["end"] - s["line"] == smallest]
     if len(matches) != 1:
+        candidates = "\n".join(
+            f"  - `{item['id']}` @ `{item['path']}:{item['line']}`"
+            for item in matches[:12]
+        )
         ids = ", ".join(x["id"] for x in matches[:12])
+        hint = (
+            "请使用 --file 限定文件；若同一文件仍有多个候选，再补充 --line。"
+            if len(matches) > 1
+            else "请检查符号拼写，或确认目标语言 Provider 已覆盖该文件。"
+        )
         raise ValueError(
             f"目标必须唯一，匹配 {len(matches)} 个: {ids or (query or file)}"
+            + (f"\n候选：\n{candidates}" if candidates else "")
+            + f"\n{hint}"
         )
     return matches[0]
 
@@ -212,7 +363,7 @@ def context(snapshot, path: str, line: int, radius: int = 2) -> list[str]:
     Returns:
         Formatted source lines including line numbers and observation marker.
     """
-    unit = snapshot.units.get(path)
+    unit = snapshot.units.get(path) or snapshot.language_units.get(path)
     if unit is None:
         return ["    [该语言源码片段暂不可用]"]
     lines = unit.source.splitlines()
@@ -306,7 +457,10 @@ def lexical_candidates(snapshot, anchor: dict, limit: int = 12):
     Returns:
         Bounded source paths, positions and expressions for unresolved calls.
     """
-    if anchor["kind"] not in ("method", "function"):
+    if anchor.get("language") != "python" or anchor["kind"] not in (
+        "method",
+        "function",
+    ):
         return []
     matches = []
     for path, unit in sorted(snapshot.units.items()):
@@ -343,6 +497,20 @@ def _formals(node):
     ]
 
 
+def _written_target_matches(target: ast.expr, name: str) -> bool:
+    """Match a lexical assignment target without guessing dynamic expressions.
+
+    Python destructuring writes each direct element, including nested list/tuple
+    targets and the binding inside a starred target.  Attribute writes require
+    the exact authored expression; a bare name is not the same as ``self.name``.
+    """
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_written_target_matches(item, name) for item in target.elts)
+    if isinstance(target, ast.Starred):
+        return _written_target_matches(target.value, name)
+    return isinstance(target, (ast.Name, ast.Attribute)) and ast.unparse(target) == name
+
+
 def _bindings(snapshot, symbol, name: str, before: int, budget: int):
     """Enumerate candidate assignments without claiming path dominance."""
     node = find_node(snapshot, symbol)
@@ -361,11 +529,7 @@ def _bindings(snapshot, symbol, name: str, before: int, budget: int):
             if isinstance(statement, ast.Assign)
             else [statement.target]
         )
-        if not any(
-            isinstance(target, (ast.Name, ast.Attribute))
-            and ast.unparse(target) == name
-            for target in targets
-        ):
+        if not any(_written_target_matches(target, name) for target in targets):
             continue
         candidates.append(statement)
     return sorted(candidates, key=lambda item: item.lineno)[-budget:]
@@ -787,6 +951,20 @@ class TraceOptions(NamedTuple):
     cache_info: str
 
 
+def _render_source_evidence(evidence: dict | None) -> str | None:
+    """Render the complete content/provider identity attached to one graph fact."""
+    if evidence is None:
+        return None
+    return (
+        f"来源证据 `{evidence['path']}:{evidence['line']}:{evidence['column']}` "
+        f"capability={evidence['capability']} "
+        f"provider={evidence['provider']}@{evidence['provider_version']} "
+        f"source_sha256={evidence['source_sha256']} "
+        f"toolchain={evidence['toolchain_id']} "
+        f"invocation_sha256={evidence['invocation_digest']}"
+    )
+
+
 def render(snapshot, graph, anchor, options: TraceOptions):
     """Render auditable source-level paths and assignment candidates.
 
@@ -801,18 +979,61 @@ def render(snapshot, graph, anchor, options: TraceOptions):
         Markdown report that distinguishes resolved links from UNKNOWN.
     """
     direction, depth, budget, radius, variable, line, cache_info = options
+    coverage = graph.get("cpp_provider_coverage", {})
+    statuses = coverage.get("statuses", {})
+    if coverage.get("translation_units", 0):
+        failed = statuses.get("FAILED", 0) + statuses.get("PARTIAL", 0)
+        provider_summary = (
+            f"C++ 编译单元 {coverage['translation_units']} 个："
+            f"PASS {statuses.get('PASS', 0)}，"
+            f"FAILED/PARTIAL {failed}。失败单元未生成确定调用边；"
+            "其未观察到的关系保持 UNKNOWN。"
+        )
+    else:
+        provider_summary = "当前快照没有可供 C++ Provider 统计的翻译单元。"
     result = [
         "# 仓库证据 Trace（静态，非运行时 Traceback）",
         "",
         f"来源：`{snapshot.root.resolve()}` · `{snapshot.label}` · `{cache_info}`",
         f"目标：`{anchor['id']}` @ `{anchor['path']}:{anchor['line']}` · `{anchor['kind']}`",
         "",
-        "**OPEN_WORLD**：DIRECT_CALL 是源码绑定；MAY_DISPATCH 是类型约束的可能目标，MAY_CALLBACK 是有调度器证据的可能执行，运行时均 OPEN；词法同名仍 UNKNOWN。三者都不证明该路径执行过或缺省业务合理。",
+        f"**C++ Provider 覆盖**：{provider_summary}",
+        "",
+        "**OPEN_WORLD**：DIRECT_CALL 是源码绑定；MAY_DISPATCH 是类型约束的可能目标，MAY_CALLBACK 是有调度器证据的可能执行；CALLABLE_REFERENCE 仅为源码中的函数引用，不证明调用。运行时均 OPEN；词法同名仍 UNKNOWN。三者都不证明该路径执行过或缺省业务合理。",
         "",
         "## 定义及所在代码",
         "",
     ]
+    if evidence_line := _render_source_evidence(anchor.get("evidence")):
+        result.extend([f"定义证据：{evidence_line}", ""])
     result.extend(context(snapshot, anchor["path"], line or anchor["line"], radius))
+    include_edges = [
+        edge
+        for edge in graph["includes"]
+        if anchor["path"] in {edge["source_path"], edge["target_path"]}
+    ]
+    if include_edges:
+        result.extend(
+            ["", "## C++ 本地头文件依赖（字面 include；条件激活状态 UNKNOWN）", ""]
+        )
+        for edge in sorted(
+            include_edges,
+            key=lambda item: (
+                item["path"],
+                item["line"],
+                item["column"],
+                item["source_path"],
+                item["target_path"],
+            ),
+        )[:budget]:
+            relation = "包含" if edge["source_path"] == anchor["path"] else "被包含"
+            result.append(
+                f"- `{edge['source_path']}` → `{edge['target_path']}` "
+                f"[{relation}] `{edge['path']}:{edge['line']}:{edge['column']}` "
+                "[SOURCE_BOUND_MAY]"
+            )
+            if evidence_line := _render_source_evidence(edge.get("evidence")):
+                result.append(f"  - {evidence_line}")
     if anchor["kind"] == "class":
         result.extend(
             [
@@ -829,13 +1050,14 @@ def render(snapshot, graph, anchor, options: TraceOptions):
         ]
         for edge in class_edges[:budget]:
             result.append(
-                f"- `{edge['source']}` → `{edge['target']}` ({edge['kind']}, `{edge['path']}:{edge['line']}`)"
+                f"- `{edge['source']}` → `{edge['target']}` "
+                f"({edge['kind']}, `{edge['path']}:{edge['line']}:{edge['column']}`)"
             )
     selected = set()
     for side in ("callers", "callees") if direction == "both" else (direction,):
         if anchor["kind"] not in ("function", "method"):
             continue
-        result.extend(["", f"## {side}: 静态调用链（深度 {depth}）", ""])
+        result.extend(["", f"## {side}: 静态调用与函数引用（深度 {depth}）", ""])
         queue = [(anchor["id"], (anchor["id"],), 0)]
         seen = {anchor["id"]}
         while queue and len(selected) < budget:
@@ -845,16 +1067,32 @@ def render(snapshot, graph, anchor, options: TraceOptions):
             edges = [
                 e
                 for e in graph["edges"]
-                if e["kind"] in ("direct_call", "may_dispatch", "may_callback")
+                if e["kind"]
+                in ("direct_call", "may_dispatch", "may_callback", "callable_reference")
                 and (
                     e["target"] == current
                     if side == "callers"
                     else e["source"] == current
                 )
             ]
-            edges.sort(key=lambda e: (e["path"], e["line"], e["source"], e["target"]))
+            edges.sort(
+                key=lambda e: (
+                    e["path"],
+                    e["line"],
+                    e["column"],
+                    e["source"],
+                    e["target"],
+                )
+            )
             for edge in edges:
-                key = (side, edge["source"], edge["target"], edge["path"], edge["line"])
+                key = (
+                    side,
+                    edge["source"],
+                    edge["target"],
+                    edge["path"],
+                    edge["line"],
+                    edge["column"],
+                )
                 if key in selected:
                     continue
                 if len(selected) >= budget:
@@ -866,18 +1104,27 @@ def render(snapshot, graph, anchor, options: TraceOptions):
                     "direct_call": "DIRECT_CALL, resolved",
                     "may_dispatch": "MAY_DISPATCH, declared type; runtime target OPEN",
                     "may_callback": "MAY_CALLBACK, executor scheduling; execution OPEN",
+                    "callable_reference": "CALLABLE_REFERENCE, source reference only; invocation UNKNOWN",
                 }[edge["kind"]]
                 result.append("- `" + "` → `".join(newchain) + f"` [{relation}]")
                 result.append(
-                    f"  - CALL SITE `{edge['path']}:{edge['line']}` confidence={edge['confidence']}"
+                    f"  - {'REFERENCE' if edge['kind'] == 'callable_reference' else 'CALL'} SITE "
+                    f"`{edge['path']}:{edge['line']}:{edge['column']}` "
+                    f"confidence={edge['confidence']}"
                 )
+                if edge.get("source_path") and edge.get("target_path"):
+                    result.append(
+                        f"    - 文件关系：`{edge['source_path']}` → `{edge['target_path']}`"
+                    )
+                if evidence_line := _render_source_evidence(edge.get("evidence")):
+                    result.append(f"    - {evidence_line}")
                 result.extend(context(snapshot, edge["path"], edge["line"], radius))
                 if other not in seen:
                     seen.add(other)
                     queue.append((other, newchain, level + 1))
         if not any(e[0] == side for e in selected):
             result.append(
-                "- 当前 Provider 未解析出该方向 DIRECT_CALL/MAY_DISPATCH；不等于不存在真实调用"
+                "- 当前 Provider 未解析出该方向的绑定调用/函数引用；不等于不存在真实调用"
             )
         if len(selected) >= budget:
             result.append("- **TRUNCATED**：已达调用边预算")
@@ -900,7 +1147,7 @@ def render(snapshot, graph, anchor, options: TraceOptions):
             ]:
                 result.append(
                     f"- `[CALLBACK_ARGUMENT]` `{edge['source']}` → `{anchor['id']}` "
-                    f"@ `{edge['path']}:{edge['line']}`（静态参数引用，不证明实际调度）"
+                    f"@ `{edge['path']}:{edge['line']}:{edge['column']}`（静态参数引用，不证明实际调度）"
                 )
                 result.extend(context(snapshot, edge["path"], edge["line"], radius))
     if anchor["kind"] in ("method", "function"):

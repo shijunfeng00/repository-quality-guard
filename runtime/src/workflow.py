@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import copy
-from contextlib import redirect_stdout
 import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from . import cli as legacy_cli
@@ -58,11 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     evidence = subparsers.add_parser(
-        "evidence", help="从真实源码快照查询规则、符号、变量来源及调用图。"
+        "evidence", help="从真实源码快照查询规则、符号、调用图及变量/Flow状态。"
     )
     from .evidence_lookup import add_arguments as _add_evidence_arguments
 
     _add_evidence_arguments(evidence)
+    evidence.set_defaults(full=False)
 
     generate = subparsers.add_parser(
         "doc-generate", help="生成或增量刷新接口文档/catalog。"
@@ -84,6 +86,19 @@ def build_parser() -> argparse.ArgumentParser:
     _common_target_options(audit)
     audit.add_argument(
         "--report-output", default=None, help="报告路径；默认仓库根 修改说明.md。"
+    )
+    audit.add_argument(
+        "--json-output",
+        default=None,
+        help="可选机器可读扫描结果 JSON；包含完整 Finding 与扫描范围信息。",
+    )
+    audit.add_argument(
+        "--targets-manifest",
+        default=None,
+        help=(
+            "可选独立多目标清单；在一次 audit 进程中逐目标隔离扫描并输出批量 Finding。"
+            "需同时指定 --json-output 与 --report-output。"
+        ),
     )
     audit.add_argument(
         "--mode",
@@ -214,7 +229,16 @@ def _append_search_ledger(
                 "rank": rank,
                 "score": hit.score,
                 "symbol": hit.record.symbol,
+                "symbol_id": hit.record.symbol_id,
+                "source_sha256": hit.record.source_sha256,
+                "source_snapshot_sha256": hit.record.source_snapshot_sha256,
                 "kind": hit.record.kind,
+                "language": hit.record.language,
+                "provider": hit.record.provider,
+                "provider_version": hit.record.provider_version,
+                "toolchain_id": hit.record.toolchain_id,
+                "invocation_digest": hit.record.invocation_digest,
+                "binding": hit.record.binding,
                 "path": hit.record.path,
                 "line": hit.record.line,
                 "signature": hit.record.signature,
@@ -256,14 +280,30 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
         changed_paths=_changed_paths(options.files),
     )
     (output / "search-ledger.jsonl").unlink(missing_ok=True)
+    status = str(metrics["coverage"])
+    language_symbols = (
+        ",".join(
+            f"{language}:{count}"
+            for language, count in sorted(metrics["language_symbols"].items())
+        )
+        or "none"
+    )
+    uncovered = (
+        ",".join(
+            f"{language}:{count}"
+            for language, count in sorted(metrics["uncovered_languages"].items())
+        )
+        or "none"
+    )
     _write_cli_line(
-        "doc-generate PASS "
+        f"doc-generate {status} "
         f"mode={metrics['mode']} symbols={metrics['symbols']} "
+        f"language_symbols={language_symbols} uncovered={uncovered} "
         f"changed_files={metrics['changed_files']} hashed_files={metrics['hashed_files']} "
         f"total={metrics['total_seconds']:.4f}s index={metrics['index_seconds']:.4f}s"
     )
     _write_cli_line(str(output / "INDEX.md"))
-    return 0
+    return 6 if status != "COMPLETE" else 0
 
 
 def _run_doc_search(options: argparse.Namespace) -> int:
@@ -286,7 +326,7 @@ def _run_doc_search(options: argparse.Namespace) -> int:
     )
     _append_search_ledger(output, options.query, hits, metrics)
     _write_cli_line(
-        "doc-search PASS "
+        f"doc-search PASS coverage={metrics['coverage']} "
         f"refresh={metrics['refresh_mode']} changed_files={metrics['changed_files']} "
         f"prepare={metrics['catalog_prepare_seconds']:.4f}s "
         f"index={metrics['index_seconds']:.4f}s "
@@ -296,7 +336,10 @@ def _run_doc_search(options: argparse.Namespace) -> int:
         summary = hit.record.docstring.splitlines()[0] if hit.record.docstring else ""
         _write_cli_line(
             f"{rank:>2}. {hit.record.symbol} score={hit.score:.3f} "
-            f"{hit.record.path}:{hit.record.line} [{hit.record.visibility}] {summary}"
+            f"{hit.record.path}:{hit.record.line} "
+            f"[{hit.record.language}/{hit.record.visibility}] "
+            f"provider={hit.record.provider}@{hit.record.provider_version or 'n/a'} "
+            f"binding={hit.record.binding} {summary}"
         )
     if not hits:
         _write_cli_line("未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。")
@@ -323,8 +366,210 @@ def _scan_for_workflow(
     return target, report, interface, revision
 
 
+def _audit_batch_parallelism(target_count: int) -> tuple[int, int]:
+    """读取一次可用 CPU 容量，并返回该容量与目标数约束下的并发数。
+
+    Args:
+        target_count: 本批次待审计的目标数，必须为正数。
+
+    Returns:
+        可用 CPU 容量与实际 worker 数；系统无法确定容量时均至少为一。
+    """
+    if target_count < 1:
+        raise ValueError("Audit batch target_count 必须大于 0。")
+    available = None
+    if sys.version_info >= (3, 13):
+        available = os.process_cpu_count()
+    if not available and sys.platform == "linux":
+        try:
+            available = len(os.sched_getaffinity(0))
+        except OSError as error:
+            _write_cli_line(f"无法读取进程 CPU 亲和性，改用系统容量：{error}", error=True)
+    if not available:
+        available = os.cpu_count()
+    cpu_capacity = available or 1
+    return cpu_capacity, max(1, min(target_count, cpu_capacity))
+
+
+def _scan_audit_batch_target(
+    item: tuple[str, argparse.Namespace],
+) -> tuple[dict[str, object], str]:
+    """Run one target in its existing isolated Scan Worker and render its summary."""
+    case_id, target_options = item
+    target, report, _interface_diff, revision = _scan_for_workflow(target_options)
+    compact = render_compact_report(
+        report,
+        revision=revision,
+        existing=None,
+        debt_mode=target_options.debt_mode,
+        audit_mode=target_options.mode,
+    )
+    validation = validate_compact_report(
+        compact,
+        report,
+        revision=revision,
+        debt_mode=target_options.debt_mode,
+        audit_mode=target_options.mode,
+    )
+    status = "READY_FOR_VERIFY" if not validation.issues else "UNVERIFIED"
+    scan = report.to_dict()
+    result = {
+        "id": case_id,
+        "target": {
+            "root": str(target.root),
+            "git_repository": report.git_repository,
+            "comparison_target": report.comparison_target,
+            "comparison_mode": report.comparison_mode,
+        },
+        "audit": {
+            "mode": target_options.mode,
+            "debt_mode": target_options.debt_mode,
+            "status": status,
+            "report_issues": list(validation.issues),
+        },
+        "scan": scan,
+    }
+    summary = scan["summary"]
+    report_line = "| `{}` | {} | {} | {} | {} | {} | {} |".format(
+        case_id,
+        status,
+        report.files_scanned,
+        summary["critical"],
+        summary["error"],
+        summary["warning"],
+        summary["info"],
+    )
+    return result, report_line
+
+
+def _run_audit_batch(options: argparse.Namespace) -> int:
+    """Run independent targets with CPU-bounded concurrency and aggregate in manifest order."""
+    if not options.json_output or not options.report_output:
+        raise ValueError(
+            "audit --targets-manifest 必须同时指定 --json-output 和 --report-output。"
+        )
+    if options.files or options.diff_base or options.staged:
+        raise ValueError(
+            "audit --targets-manifest 的文件范围与 Git 比较参数必须写入各目标记录。"
+        )
+    manifest_path = Path(options.targets_manifest).expanduser().resolve()
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if (
+        type(payload) is not dict
+        or payload.get("schema") != "repository-quality-guard/audit-targets-v1"
+        or type(payload.get("targets")) is not list
+        or not payload["targets"]
+    ):
+        raise ValueError("targets manifest 必须符合 audit-targets-v1 且包含非空 targets。")
+
+    # Validate/freeze every target before dispatch; malformed input must not leave
+    # a partially executed batch. Each target still owns its isolated subprocess.
+    target_items: list[tuple[str, argparse.Namespace]] = []
+    seen_ids: set[str] = set()
+    for index, item in enumerate(payload["targets"], 1):
+        if type(item) is not dict:
+            raise ValueError(f"targets[{index - 1}] 必须是对象。")
+        allowed_fields = {"id", "path", "profile", "diff_base", "staged", "files", "mode"}
+        unknown_fields = set(item) - allowed_fields
+        if unknown_fields:
+            raise ValueError(
+                f"targets[{index - 1}] 包含未知字段：{', '.join(sorted(unknown_fields))}"
+            )
+        case_id = item.get("id")
+        raw_path = item.get("path")
+        if type(case_id) is not str or not case_id.strip():
+            raise ValueError(f"targets[{index - 1}].id 必须是非空字符串。")
+        if case_id in seen_ids:
+            raise ValueError(f"targets manifest 包含重复 id：{case_id}")
+        seen_ids.add(case_id)
+        if type(raw_path) is not str or not raw_path.strip():
+            raise ValueError(f"targets[{index - 1}].path 必须是非空字符串。")
+        target_path = Path(raw_path).expanduser()
+        if not target_path.is_absolute():
+            target_path = manifest_path.parent / target_path
+        target_path = target_path.resolve()
+        if not target_path.is_dir():
+            raise ValueError(f"目标目录不存在：{target_path}")
+
+        target_options = copy.copy(options)
+        target_options.path = str(target_path)
+        target_options.profile = item.get("profile", options.profile)
+        target_options.diff_base = item.get("diff_base")
+        target_options.staged = item.get("staged", False)
+        target_options.files = item.get("files")
+        target_options.mode = item.get("mode", options.mode)
+        if target_options.profile is not None and type(target_options.profile) is not str:
+            raise ValueError(f"targets[{index - 1}].profile 必须是字符串或 null。")
+        if target_options.diff_base is not None and type(target_options.diff_base) is not str:
+            raise ValueError(f"targets[{index - 1}].diff_base 必须是字符串或 null。")
+        if target_options.files is not None and type(target_options.files) is not str:
+            raise ValueError(f"targets[{index - 1}].files 必须是字符串或 null。")
+        if type(target_options.staged) is not bool:
+            raise ValueError(f"targets[{index - 1}].staged 必须是布尔值。")
+        if target_options.mode not in (None, "normal", "ignore-diff", "cleanup"):
+            raise ValueError(f"targets[{index - 1}].mode 非法。")
+        target_items.append((case_id, _resolve_audit_mode(target_options)))
+
+    cpu_capacity, worker_count = _audit_batch_parallelism(len(target_items))
+    _write_cli_line(
+        f"batch audit parallelism cpu={cpu_capacity} workers={worker_count} targets={len(target_items)}"
+    )
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="rqg-audit-batch") as executor:
+        completed = list(executor.map(_scan_audit_batch_target, target_items))
+
+    results = [item[0] for item in completed]
+    report_lines = [
+        "# Repository Quality Guard — Batch Audit",
+        "",
+        f"- Targets: **{len(results)}**",
+        f"- Parallel workers: **{worker_count}** (CPU bounded)",
+        "- Isolation: each target is resolved and scanned in an independent worker process",
+        "",
+        "| Case | Status | Files | Critical | Error | Warning | Info |",
+        "|---|---|---:|---:|---:|---:|---:|",
+        *(item[1] for item in completed),
+    ]
+    unverified = sum(
+        result["audit"]["status"] != "READY_FOR_VERIFY" for result in results
+    )
+    totals = {"critical": 0, "error": 0, "warning": 0, "info": 0}
+    for result in results:
+        for severity, count in result["scan"]["summary"].items():
+            totals[severity] += count
+
+    machine_report = {
+        "schema": "repository-quality-guard/scan-report-batch-v1",
+        "summary": {
+            "targets": len(results),
+            "ready_for_verify": len(results) - unverified,
+            "unverified": unverified,
+            "findings": totals,
+            "parallelism": {"strategy": "available-cpu-cores", "workers": worker_count},
+        },
+        "results": results,
+    }
+    json_path = Path(options.json_output).expanduser().resolve()
+    markdown_path = Path(options.report_output).expanduser().resolve()
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(
+        json.dumps(machine_report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    report_lines.extend(
+        ["", f"- Ready for verify: **{len(results) - unverified}**", f"- Unverified: **{unverified}**", ""]
+    )
+    markdown_path.write_text("\n".join(report_lines), encoding="utf-8")
+    _write_cli_line(f"batch audit targets={len(results)} unverified={unverified}")
+    _write_cli_line(str(json_path))
+    _write_cli_line(str(markdown_path))
+    return REPORT_GATE_EXIT_CODE if unverified else 0
+
+
 def _run_audit(options: argparse.Namespace) -> int:
     """生成机器事实与人工语义字段分离的紧凑审计报告。"""
+    if options.targets_manifest is not None:
+        return _run_audit_batch(options)
     options = _resolve_audit_mode(options)
     target, report, _interface_diff, revision = _scan_for_workflow(options)
     report_path = _resolve_report(target.root, options.report_output)
@@ -347,6 +592,30 @@ def _run_audit(options: argparse.Namespace) -> int:
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
     )
+    if options.json_output is not None:
+        json_path = _resolve_report(target.root, options.json_output)
+        machine_report = {
+            "schema": "repository-quality-guard/scan-report-v1",
+            "target": {
+                "root": str(target.root),
+                "git_repository": report.git_repository,
+                "comparison_target": report.comparison_target,
+                "comparison_mode": report.comparison_mode,
+            },
+            "audit": {
+                "mode": options.mode,
+                "debt_mode": options.debt_mode,
+                "status": "READY_FOR_VERIFY" if not validation.issues else "UNVERIFIED",
+                "report_issues": list(validation.issues),
+            },
+            "scan": report.to_dict(),
+        }
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
+            json.dumps(machine_report, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        _write_cli_line(str(json_path))
     counts = dict.fromkeys(("critical", "error", "warning", "info"), 0)
     for finding in report.findings:
         if not finding.code.startswith("QG98"):
@@ -401,12 +670,14 @@ def _run_verify(options: argparse.Namespace) -> int:
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
     )
-    static_status = code_status(report)
     if validation.issues:
         _write_cli_line("verify REJECT：报告契约未通过", error=True)
         for issue in validation.issues:
             _write_cli_line(f"- {issue}", error=True)
         return 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
+    static_status = code_status(
+        report, additions_reviewed=validation.semantic_status == "PASS"
+    )
     if options.mode == "cleanup" and (
         any(
             f.severity in {"critical", "error", "warning"}
@@ -424,7 +695,7 @@ def _run_verify(options: argparse.Namespace) -> int:
         )
         return 1
     if static_status == "REVIEW_REQUIRED":
-        _write_cli_line("verify REVIEW_REQUIRED：静态接口/协议账本仍需人工确认。")
+        _write_cli_line("verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。")
         return REVIEW_REQUIRED_EXIT_CODE
     _write_cli_line("verify ACCEPT")
     return 0

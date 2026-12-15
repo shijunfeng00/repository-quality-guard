@@ -1,0 +1,80 @@
+{
+  "standard_aliases": {
+    "sample.py": "from typing import Mapping as M, MutableMapping as MM, TypedDict as TD\nfrom collections.abc import Mapping as A\nimport typing as t\nimport collections.abc\nimport collections.abc as abc\n\nclass Payload(TD):\n    key: int\n\nclass Derived(M):\n    pass\n\ndef typed_alias(value: M):\n    return value.get()\n\ndef abc_alias(value: A):\n    return value.get()\n\ndef generic_alias(value: M[str, int]):\n    return value.get()\n\ndef module_alias(value: t.Mapping):\n    return value.get()\n\ndef abc_module(value: collections.abc.Mapping):\n    return value.get()\n\ndef abc_module_alias(value: abc.Mapping):\n    return value.get()\n\ndef mutable_alias(value: MM):\n    return value.get()\n\ndef typed_dict_alias(value: Payload):\n    return value.get()\n\ndef inherited_alias(value: Derived):\n    return value.get()\n\ndef local_annotation(source):\n    value: M = source\n    return value.get()\n\ndef local_generic_annotation(source):\n    value: M[str, int] = source\n    return value.get()\n"
+  },
+  "typing_module_alias": {
+    "typing.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing import Mapping as M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "typing_package_alias": {
+    "typing/__init__.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing import Mapping as M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "typing_module_attribute": {
+    "typing.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "import typing as t\ndef consume(value: t.Mapping):\n    return value.get()\n"
+  },
+  "typing_package_attribute": {
+    "typing/__init__.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "import typing as t\ndef consume(value: t.Mapping):\n    return value.get()\n"
+  },
+  "collections_package_alias": {
+    "collections/__init__.py": "\"\"\"本地同名包。\"\"\"\n",
+    "collections/abc.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from collections.abc import Mapping as M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "collections_package_attribute": {
+    "collections/__init__.py": "\"\"\"本地同名包。\"\"\"\n",
+    "collections/abc.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "import collections.abc\ndef consume(value: collections.abc.Mapping):\n    return value.get()\n"
+  },
+  "extensions_module_alias": {
+    "typing_extensions.py": "class TypedDict:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing_extensions import TypedDict as TD\nclass Payload(TD):\n    key: int\ndef consume(value: Payload):\n    return value.get()\n"
+  },
+  "custom_direct_method": {
+    "sample.py": "from typing import Mapping as M\nclass Custom(M):\n    def get(self):\n        return 1\ndef consume(value: Custom):\n    return value.get()\n"
+  },
+  "foreign_import_alias": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from fake import Mapping as M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "conditional_import_rebinding": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing import Mapping as M\nimport fake\nif __name__ == 'sample':\n    M = fake.Mapping\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "receiver_rebinding": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing import Mapping as M\nimport fake\ndef consume(value: M):\n    value = fake.Mapping()\n    return value.get()\n"
+  },
+  "enclosing_type_shadow": {
+    "sample.py": "from typing import Mapping as M\ndef outer(M):\n    def consume(value: M):\n        return value.get()\n    return consume\n"
+  },
+  "module_member_rebinding": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "import typing as t\nimport fake\nt.Mapping = fake.Mapping\ndef consume(value: t.Mapping):\n    return value.get()\n"
+  },
+  "local_annotated_shadow": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from fake import Mapping\ndef consume(source):\n    value: Mapping = source\n    return value.get()\n"
+  },
+  "unrelated_function_import": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "sample.py": "from typing import Mapping as M\ndef unrelated():\n    from fake import Mapping as M\n    return M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "annotation_before_body_binding": {
+    "sample.py": "from typing import Mapping as M\ndef consume(value: M, M):\n    return value.get()\n"
+  },
+  "local_generic_rebinding": {
+    "sample.py": "class Custom:\n    def get(self):\n        return 1\ndef consume(source):\n    value: dict[str, int] = source\n    value = Custom()\n    return value.get()\n"
+  },
+  "local_module_with_nested_import": {
+    "typing.py": "class Mapping:\n    def get(self):\n        return 1\n",
+    "fake.py": "class Mapping:\n    def get(self):\n        return 2\n",
+    "sample.py": "from typing import Mapping as M\ndef unrelated():\n    from fake import Mapping as M\n    return M\ndef consume(value: M):\n    return value.get()\n"
+  },
+  "ambiguous_import_binding": {
+    "fake.py": "class Mapping:\n    def get(self):\n        return 2\n",
+    "sample.py": "from typing import Mapping as M\nfrom fake import Mapping as M\ndef consume(value: M):\n    return value.get()\n"
+  }
+}

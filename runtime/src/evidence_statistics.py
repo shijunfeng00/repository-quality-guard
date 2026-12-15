@@ -85,6 +85,11 @@ def graph_statistics(graph: dict) -> str:
     possible = len(by_kind["may_dispatch"])
     scheduled = len(by_kind["may_callback"])
     relations = Counter(edge["kind"] for edge in graph["edges"])
+    effects = graph.get("side_effects", [])
+    effect_contracts = Counter(
+        "PROVEN" if item.get("proof_status") == "PROVEN" else "UNKNOWN"
+        for item in effects
+    )
     return (
         "\n".join(
             [
@@ -106,6 +111,7 @@ def graph_statistics(graph: dict) -> str:
                 + ", ".join(
                     f"{name}={value}" for name, value in sorted(relations.items())
                 ),
+                f"类型化 API 副作用调用点：{len(effects)} · 已认证契约：{effect_contracts['PROVEN']} · UNKNOWN：{effect_contracts['UNKNOWN']}",
                 "",
                 "注：只统计已解析调用关系；类继承、字段访问和参数传导单独计数，"
                 "不强制将不相关函数并入同一连通分量；注册边只说明源码函数作为参数被引用，"

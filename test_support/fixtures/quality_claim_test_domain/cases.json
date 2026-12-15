@@ -1,0 +1,56 @@
+[
+  {
+    "id": "setdefault-historical",
+    "code": "QG012",
+    "path": "tools/tracing.py",
+    "historical": true,
+    "before": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    return payload.setdefault(key, 0)\n",
+    "after": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return payload.setdefault(key, 0)\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  },
+  {
+    "id": "setdefault-introduced",
+    "code": "QG012",
+    "path": "tools/tracing.py",
+    "historical": false,
+    "before": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    return payload[key]\n",
+    "after": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return payload.setdefault(key, 0)\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  },
+  {
+    "id": "pop-historical",
+    "code": "QG025",
+    "path": "tools/tracing.py",
+    "historical": true,
+    "before": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    return payload.pop(key, 0)\n",
+    "after": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return payload.pop(key, 0)\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  },
+  {
+    "id": "pop-introduced",
+    "code": "QG025",
+    "path": "tools/tracing.py",
+    "historical": false,
+    "before": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    return payload[key]\n",
+    "after": "\"\"\"调用方提供键值映射，具体键是否必需尚无独立合同。\"\"\"\n\n\ndef consume(payload: dict[str, int], key: str) -> int:\n    \"\"\"处理调用方指定的字段。\n\n    Args:\n        payload: 调用方持有的可变映射。\n        key: 本次操作的字段。\n\n    Returns:\n        字段对应的数值。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return payload.pop(key, 0)\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  },
+  {
+    "id": "projection-historical",
+    "code": "QG153",
+    "path": "tools/tracing.py",
+    "historical": true,
+    "before": "\"\"\"投影是否必要取决于尚未给出的生产者和消费合同。\"\"\"\n\n\ndef consume(payload):\n    \"\"\"交付调用方提供的数据。\n\n    Args:\n        payload: 来源尚未解析的对象。\n\n    Returns:\n        下游需要的数据结构。\n    \"\"\"\n    return {\"left\": payload.get(\"left\"), \"right\": payload.get(\"right\"), \"middle\": payload.get(\"middle\")}\n",
+    "after": "\"\"\"投影是否必要取决于尚未给出的生产者和消费合同。\"\"\"\n\n\ndef consume(payload):\n    \"\"\"交付调用方提供的数据。\n\n    Args:\n        payload: 来源尚未解析的对象。\n\n    Returns:\n        下游需要的数据结构。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return {\"left\": payload.get(\"left\"), \"right\": payload.get(\"right\"), \"middle\": payload.get(\"middle\")}\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  },
+  {
+    "id": "projection-introduced",
+    "code": "QG153",
+    "path": "tools/tracing.py",
+    "historical": false,
+    "before": "\"\"\"投影是否必要取决于尚未给出的生产者和消费合同。\"\"\"\n\n\ndef consume(payload):\n    \"\"\"交付调用方提供的数据。\n\n    Args:\n        payload: 来源尚未解析的对象。\n\n    Returns:\n        下游需要的数据结构。\n    \"\"\"\n    return payload\n",
+    "after": "\"\"\"投影是否必要取决于尚未给出的生产者和消费合同。\"\"\"\n\n\ndef consume(payload):\n    \"\"\"交付调用方提供的数据。\n\n    Args:\n        payload: 来源尚未解析的对象。\n\n    Returns:\n        下游需要的数据结构。\n    \"\"\"\n    # 本轮不改变测试域候选的生产门禁归属。\n    return {\"left\": payload.get(\"left\"), \"right\": payload.get(\"right\"), \"middle\": payload.get(\"middle\")}\n",
+    "oracle": "历史相同指纹保留在测试基线，不伪造新增；真实新项不进入生产 QG179 或 SEM，仍由测试基线差分辨认。"
+  }
+]

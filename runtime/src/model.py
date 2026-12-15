@@ -6,7 +6,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from .ast_utils import decorator_leaf
 from .commit_policy import DEFAULT_COMMIT_POLICY
 
 Severity = Literal["info", "warning", "error", "critical"]
@@ -163,39 +162,35 @@ class Definition:
 
     @property
     def externally_invoked(self) -> bool:
-        """
-        判断定义是否可能由框架或协议动态调用。
+        """Return whether this definition is a Python language protocol hook.
 
-        Returns:
-            命中特殊方法、访问器或框架装饰器时返回 True，否则返回 False。
+        Framework entry points and callback registrations are represented by
+        source-bound topology facts. Free-form decorator text and naming
+        conventions such as ``visit_*`` are not sufficient evidence here.
         """
-        external_markers = {
-            "callback",
-            "command",
-            "event",
-            "fixture",
-            "property",
-            "route",
-            "signal",
-            "task",
-            "validator",
+        python_protocol_methods = {
+            "__new__", "__init__", "__del__",
+            "__repr__", "__str__", "__bytes__", "__format__",
+            "__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__",
+            "__hash__", "__bool__",
+            "__getattr__", "__getattribute__", "__setattr__", "__delattr__",
+            "__dir__", "__get__", "__set__", "__delete__", "__set_name__",
+            "__init_subclass__", "__class_getitem__",
+            "__call__", "__len__", "__length_hint__",
+            "__getitem__", "__setitem__", "__delitem__", "__iter__",
+            "__next__", "__reversed__", "__contains__",
+            "__add__", "__sub__", "__mul__", "__matmul__", "__truediv__",
+            "__floordiv__", "__mod__", "__divmod__", "__pow__",
+            "__lshift__", "__rshift__", "__and__", "__xor__", "__or__",
+            "__neg__", "__pos__", "__abs__", "__invert__",
+            "__iadd__", "__isub__", "__imul__", "__imatmul__",
+            "__itruediv__", "__ifloordiv__", "__imod__", "__ipow__",
+            "__enter__", "__exit__", "__aenter__", "__aexit__",
+            "__await__", "__aiter__", "__anext__",
+            "__getstate__", "__setstate__", "__reduce__", "__reduce_ex__",
+            "__copy__", "__deepcopy__",
         }
-        if self.name.startswith("__") and self.name.endswith("__"):
-            return True
-        if self.name.startswith("visit_") and any(
-            base.endswith("NodeVisitor") for base in self.bases
-        ):
-            return True
-        if any(
-            decorator_leaf(decorator) == "abstractmethod"
-            for decorator in self.decorators
-        ):
-            return True
-        return any(
-            marker in decorator.lower()
-            for marker in external_markers
-            for decorator in self.decorators
-        )
+        return self.kind == "method" and self.name in python_protocol_methods
 
 
 @dataclass(slots=True, frozen=True)
@@ -473,6 +468,15 @@ class QualityBaseline:
     by_file: dict[str, dict[str, int]]
     finding_severities: dict[str, Severity] = field(default_factory=dict)
     semantic_review_fingerprints: dict[str, int] = field(default_factory=dict)
+    native_cpp_qg168_coverage: dict[str, str] = field(default_factory=dict)
+    nesting_by_fingerprint: dict[str, int] = field(default_factory=dict)
+
+    def nesting_increased(self, finding: Finding) -> bool:
+        """仅比较同一已超限问题的实测深度，保留跨语言稳定指纹。"""
+        if finding.code != "QG016":
+            return False
+        previous = self.nesting_by_fingerprint.get(finding.fingerprint)
+        return previous is not None and finding.evidence["max_nesting"] > previous
 
     @property
     def docstring_coverage(self) -> float:
@@ -502,7 +506,7 @@ class QualityBaseline:
         Returns:
             基线质量摘要字典。
         """
-        return {
+        result = {
             "revision": self.revision,
             "files_scanned": self.files_scanned,
             "definitions": self.definitions,
@@ -519,6 +523,30 @@ class QualityBaseline:
             "finding_severities": dict(self.finding_severities),
             "semantic_review_fingerprints": dict(self.semantic_review_fingerprints),
         }
+        if self.nesting_by_fingerprint:
+            result["nesting_by_fingerprint"] = dict(self.nesting_by_fingerprint)
+        if self.native_cpp_qg168_coverage:
+            result["native_cpp_qg168_coverage"] = dict(self.native_cpp_qg168_coverage)
+        return result
+
+
+def native_cpp_baseline_unknown(finding: Finding, baseline: QualityBaseline) -> bool:
+    """Identify authenticated C++ QG168 findings with unknown baseline coverage.
+
+    Args:
+        finding: Current finding whose native receipt identifies its source path.
+        baseline: Baseline coverage ledger for native C++ QG168 analysis.
+
+    Returns:
+        True when that same path has an UNKNOWN baseline; otherwise False.
+    """
+    receipt = finding.evidence.get("native_cpp_calls")
+    return (
+        finding.code == "QG168"
+        and isinstance(receipt, dict)
+        and receipt.get("source_path") == finding.path
+        and baseline.native_cpp_qg168_coverage.get(finding.path) == "UNKNOWN"
+    )
 
 
 @dataclass(slots=True)
@@ -550,6 +578,7 @@ class ScanReport:
     baseline_error: str = ""
     comparison_mode: str = ""
     comparison_target: str = "WORKTREE"
+    git_repository: bool = True
     quality_count_deltas: dict[str, int] = field(default_factory=dict)
     test_findings: list[Finding] = field(default_factory=list)
     test_files_scanned: int = 0
@@ -557,6 +586,29 @@ class ScanReport:
     test_baseline: QualityBaseline | None = None
     relation_graph: dict[str, Any] = field(default_factory=dict)
     multilang_summary: dict[str, Any] = field(default_factory=dict)
+    source_manifest: dict[str, Any] = field(default_factory=dict)
+
+    def is_test_path(self, path: str | Path) -> bool:
+        """按本次审计的冻结输入职责分账；旧手工报告保留既有路径合同。
+
+        Args:
+            path: 仓库相对源码路径。
+
+        Returns:
+            显式测试目录中的源码或 Profile 非阻断输入返回 True。
+        """
+        from .config import is_test_path
+
+        item = self.source_manifest.get("files", {}).get(Path(path).as_posix())
+        if item is None or item["role"] in {"missing", "non_regular"}:
+            item = (
+                self.source_manifest.get("base", {})
+                .get("files", {})
+                .get(Path(path).as_posix())
+            )
+        if item is not None:
+            return item["role"] in {"test", "nonblocking"}
+        return is_test_path(path, self.project_name)
 
     @property
     def docstring_coverage(self) -> float:
@@ -655,6 +707,7 @@ class ScanReport:
             "quality_count_deltas": dict(self.quality_count_deltas),
             "relation_graph": dict(self.relation_graph),
             "multilang_summary": dict(self.multilang_summary),
+            "source_manifest": dict(self.source_manifest),
             "test_summary": {
                 "files_scanned": self.test_files_scanned,
                 "definitions": self.test_definitions,
@@ -668,6 +721,7 @@ class ScanReport:
                 if self.test_baseline is not None
                 else None,
             },
+            "test_findings": [finding.to_dict() for finding in self.test_findings],
             "docstrings": {
                 "eligible": self.docstring_definitions,
                 "documented": self.documented_definitions,

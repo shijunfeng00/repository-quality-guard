@@ -1,0 +1,22 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "rust",
+  "projects": [
+    {
+      "case_id": "rust-qg016-nested-five",
+      "root": "projects/rust-qg016-nested-five/source",
+      "oracle": "projects/rust-qg016-nested-five/expected.json",
+      "source_sha256": {
+        "projects/rust-qg016-nested-five/source/sample.rs": "ba985a168cc94407f6801811b4daa15e568446840e4e0b62c065a3a67155527d"
+      }
+    },
+    {
+      "case_id": "rust-qg016-nested-four",
+      "root": "projects/rust-qg016-nested-four/source",
+      "oracle": "projects/rust-qg016-nested-four/expected.json",
+      "source_sha256": {
+        "projects/rust-qg016-nested-four/source/sample.rs": "bc2f0c441a1a008f8f57462ef45d8d6f38809c9460d8cfe53b634da135ea1dc6"
+      }
+    }
+  ]
+}

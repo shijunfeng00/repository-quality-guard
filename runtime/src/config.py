@@ -1,18 +1,99 @@
 from __future__ import annotations
 
 import configparser
-import tomllib
+import hashlib
+import shutil
+from functools import lru_cache
+import os
+import tempfile
 from dataclasses import dataclass, fields, replace
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+import tomllib
+
 from .commit_policy import DEFAULT_COMMIT_POLICY
 from .scoped_rule_policy import ScopedRuleDisable
 
-
 _PROFILE_NONBLOCKING_PATHS: dict[str, tuple[str, ...]] = {}
 _GENERATED_TOOL_PATTERNS = ("docs/api-reference/**", "修改说明.md")
+_PYTEST_CONFIG_SECTIONS = (
+    ("pytest.ini", "pytest"),
+    ("setup.cfg", "tool:pytest"),
+    ("tox.ini", "pytest"),
+)
+PROJECT_CONFIG_FILES = (
+    "pyproject.toml",
+    *(name for name, _section in _PYTEST_CONFIG_SECTIONS),
+)
+
+
+def runtime_cache_root() -> Path:
+    """读取运行时共享缓存的唯一配置边界。
+
+    Returns:
+        显式配置的缓存根目录，或临时目录下既有的 RQG 缓存位置。
+    """
+    if "REPO_QUALITY_GUARD_CACHE_DIR" in os.environ:
+        return Path(os.environ["REPO_QUALITY_GUARD_CACHE_DIR"])
+    return Path(tempfile.gettempdir()) / "repository-quality-guard"
+
+
+def private_cache_directory(name: str | Path) -> Path:
+    """在统一缓存根下创建并核对当前用户独占的派生事实目录。
+
+    Args:
+        name: 缓存消费者固定的命名空间及可选内容分片。
+
+    Returns:
+        已创建且仅当前用户可写的缓存目录。
+    """
+    path = runtime_cache_root() / name
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        status = path.stat()
+        if status.st_uid != os.getuid():
+            raise RuntimeError(f"运行时缓存目录不属于当前用户：{path}")
+        if status.st_mode & 0o077:
+            path.chmod(0o700)
+    return path
+
+
+def get_graph_cli_executable() -> str:
+    """定位独立的原生 Graph CLI，支持共享 Runtime 与 Skill 安装目录。
+
+    Returns:
+        显式 RQG_GRAPH_CLI 路径、已安装的 Runtime 路径或 PATH 命令名。
+    """
+    configured = os.getenv("RQG_GRAPH_CLI")
+    if configured is not None:
+        return configured
+    filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"
+    installed = Path(__file__).resolve().parents[1] / "bin" / filename
+    if installed.is_file():
+        return str(installed)
+    return "rqg-graph"
+
+
+@lru_cache(maxsize=4)
+def _graph_binary_digest(path: str, identity: tuple[int, ...]) -> str:
+    """Hash a resolved Graph binary once per immutable file identity."""
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def graph_runtime_identity() -> str:
+    """Distinguish caches from different native provider binaries or no provider."""
+    executable = shutil.which(get_graph_cli_executable())
+    if executable is None:
+        return "UNAVAILABLE"
+    path = Path(executable).resolve(strict=True)
+    stat = path.stat()
+    return _graph_binary_digest(
+        str(path),
+        (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns),
+    )
 
 
 def is_tool_generated_path(path: str | Path) -> bool:
@@ -82,7 +163,7 @@ def is_test_path(
 ) -> bool:
     """Return test-directory or Profile-defined nonblocking scope membership.
 
-    QG240 uses ``is_test_source_path`` instead: nonblocking Profile globs
+    Test contract rules use ``is_test_source_path`` instead: nonblocking Profile globs
     never certify that ordinary application files are TestUnit source files.
 
     Args:
@@ -134,11 +215,7 @@ def _pytest_config_roots(root: Path, raw: dict[str, Any]) -> tuple[str, ...]:
                 roots.extend(value)
             else:
                 raise ValueError("pytest testpaths 必须为字符串或字符串数组")
-    for filename, section in (
-        ("pytest.ini", "pytest"),
-        ("setup.cfg", "tool:pytest"),
-        ("tox.ini", "pytest"),
-    ):
+    for filename, section in _PYTEST_CONFIG_SECTIONS:
         path = root / filename
         if not path.is_file():
             continue
@@ -246,6 +323,16 @@ class GuardConfig:
         "node_modules/**",
         "migrations/**",
         "generated/**",
+        "3rd_party/**",
+        "third_party/**",
+        "target/**",
+        "**/target/**",
+        "**/__pycache__/**",
+        "__pycache__/**",
+        ".pytest_cache/**",
+        ".ruff_cache/**",
+        ".mypy_cache/**",
+        ".cache/**",
         *_GENERATED_TOOL_PATTERNS,
     )
     ignored_names: tuple[str, ...] = ("main",)

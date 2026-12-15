@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""OpenAI-compatible 多模态图片预算转换。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+
+DEFAULT_IMAGE_PRECISION_BUDGETS = {
+    "low": 280,
+    "mid": 560,
+    "high": 1120,
+}
+_GEMMA4_IMAGE_BUDGETS = frozenset({70, 140, 280, 560, 1120})
+_PIXEL_BUDGET_MODEL_TYPES = frozenset(
+    {
+        "qwen2_vl",
+        "qwen2_5_vl",
+        "qwen3_vl",
+        "qwen3_vl_moe",
+        "glm4v",
+        "glm4v_moe",
+    }
+)
+
+
+class _HFVisionConfig(BaseModel):
+    """读取视觉 token→pixel 换算所需的最小 HF 配置。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    patch_size: PositiveInt | None = None
+    spatial_merge_size: PositiveInt | None = None
+
+
+class _HFModelConfig(BaseModel):
+    """读取模型 family 与视觉几何所需的最小 HF 配置。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    architectures: list[str] = Field(default_factory=list)
+    model_type: str | None = None
+    vision_config: _HFVisionConfig | None = None
+
+
+class ImageProcessor:
+    """把统一图片预算翻译为当前模型的 vLLM processor 参数。"""
+
+    def __init__(
+        self,
+        budgets: Any = None,
+        *,
+        model_path: str = "",
+        model: str = "",
+    ) -> None:
+        """初始化图片预算与模型视觉处理配置。
+
+        Args:
+            budgets: ``llm.image_precision``；正整数表示固定预算，三项列表依次
+                表示 ``low/mid/high``。
+            model_path: 当前模型路径或 Hugging Face 模型标识。
+            model: 当前 vLLM served model 名称。
+        """
+        self.budgets = self._resolve_budgets(budgets)
+        self.model_path = model_path
+        self.model = model
+        self._family, self._pixels_per_token = self._resolve_model_profile()
+        if self._family == "gemma4":
+            unsupported = sorted(
+                budget
+                for budget in set(self.budgets.values())
+                if budget not in _GEMMA4_IMAGE_BUDGETS
+            )
+            if unsupported:
+                raise ValueError(
+                    "Gemma 4 image_precision 仅支持 70/140/280/560/1120，"
+                    f"当前包含: {unsupported}"
+                )
+
+    def has_image(self, payload: Any) -> bool:
+        """判断 OpenAI chat/completions 请求体是否包含图片输入。
+
+        Args:
+            payload: OpenAI-compatible 请求体。
+
+        Returns:
+            请求中至少包含一个图片块时返回 ``True``，否则返回 ``False``。
+        """
+        if not isinstance(payload, dict):
+            return False
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            return False
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if isinstance(content, list):
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") in {
+                        "image_url",
+                        "input_image",
+                    }:
+                        return True
+            elif isinstance(content, dict) and content.get("type") in {
+                "image_url",
+                "input_image",
+            }:
+                return True
+        return False
+
+    def startup_overrides(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """返回由 ``image_precision`` 唯一派生的 vLLM 启动期视觉参数。
+
+        Returns:
+            ``(mm_processor_kwargs, hf_overrides)``。已知视觉模型的默认预算取
+            ``low``；Gemma 4 额外按 ``high`` 预留最大视觉容量。未知模型不猜测
+            processor 协议，文本服务仍可启动，图片请求会在请求阶段明确失败。
+        """
+        if self._family is None:
+            return {}, {}
+        processor_kwargs = self._processor_kwargs(self.budgets["low"])
+        if self._family != "gemma4":
+            return processor_kwargs, {}
+        high = self.budgets["high"]
+        return processor_kwargs, {
+            "vision_config": {"default_output_length": high},
+            "vision_soft_tokens_per_image": high,
+        }
+
+    def apply_precision(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """应用请求级图片预算，并把原始图片交给 vLLM processor 处理。
+
+        ``image_precision`` 与 ``image_url.detail`` 只接受 ``low/mid/high``；未
+        指定时使用 ``low``。多图请求由于 vLLM processor kwargs 属于请求级，
+        使用本次请求中最高预算。函数不会解码、缩放或重新编码图片。
+
+        Args:
+            payload: chat/completions 请求体。
+
+        Returns:
+            移除本地扩展字段并补齐请求级 ``mm_processor_kwargs`` 的请求体。
+
+        Raises:
+            ValueError: 请求结构、图片精度或当前模型视觉预算映射无效。
+        """
+        out = dict(payload)
+        default_precision = out.pop("image_precision", None)
+        messages = out.get("messages")
+        if messages is None:
+            return out
+        if not isinstance(messages, list):
+            raise ValueError("messages 必须是列表。")
+
+        normalized_messages: list[dict[str, Any]] = []
+        requested_budgets: list[int] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                raise ValueError("messages 中的元素必须是对象。")
+
+            normalized_message = dict(message)
+            content = message.get("content")
+            if not isinstance(content, list):
+                normalized_messages.append(normalized_message)
+                continue
+
+            normalized_content: list[Any] = []
+            for block in content:
+                if not isinstance(block, dict):
+                    normalized_content.append(block)
+                    continue
+
+                normalized_block = dict(block)
+                if normalized_block.get("type") != "image_url":
+                    normalized_content.append(normalized_block)
+                    continue
+
+                image_url = normalized_block.get("image_url")
+                if isinstance(image_url, str):
+                    image_url = {"url": image_url}
+                if not isinstance(image_url, dict):
+                    normalized_content.append(normalized_block)
+                    continue
+
+                normalized_image_url = dict(image_url)
+                per_image_precision = normalized_image_url.pop("detail", None)
+                precision_value = (
+                    per_image_precision
+                    if per_image_precision is not None
+                    else default_precision
+                )
+                requested_budgets.append(self._resolve_precision(precision_value))
+                normalized_block["image_url"] = normalized_image_url
+                normalized_content.append(normalized_block)
+
+            normalized_message["content"] = normalized_content
+            normalized_messages.append(normalized_message)
+
+        out["messages"] = normalized_messages
+        if requested_budgets:
+            processor_kwargs = self._processor_kwargs(max(requested_budgets))
+            try:
+                raw_kwargs = out["mm_processor_kwargs"]
+            except KeyError:
+                merged_kwargs: dict[str, Any] = {}
+            else:
+                if not isinstance(raw_kwargs, dict):
+                    raise ValueError("mm_processor_kwargs 必须是 JSON object。")
+                merged_kwargs = dict(raw_kwargs)
+            merged_kwargs.update(processor_kwargs)
+            out["mm_processor_kwargs"] = merged_kwargs
+        return out
+
+    @staticmethod
+    def _resolve_budgets(value: Any) -> dict[str, int]:
+        """解析固定预算或 ``low/mid/high`` 三档预算。"""
+        if value is None:
+            return dict(DEFAULT_IMAGE_PRECISION_BUDGETS)
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value <= 0:
+                raise ValueError("llm.image_precision 固定预算必须大于 0。")
+            return {"low": value, "mid": value, "high": value}
+        if not isinstance(value, (list, tuple)):
+            raise TypeError("llm.image_precision 必须是正整数或长度为 3 的整数列表。")
+        if len(value) != 3:
+            raise ValueError(
+                "llm.image_precision 列表必须恰好包含 3 个整数，依次表示 low、mid、high。"
+            )
+        budgets: list[int] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, int) or isinstance(item, bool):
+                raise TypeError(
+                    f"llm.image_precision 第 {index + 1} 项不是整数: {item!r}"
+                )
+            if item <= 0:
+                raise ValueError(
+                    f"llm.image_precision 第 {index + 1} 项必须大于 0: {item}"
+                )
+            budgets.append(item)
+        if not (budgets[0] < budgets[1] < budgets[2]):
+            raise ValueError(
+                "llm.image_precision 三档必须严格递增 low < mid < high，"
+                f"当前值为: {budgets}"
+            )
+        return {"low": budgets[0], "mid": budgets[1], "high": budgets[2]}
+
+    def _resolve_precision(self, value: Any) -> int:
+        """解析单张图片的 ``low/mid/high`` 预算。"""
+        if value is None:
+            return self.budgets["low"]
+        if not isinstance(value, str):
+            raise ValueError("image_precision 仅支持 low、mid、high。")
+        normalized = value.strip().lower()
+        if normalized == "":
+            return self.budgets["low"]
+        if normalized in self.budgets:
+            return self.budgets[normalized]
+        raise ValueError(f"image_precision 仅支持 low、mid、high，当前值为: {value!r}")
+
+    def _resolve_model_profile(self) -> tuple[str | None, int | None]:
+        """从本地 HF 模型配置识别 processor 预算协议与像素换算。"""
+        descriptors = [self.model.lower(), self.model_path.lower()]
+        model_config: _HFModelConfig | None = None
+        model_path = Path(self.model_path).expanduser()
+        if not model_path.is_absolute():
+            model_path = Path(__file__).resolve().parents[1] / model_path
+        config_path = model_path / "config.json"
+        if config_path.is_file():
+            model_config = _HFModelConfig.model_validate_json(
+                config_path.read_text(encoding="utf-8")
+            )
+            descriptors.extend(name.lower() for name in model_config.architectures)
+            if model_config.model_type is not None:
+                descriptors.append(model_config.model_type.lower())
+
+        descriptor = " ".join(descriptors)
+        model_type = (
+            model_config.model_type.lower()
+            if model_config is not None and model_config.model_type is not None
+            else None
+        )
+        if model_type == "gemma4" or "gemma4" in descriptor or "gemma-4" in descriptor:
+            return "gemma4", None
+
+        pixel_family = model_type in _PIXEL_BUDGET_MODEL_TYPES or any(
+            marker in descriptor
+            for marker in (
+                "qwen2-vl",
+                "qwen2.5-vl",
+                "qwen2_5_vl",
+                "qwen3-vl",
+                "qwen3_vl",
+                "glm-4.1v",
+                "glm-4.6v",
+                "glm4v",
+            )
+        )
+        if not pixel_family:
+            return None, None
+        vision_config = model_config.vision_config if model_config is not None else None
+        if (
+            vision_config is None
+            or vision_config.patch_size is None
+            or vision_config.spatial_merge_size is None
+        ):
+            return "pixel", None
+        return (
+            "pixel",
+            (vision_config.patch_size * vision_config.spatial_merge_size) ** 2,
+        )
+
+    def _processor_kwargs(self, budget: int) -> dict[str, Any]:
+        """把统一视觉 token 预算翻译为当前模型的 processor kwargs。"""
+        if self._family == "gemma4":
+            if budget not in _GEMMA4_IMAGE_BUDGETS:
+                raise ValueError(
+                    "Gemma 4 image_precision 仅支持 70/140/280/560/1120，"
+                    f"当前值为: {budget}"
+                )
+            return {"max_soft_tokens": budget}
+        if self._family == "pixel":
+            if self._pixels_per_token is None:
+                raise ValueError(
+                    "当前 Qwen/GLM 模型缺少可验证的 vision_config.patch_size/"
+                    "spatial_merge_size，无法把 image_precision 换算为 max_pixels: "
+                    f"model={self.model or self.model_path!r}"
+                )
+            return {"max_pixels": budget * self._pixels_per_token}
+        raise ValueError(
+            "当前模型没有可验证的 image_precision 到 vLLM processor 预算映射: "
+            f"model={self.model or self.model_path!r}"
+        )

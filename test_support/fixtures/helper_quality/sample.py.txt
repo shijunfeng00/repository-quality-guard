@@ -1,0 +1,63 @@
+from contextlib import nullcontext
+
+
+def first_target(value):
+    return value + 1
+
+
+def second_target(value):
+    return value - 1
+
+
+def first(value):
+    target = first_target
+
+    def _duplicate(number):
+        a = target(number)
+        b = a + 1
+        c = b + 2
+        d = c + 3
+        e = d + 4
+        return e
+
+    return _duplicate(value)
+
+
+def second(value):
+    target = second_target
+
+    def _duplicate(number):
+        a = target(number)
+        b = a + 1
+        c = b + 2
+        d = c + 3
+        e = d + 4
+        return e
+
+    return _duplicate(value)
+
+
+def consume(value, config):
+    def _local(unused, fixed, varying, configured):
+        return fixed + varying + configured
+
+    def _captured(param):
+        def child():
+            return param
+        return child()
+
+    def _escape(unused):
+        return 1
+
+    _local(1, 7, value, config.limit)
+    _local(2, 7, value + 1, config.limit)
+    _captured(value)
+    _escape(value)
+    return _escape
+
+
+def resource_owner(value):
+    def _resource(arg):
+        with nullcontext(arg) as acquired:
+            return acquired
+    return _resource(value)

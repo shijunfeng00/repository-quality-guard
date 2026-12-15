@@ -1076,6 +1076,8 @@ def _risk_findings(
 
 def _commit_findings(text: str, report: ScanReport) -> list[Finding]:
     """Validate the commit section structurally and against Profile policy."""
+    if not report.git_repository:
+        return []
     match = report_schema.COMMIT_BLOCK.search(text)
     if match is None:
         return [_report_finding("QG984", "提交章节缺少可执行的 `git commit -m` 命令。")]

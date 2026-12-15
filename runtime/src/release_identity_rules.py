@@ -1,14 +1,7 @@
-"""Detect repository coupling to release/version identities.
+"""按明确 Profile 义务检查路径命名与版本身份文本。
 
-QG203 is intentionally narrow: it only reports release-like identity encoded in
-repository path names. A path name is a long-lived structural contract, so the
-generic policy treats it as Critical and lets the normal Git baseline decide
-whether it is historical debt or a newly introduced regression.
-
-QG205 is intentionally broad and semantic-only by default: versions, Git tags,
-commits, SHA/digests and release labels inside file contents can be legitimate
-API/protocol/dependency/schema/migration/integrity contracts. Profiles may
-promote either rule, including to an absolute BLOCKER.
+QG203/205 是项目政策，不属于默认代码质量缺陷；只有已安装或开发中
+Profile 显式配置对应 rules.levels 时，才读取该政策需要的路径、正文与 tag。
 """
 
 from __future__ import annotations
@@ -326,13 +319,14 @@ class ReleasePathIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
                 path=context.relative,
                 line=1,
                 column=1,
-                message=f"仓库路径/文件名绑定 release-like identity `{context.path_token}`。",
+                message=f"项目 Profile 的稳定路径政策命中发布标识 `{context.path_token}`。",
                 suggestion=(
                     "将当前代码、测试、fixture、artifact 或文档路径改成稳定职责/能力/领域名称；"
                     "发布身份应由 Git/release evidence 承载。"
                 ),
                 evidence={
                     "mechanism": "path-release-identity",
+                    "policy_source": "explicit-profile",
                     "token": context.path_token,
                 },
                 source=_SOURCE,
@@ -371,8 +365,8 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
                 line=first.line,
                 column=first.column,
                 message=(
-                    "文件内容包含版本、release label、Git tag、commit/SHA 或固定 digest，"
-                    "需要语义判断其是否属于稳定契约。"
+                    "项目 Profile 要求复核文件中的版本、Git tag、commit/SHA 或固定 digest，"
+                    "判断其是否属于稳定契约。"
                 ),
                 suggestion=(
                     "合法 API/协议/依赖/schema/迁移/完整性契约可以保留；若它只是项目自身"
@@ -380,6 +374,7 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
                 ),
                 evidence={
                     "mechanism": "release-identity-semantic-review",
+                    "policy_source": "explicit-profile",
                     "matches": [
                         {"kind": item.kind, "token": item.token, "line": item.line}
                         for item in context.matches[:16]
@@ -391,23 +386,29 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
         ]
 
 
-def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding, ...]:
-    """Scan structural path identity and semantic content identity.
+def release_identity_policy_codes(config: GuardConfig) -> frozenset[str]:
+    """从已加载 Profile 的明确等级声明提取有效项目政策。"""
+    return frozenset(
+        code for code, _level in config.profile_rule_levels
+        if code in {"QG203", "QG205"} and code not in config.disabled_rules
+    )
 
-    The detector is project-agnostic.  QG203 is deliberately limited to
-    path/file-name identity; QG205 records content identity for later semantic
-    adjudication.  Profile severity/semantic/blocker policy is applied by the
-    common CLI layer.
+
+def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding, ...]:
+    """执行 Profile 明确声明的路径或正文政策，复用公共等级与范围处理。
 
     Args:
-        root: Repository root or non-Git directory selected for audit.
-        config: Active scanner configuration, including explicit path excludes.
+        root: 本次审计选择的仓库或源码目录。
+        config: 已加载 Profile 等级、关闭项与排除路径的配置。
 
     Returns:
-        Stable, sorted release-identity findings for the selected repository.
+        当前明确政策选中的发现；没有声明时在读取仓库输入之前返回空元组。
     """
+    selected = release_identity_policy_codes(config)
+    if not selected:
+        return ()
     root = root.resolve()
-    git_tags = git_release_tags(root)
+    git_tags = git_release_tags(root) if "QG205" in selected else ()
     findings: list[Finding] = []
 
     for path in _repository_paths(root):
@@ -425,7 +426,7 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
             path_match = re.search(
                 r"(?i)(?:^|[/_.-])(v\d{2,}[-_.]?rc\d+)(?:$|[/_.-])", normalized
             )
-        if path_match is not None:
+        if path_match is not None and "QG203" in selected:
             path_token = path_match.group(0).strip("/_.-")
             findings.extend(
                 ReleasePathIdentityRule().evaluate(
@@ -433,13 +434,17 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
                 )
             )
 
+        if "QG205" not in selected:
+            continue
         text = _read_text(path)
         if text is None:
             continue
+        # 每个文件先筛选实际出现的 tag，保留每行首次出现的位置和重叠标签语义。
+        file_tags = tuple(tag for tag in git_tags if tag in text)
         raw_matches = [
             item
             for line_number, line in enumerate(text.splitlines(), 1)
-            for item in _line_identity_matches(line, line_number, git_tags, relative)
+            for item in _line_identity_matches(line, line_number, file_tags, relative)
         ]
         if not raw_matches:
             continue

@@ -11,12 +11,19 @@ from dataclasses import dataclass
 
 from .behavior_families import family_rows
 from .commit_policy import validate_commit_command
-from .config import is_test_path
-from .gate_status import code_status, is_absolute_blocker_finding
+from .gate_status import (
+    INTERFACE_APPROVAL_CAPABILITY,
+    code_status,
+    is_absolute_blocker_finding,
+)
 from .model import Finding, ScanReport
 from .report_contract import ReportFacts, build_report_facts
 from .report_schema import escape, front_matter
-from .semantic_review import semantic_review_candidates, semantic_review_key
+from .semantic_review import (
+    is_unresolved_quality_candidate,
+    semantic_review_candidates,
+    semantic_review_key,
+)
 from .case_purpose_review import changed_case_purposes
 
 REPORT_SCHEMA = "repository-quality-guard/audit-v18.0"
@@ -157,12 +164,19 @@ class SemanticItem:
         finding: 原始静态 finding。
         delta: 是否为相对 Git baseline 新增的语义候选。
         touched_historical: 是否为本轮触及文件中的历史候选。
+        current_without_baseline: 无基线时的当前语义责任，不属于 Delta。
     """
 
     item_id: str
     finding: Finding
     delta: bool
     touched_historical: bool
+    current_without_baseline: bool = False
+
+    @property
+    def due(self) -> bool:
+        """当前语义义务包含无 Git 基线的实仓当前输入，不将其冒充 Delta。"""
+        return self.delta or self.touched_historical or self.current_without_baseline
 
 
 @dataclass(slots=True, frozen=True)
@@ -228,6 +242,7 @@ def _semantic_items(report: ScanReport, facts: ReportFacts) -> tuple[SemanticIte
                 finding=finding,
                 delta=baseline is not None and not historical,
                 touched_historical=touched,
+                current_without_baseline=baseline is None,
             )
         )
     return tuple(sorted(items, key=lambda item: item.item_id))
@@ -326,10 +341,50 @@ def _report_digest(
     report: ScanReport, facts: ReportFacts, items: tuple[SemanticItem, ...]
 ) -> str:
     """绑定当前 Git/接口/质量/语义候选的报告事实摘要。"""
+    # 只绑定实际读取的源内容、配置和Git依赖，避免将报告自身等非源码文件
+    # 的新增枚举项当作业务源码变化。
+    views = (report.source_manifest, report.source_manifest.get("base", {}))
+    identities = [
+        {
+            "snapshot": view.get("snapshot"),
+            "selection_policy": view.get("selection_policy"),
+            "files": {
+                path: row
+                for path, row in view.get("files", {}).items()
+                if row.get("sha256") or row.get("git_object")
+            },
+        }
+        for view in views
+    ]
     payload = "\n".join(
         [
             facts.digest,
+            f"git_repository={report.git_repository}",
             code_status(report),
+            json.dumps(
+                [
+                    report.project_name,
+                    report.profile_source,
+                    sorted(report.profile_capabilities),
+                ],
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                report.relation_graph.get("interface_impacts", ()),
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            json.dumps(identities, ensure_ascii=False, sort_keys=True),
+            json.dumps(
+                [item.to_dict() for item in report.findings],
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            json.dumps(
+                [item.to_dict() for item in report.test_findings],
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
             *(
                 f"{item.item_id}:{semantic_review_key(item.finding)}:{item.delta}"
                 for item in items
@@ -357,6 +412,12 @@ def _append_metadata_and_changes(
                 [
                     f"- Profile：`{report.project_name or '通用'}`",
                     f"- Profile 来源：`{report.profile_source or '未提供'}`",
+                    "- 接口新增审批："
+                    + (
+                        "Profile 要求人工确认。"
+                        if INTERFACE_APPROVAL_CAPABILITY in report.profile_capabilities
+                        else "普通新增由源证 ADD 答卷及 Verify 闭环。"
+                    ),
                     f"- Git 基线：`{revision or 'N/A'}`",
                     (
                         f"- Accepted design baseline：Git `{revision}`（设计权威来自冻结 revision，不来自 author/committer identity）。"
@@ -376,12 +437,36 @@ def _append_metadata_and_changes(
                                 ].items()
                             )
                             + f"；multilang findings={report.multilang_summary['findings']}"
+                            + f"；能力覆盖={report.multilang_summary.get('language_coverage_verdict', 'NOT_MEASURED')}"
                         ]
                         if report.multilang_summary
                         else []
                     ),
                 ],
             ),
+            "",
+            *_auto(
+                "language_coverage",
+                [
+                    "| 语言 | 生产文件 | 测试文件 | 实际 Provider | 可证明覆盖状态 |",
+                    "|---|---:|---:|---|---|",
+                    *(
+                        f"| `{escape(str(row['language']))}` | {row['production_files']} | "
+                        f"{row['test_files']} | `{escape(str(row['provider']))}` | "
+                        f"`{escape(str(row['status']))}` |"
+                        for row in report.multilang_summary.get("language_coverage", ())
+                    ),
+                    *(
+                        ["| — | 0 | 0 | — | NO_SUPPORTED_SOURCE_OBSERVED |"]
+                        if not report.multilang_summary.get("language_coverage")
+                        else []
+                    ),
+                ],
+            ),
+            "",
+            "### 审计输入与文件职责",
+            "",
+            *_auto("source_inputs", _source_input_rows(report)),
             "",
             f"- 行为需求：{manual['行为需求']}",
             f"- 可验证场景：{manual['可验证场景']}",
@@ -397,7 +482,9 @@ def _append_metadata_and_changes(
         f"| `{escape(item.status)}` | `{escape(item.path)}` | +{item.added}/-{item.removed} |"
         for item in facts.changed_files
     )
-    if len(file_rows) == _TABLE_HEADER_ROWS:
+    if not report.git_repository:
+        file_rows.append("| N/A | 当前目录源码审计 | N/A |")
+    elif len(file_rows) == _TABLE_HEADER_ROWS:
         file_rows.append("| — | 无生产文件变化 | 0 |")
     lines.extend(_auto("changed_files", file_rows))
     change_rows = ["| Change | Kind | Symbol | Path |", "|---|---|---|---|"]
@@ -405,9 +492,11 @@ def _append_metadata_and_changes(
         change_rows.extend(
             f"| `{change.change}` | `{change.kind}` | `{escape(change.symbol)}` | `{escape(change.path)}` |"
             for change in report.interface_diff.changes
-            if not is_test_path(change.path, report.project_name)
+            if not report.is_test_path(change.path)
         )
-    if len(change_rows) == _TABLE_HEADER_ROWS:
+    if not report.git_repository:
+        change_rows.append("| N/A | — | — | — |")
+    elif len(change_rows) == _TABLE_HEADER_ROWS:
         change_rows.append("| unchanged | — | — | — |")
     lines.extend(
         [
@@ -435,7 +524,9 @@ def _append_metadata_and_changes(
             f"+{change.added} / -{change.removed} | "
             f"{', '.join(risks) if risks else '—'} |"
         )
-    if len(test_rows) == _TABLE_HEADER_ROWS:
+    if not report.git_repository:
+        test_rows.append("| — | N/A | N/A | 当前源码扫描 |")
+    elif len(test_rows) == _TABLE_HEADER_ROWS:
         test_rows.append("| — | — | 0 | 无测试文件变化 |")
     test_summary = [
         f"- 变更测试文件：{len(facts.test_changed_files)}",
@@ -443,6 +534,8 @@ def _append_metadata_and_changes(
         f"- 需要逐项回答目的审计的标准 TestCase：{sum(p.kind != 'REMOVED' for p in _test_case_purposes(report, revision))}",
         "- 尚未迁移的旧测试行为覆盖：未验证，不以接口声明数量推断 Case 数量。",
     ]
+    if not report.git_repository:
+        test_summary = ["- Git 测试变更：N/A（当前目录源码审计）"]
     lines.extend(
         [
             "### Tests 变化",
@@ -451,8 +544,70 @@ def _append_metadata_and_changes(
             "",
             *_auto("test_changed_files", test_rows),
             "",
+            "### 测试质量发现",
+            "",
+            *_auto("test_findings", _finding_rows(report.test_findings, "测试")),
+            "",
         ]
     )
+
+
+def _source_input_rows(report: ScanReport) -> list[str]:
+    """从审计持有的清单列出来源和职责，不从报告路径重新猜测。"""
+    manifest = report.source_manifest
+    if not manifest:
+        return ["- 当前手工报告未提供统一输入清单。"]
+    rows = [
+        f"- 源码根：`{escape(str(manifest['root']))}`；快照：`{escape(str(manifest['snapshot']))}`。",
+        f"- 实际受支持源码：{len(manifest['source_paths'])}；语法候选：{len(manifest['syntax_candidate_paths'])}；完整语言语义未覆盖：{len(manifest['unsupported_paths'])}。",
+        "- 下列为完整已枚举输入；排除子树和独立仓库只记录边界，未读取内容明确为 NOT_CAPTURED。",
+        "| 文件 / 边界 | 语言 | 唯一角色 | 纳入 / 排除与角色证据 | 内容身份 |",
+        "|---|---|---|---|---|",
+    ]
+    for path, item in manifest["files"].items():
+        reason = "; ".join(
+            [
+                item["selection_reason"],
+                item["role_reason"],
+                *item["excluded_by"],
+            ]
+        )
+        identity = item["sha256"] or item["git_object"] or "NOT_CAPTURED"
+        rows.append(
+            f"| `{escape(path)}` | `{escape(item['language'])}` | `{item['role']}` | "
+            f"{escape(reason)} | `{identity}` |"
+        )
+    return rows
+
+
+def _finding_rows(findings: list[Finding], domain: str) -> list[str]:
+    """公开同一份扫描事实中的完整发现；保留领域分账与未知理由。"""
+    counts = Counter(item.severity for item in findings)
+    rows = [
+        f"- {domain}发现："
+        + "；".join(
+            f"{level}={counts[level]}"
+            for level in ("critical", "error", "warning", "info")
+        ),
+        "",
+        "| Severity / Confidence | Rule | Source | Path | Symbol | Message | Suggestion | Evidence |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for finding in findings:
+        values = (
+            f"{finding.severity} / {finding.confidence}",
+            finding.code,
+            finding.source,
+            f"{finding.path}:{finding.line}:{finding.column}",
+            finding.symbol,
+            finding.message,
+            finding.suggestion,
+            json.dumps(finding.evidence, ensure_ascii=False, sort_keys=True),
+        )
+        rows.append("| " + " | ".join(escape(value) for value in values) + " |")
+    if not findings:
+        rows.append(f"| — | — | — | — | — | 无{domain}质量发现 | — | — |")
+    return rows
 
 
 def _absolute_blocker_rows(report: ScanReport) -> list[str]:
@@ -519,7 +674,8 @@ def _relation_rows(report: ScanReport) -> list[str]:
     for item in graph["interface_impacts"]:
         rows.append(
             f"| interface-impact | `{escape(str(item['path']))}:{escape(str(item['symbol']))}` | "
-            f"static_direct={item['direct_caller_count']}, static_transitive={item['transitive_dependent_count']}, static_test_files={item['affected_test_file_count']} |"
+            f"static_direct={item['direct_caller_count']}, static_transitive={item['transitive_dependent_count']}, static_test_files={item['affected_test_file_count']}; "
+            f"callers={escape(', '.join(item['direct_callers'])) or '未静态解析'} |"
         )
     for item in graph["suppressed_direct_edge_findings"]:
         path = " → ".join(str(part) for part in item["replacement_path"])
@@ -580,7 +736,7 @@ def _behavior_family_rows(report: ScanReport) -> list[str]:
 
 
 def _source_bound_witness_rows(report: ScanReport) -> list[str]:
-    """Print the actual emitted R1/R2/R3 QG evidence, excluding Graph-only facts."""
+    """Print the actual emitted source-bound QG evidence, excluding Graph-only facts."""
     rows = [
         "| Rule | Path | Source-bound QG evidence | Capability / limit |",
         "|---|---|---|---|",
@@ -633,20 +789,17 @@ def _append_static_and_additions(
         "| Kind | Source | Native command | Provider evidence |",
         "|---|---|---|---|",
     ]
-    for finding in report.findings:
-        if finding.code == "QG208":
-            evidence = finding.evidence
-            unavailable = (
-                evidence.get("unavailable_paths") or evidence.get("missing_paths") or ()
-            )
+    for field, capability in (
+        ("cpp_native_unavailable_paths", "NATIVE_CPP_SYNTAX_NOT_MEASURED"),
+        ("cpp_missing_build_paths", "MISSING_AUTHORITATIVE_CPP_TU_CONTRACT"),
+    ):
+        paths = report.multilang_summary.get(field, ())
+        if paths:
             native_rows.append(
-                f"| `QG208` | `{escape(finding.path)}:{finding.line}` | — | "
-                f"`{escape(str(evidence['capability']))}`; "
-                f"{len(unavailable)} translation units; "
-                f"`NOT_MEASURED`; "
-                f"sample={escape(', '.join(str(path) for path in unavailable[:3]))} |"
+                f"| Coverage | `{escape(paths[0])}` | — | `{capability}` "
+                f"{len(paths)} translation units, `NOT_MEASURED`, "
+                f"sample={escape(', '.join(paths[:3]))} |"
             )
-            continue
     for failure in report.multilang_summary.get("cpp_native_failures", ()):
         command = failure["command"]
         native_rows.append(
@@ -654,6 +807,27 @@ def _append_static_and_additions(
             f"`{escape(' '.join(str(arg) for arg in command)[:500])}` | "
             f"exit={failure['returncode']}; "
             f"`{escape(str(failure['stderr'])[:600])}` |"
+        )
+    for label, preparation in (
+        ("目标快照", report.multilang_summary.get("cpp_build_preparation")),
+        ("比较基线", report.multilang_summary.get("cpp_baseline_build_preparation")),
+    ):
+        if preparation is None:
+            continue
+        details = [str(preparation["status"])]
+        for key in (
+            "generator",
+            "translation_units",
+            "database_sha256",
+            "reason",
+            "returncode",
+        ):
+            if key in preparation:
+                details.append(f"{key}={preparation[key]}")
+        if "diagnostic" in preparation:
+            details.append(str(preparation["diagnostic"]).replace("\r", "")[-1200:])
+        native_rows.append(
+            f"| CMake {label} | — | — | `{escape('; '.join(details))}` |"
         )
     if len(native_rows) == _TABLE_HEADER_ROWS:
         native_rows.append("| — | — | — | 没有原生编译失败或覆盖缺口记录 |")
@@ -664,6 +838,10 @@ def _append_static_and_additions(
             *_auto("static_gate", static_rows),
             "",
             *_auto("quality_deltas", delta_rows),
+            "",
+            "### 生产发现明细（保持原严重级别与置信度）",
+            "",
+            *_auto("production_findings", _finding_rows(report.findings, "生产")),
             "",
             *_auto("current_absolute_blockers", _absolute_blocker_rows(report)),
             "",
@@ -677,7 +855,7 @@ def _append_static_and_additions(
             "",
             *_auto("behavior_families", _behavior_family_rows(report)),
             "",
-            "### R1/R2/R3 源绑定专项见证（不是新增 BUG 数）",
+            "### 源码绑定规则见证（不是新增 BUG 数）",
             "",
             "仅列 Skill 自身正式生成的 QG209/QG210/QG211/QG213/QG214/QG215/QG216；确定的 Schema 违约和条件性风险分账，条件性风险不得升级为已证实生产故障；旧 QG 单独计数，不与这些见证叠加当成独立 BUG。",
             "",
@@ -960,7 +1138,7 @@ def _append_semantic_and_questions(
     items: tuple[SemanticItem, ...],
 ) -> None:
     """Append semantic deltas, debt responsibility, test changes and architecture questions."""
-    due_items = [item for item in items if item.delta or item.touched_historical]
+    due_items = [item for item in items if item.due]
     delta_items = [item for item in due_items if item.delta]
     delta_rows = [
         "| SEM | Rule | Severity | Kind | Question | Location | Relation | Message |",
@@ -968,6 +1146,9 @@ def _append_semantic_and_questions(
     ]
     for item in due_items:
         finding = item.finding
+        message = finding.message
+        if is_unresolved_quality_candidate(finding):
+            message += " 未决义务：" + str(finding.evidence["unproven_obligation"])
         relation = (
             ", ".join(
                 f"{label}={finding.evidence[key]}"
@@ -983,7 +1164,7 @@ def _append_semantic_and_questions(
         delta_rows.append(
             f"| {item.item_id} | `{finding.code}` | `{finding.severity.upper()}` | `{finding.evidence['semantic_review_kind']}` | "
             f"`{finding.evidence.get('semantic_review_question', '')}` | `{escape(finding.path)}:{finding.line}` | "
-            f"{escape(relation)} | {escape(finding.message)} |"
+            f"{escape(relation)} | {escape(message)} |"
         )
     if len(delta_rows) == _TABLE_HEADER_ROWS:
         delta_rows.append("| — | — | — | — | — | — | — | 无本轮相关语义候选 |")
@@ -1094,6 +1275,16 @@ def _append_commit(
     items: tuple[SemanticItem, ...],
 ) -> None:
     """追加必须概括整个 patch 的可执行提交命令。"""
+    if not report.git_repository:
+        lines.extend(
+            [
+                "## 9. 提交 Commit",
+                "",
+                *_auto("commit_scope", ["- Git diff：N/A", "- Commit：N/A"]),
+                "",
+            ]
+        )
+        return
     full_patch_files = (
         *facts.changed_files,
         *facts.test_changed_files,
@@ -1132,6 +1323,50 @@ def _append_commit(
     )
 
 
+def _review_binding(digest: str, item_id: str) -> str:
+    """为当前快照的单项裁决生成可核验的证据身份。"""
+    return "RQG-EVIDENCE-" + hashlib.sha256(f"{digest}:{item_id}".encode()).hexdigest()
+
+
+def _review_evidence_rows(
+    report: ScanReport, facts: ReportFacts, items: tuple[SemanticItem, ...], digest: str
+) -> list[str]:
+    """披露 ADD 与 SEM 的完整机器证据及逐项快照绑定，不执行额外查询。"""
+    rows = ["| Item | Current evidence | Evidence binding |", "|---|---|---|"]
+    impacts = {
+        (row["path"], row["kind"], row["symbol"]): row
+        for row in report.relation_graph.get("interface_impacts", ())
+        if row["change"] == "added"
+    }
+    for item in facts.additions:
+        change = item.change
+        evidence = json.dumps(
+            {
+                "interface": change.to_dict(),
+                "static_impact": impacts.get((change.path, change.kind, change.symbol)),
+                "dynamic_or_external_callers": "UNKNOWN",
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        rows.append(
+            f"| {item.item_id} | {escape(evidence)} | `{_review_binding(digest, item.item_id)}` |"
+        )
+    for item in items:
+        if item.due:
+            evidence = json.dumps(
+                item.finding.to_dict(), ensure_ascii=False, sort_keys=True
+            )
+            rows.append(
+                f"| {item.item_id} | {escape(evidence)} | `{_review_binding(digest, item.item_id)}` |"
+            )
+    return (
+        rows
+        if len(rows) > _TABLE_HEADER_ROWS
+        else [*rows, "| — | 无本轮绑定义务 | — |"]
+    )
+
+
 def _render_compact_report(
     report: ScanReport,
     revision: str,
@@ -1140,12 +1375,15 @@ def _render_compact_report(
     items: tuple[SemanticItem, ...],
 ) -> str:
     """使用同一份不可变事实快照渲染报告。"""
+    digest = _report_digest(report, facts, items)
+    if existing and front_matter(existing).get("change_digest") != digest:
+        existing = None
     manual = _manual_values(existing)
     lines = [
         "---",
         f"report_schema: {REPORT_SCHEMA}",
         f"baseline_revision: {revision or 'N/A'}",
-        f"change_digest: {_report_digest(report, facts, items)}",
+        f"change_digest: {digest}",
         f"tool_status: {code_status(report)}",
         "final_status: PENDING_VERIFY",
         "---",
@@ -1155,6 +1393,18 @@ def _render_compact_report(
     ]
     _append_metadata_and_changes(lines, report, revision, manual, facts)
     _append_static_and_additions(lines, report, existing, facts)
+    lines.extend(
+        [
+            "### 当前证据与裁决绑定",
+            "",
+            "在 ADD/SEM 的证据栏引用对应的完整 RQG-EVIDENCE 标识，并说明真实源码及调用关系。标识只证明所引用的机器证据版本，不证明自然语言裁决正确。静态调用方为已解析样本，动态、外部及未解析入口仍为 UNKNOWN；零条静态边不证明无真实消费者。",
+            "",
+            *_auto(
+                "review_evidence", _review_evidence_rows(report, facts, items, digest)
+            ),
+            "",
+        ]
+    )
     _append_semantic_and_questions(
         lines, report, revision, existing, manual, facts, items
     )
@@ -1250,24 +1500,27 @@ def _header_and_auto_issues(
         "report_schema": REPORT_SCHEMA,
         "baseline_revision": revision or "N/A",
         "change_digest": _report_digest(report, facts, items),
+        "tool_status": code_status(report),
     }
     labels = {
         "report_schema": "报告 schema 不匹配。",
         "baseline_revision": "报告 Git baseline 已过期。",
         "change_digest": "报告 change_digest 与当前代码事实不一致，必须重新 audit。",
+        "tool_status": "报告静态门禁与当前源码不一致。",
     }
     for key, value in expected.items():
         if key not in metadata or metadata[key] != value:
             issues.append(labels[key])
     regenerated = _render_compact_report(report, revision, text, facts, items)
+    current_matches = list(AUTO_BLOCK.finditer(text))
     current_auto = {
-        match.group("name"): match.group("body") for match in AUTO_BLOCK.finditer(text)
+        match.group("name"): match.group("body") for match in current_matches
     }
     regenerated_auto = {
         match.group("name"): match.group("body")
         for match in AUTO_BLOCK.finditer(regenerated)
     }
-    if current_auto != regenerated_auto:
+    if len(current_matches) != len(current_auto) or current_auto != regenerated_auto:
         issues.append("机器自动事实区块被修改或已过期，必须重新 audit。")
     manual = _manual_values(text)
     for key in ("行为需求", "可验证场景", "设计边界与唯一所有者", "本轮非目标"):
@@ -1276,15 +1529,30 @@ def _header_and_auto_issues(
     return issues
 
 
-def _addition_issues(text: str, facts: ReportFacts) -> list[str]:
+def _addition_issues(text: str, facts: ReportFacts, digest: str) -> list[str]:
     """返回新增接口复用、所有权、减法和证据问题。"""
     issues: list[str] = []
     rows = _existing_add_rows(text)
+    matches = tuple(_ADD_ROW.finditer(text))
+    expected = {item.item_id: escape(item.change.symbol) for item in facts.additions}
+    if (
+        set(rows) != set(expected)
+        or len(matches) != len(expected)
+        or any(
+            match.group("symbol") != expected.get(match.group("id"))
+            for match in matches
+        )
+    ):
+        issues.append("ADD 裁决必须唯一且准确覆盖当前新增接口及符号。")
     for item in facts.additions:
         if item.item_id not in rows:
             issues.append(f"缺少 {item.item_id} 新增接口审判。")
             continue
         reuse, owner, necessity, evidence, status = rows[item.item_id]
+        if _review_binding(digest, item.item_id) not in evidence.split():
+            issues.append(f"{item.item_id} 缺少当前快照的证据绑定。")
+        if status == "BLOCKING":
+            issues.append(f"{item.item_id} 接口必要性尚未通过。")
         if status not in VALID_ADD_STATUS:
             issues.append(f"{item.item_id} 状态必须为 JUSTIFIED 或 BLOCKING。")
         values = (
@@ -1302,21 +1570,25 @@ def _addition_issues(text: str, facts: ReportFacts) -> list[str]:
 
 
 def _semantic_issues(
-    text: str, items: tuple[SemanticItem, ...]
+    text: str, items: tuple[SemanticItem, ...], digest: str
 ) -> tuple[list[str], bool]:
-    """Require decisions for new and touched historical semantic candidates only."""
+    """验证本轮新增、触及历史及无基线当前语义义务。"""
     issues: list[str] = []
     rows = _existing_sem_rows(text)
-    due = tuple(item for item in items if item.delta or item.touched_historical)
+    due = tuple(item for item in items if item.due)
     expected = {item.item_id for item in due}
-    if set(rows) != expected:
-        issues.append("SEM 裁决表必须恰好覆盖本轮新增与触及文件的历史语义项。")
+    if set(rows) != expected or len(tuple(_SEM_ROW.finditer(text))) != len(expected):
+        issues.append(
+            "SEM 裁决表必须恰好覆盖本轮新增、触及文件的历史语义项或无基线当前语义项。"
+        )
     blocking = False
     for item in due:
         if item.item_id not in rows:
             issues.append(f"缺少 {item.item_id} 语义裁决。")
             continue
         verdict, reason, action, evidence = rows[item.item_id]
+        if _review_binding(digest, item.item_id) not in evidence.split():
+            issues.append(f"{item.item_id} 缺少当前快照的证据绑定。")
         issues.extend(_semantic_verdict_issues(item, verdict))
         blocking = blocking or verdict == "BLOCKING"
         values = (("Reason", reason), ("Action", action), ("Evidence", evidence))
@@ -1398,7 +1670,7 @@ def _question_issues(
         blocking = blocking or status == "BLOCKING"
         if _has_placeholder(evidence) or _has_placeholder(conclusion):
             issues.append(f"{key} 证据或结论未完成。")
-    due_items = [item for item in items if item.delta or item.touched_historical]
+    due_items = [item for item in items if item.due]
     rules = {item.finding.code for item in due_items}
     q6_required = any(
         "Q6" in str(item.finding.evidence["semantic_review_question"])
@@ -1439,6 +1711,8 @@ def _question_issues(
 
 def _commit_issues(text: str, report: ScanReport) -> list[str]:
     """Validate the commit section structurally and against Profile policy."""
+    if not report.git_repository:
+        return []
     matches = list(_COMMIT_BLOCK.finditer(text))
     if len(matches) != 1:
         return ["QG984：提交章节必须且只能包含一条可执行的 `git commit -m` 命令。"]
@@ -1477,17 +1751,18 @@ def validate_compact_report(
     items = _semantic_items(report, facts)
     issues = _header_and_auto_issues(text, report, revision, facts, items)
     expected_mode = (
-        f"audit_mode: {audit_mode} # "
+        f"{audit_mode} # "
         + {
             "normal": "正常模式",
             "ignore-diff": "忽略diff模式",
             "cleanup": "强制清零模式",
         }[audit_mode]
     )
-    if expected_mode not in text.split("---", 2)[1].splitlines():
+    if front_matter(text).get("audit_mode") != expected_mode:
         issues.append("审计模式与 audit/verify 请求不一致。")
-    issues.extend(_addition_issues(text, facts))
-    semantic_issues, semantic_blocking = _semantic_issues(text, items)
+    digest = _report_digest(report, facts, items)
+    issues.extend(_addition_issues(text, facts, digest))
+    semantic_issues, semantic_blocking = _semantic_issues(text, items, digest)
     issues.extend(semantic_issues)
     issues.extend(_debt_issues(text, facts))
     purposes = _test_case_purposes(report, revision)

@@ -1,0 +1,2287 @@
+{
+  "format_version": 1,
+  "cases": [
+    {
+      "id": "REAL-RAG-TASK-REDUCTION",
+      "class": "real_bad_before_after",
+      "status": "historical_business_reduction_with_behavior_tests",
+      "repository": "rag-task-simplification",
+      "quality_question": "是否存在重复观察/取消owner和只转调的页面层，可否保持准入、并发与取消行为作减法？",
+      "oracle": "真实提交删watch_disconnect/admitted_call/extract_page，保留有界page_worker；2个Case/6个输入保护失败后准入恢复与取消不伪装部分成功。",
+      "expected_qg_behavior": "具体owner/调用链支撑冗余判断；修后不归咎已删除结构，create_task/async本身不构成豁免或罪证。",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "7831d0a51d413101b9f453617607a395ac81d74f",
+          "path": "core/infra_analysis_route.py",
+          "symbol_or_text": "async def watch_disconnect",
+          "lines": [
+            320
+          ],
+          "git_blob": "93ddd7c9ad49bf130b4aaaf9f2d5eb7e3921f633",
+          "source_sha256": "01de9a58dcbfa349083c7b375b1ee0ddad6d0824a555ce26d949fe4b3eb96508"
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "7831d0a51d413101b9f453617607a395ac81d74f",
+          "path": "doc_parser/analysis_extraction.py",
+          "symbol_or_text": "async def admitted_call",
+          "lines": [
+            287
+          ],
+          "git_blob": "a9f9d92c56cfd14fc03af6ecb32ebbfa001d42b7",
+          "source_sha256": "4216ea693bd9be863bdb2b53fc6fe47cd86725a92f33ff04aec49a7b765d4def"
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "doc_parser/analysis_extraction.py",
+          "symbol_or_text": "async def page_worker",
+          "lines": [
+            687
+          ],
+          "git_blob": "41fdace7e055bedcaa3d0730d93d416b3a8865e3",
+          "source_sha256": "9d63cf1a2af680a9f959da43c7d914e4b0f1e4dfef0cb3cb589fdc537aea88c1"
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "tests/test_analysis_task_lifecycle.py",
+          "symbol_or_text": "class AnalysisModelAdmissionRecoveryCase",
+          "lines": [
+            19
+          ],
+          "git_blob": "a031c1a81fb30cf5cfedbda492286aab441729b1",
+          "source_sha256": "d7b209d20a8187167695a543f1a17394927a71d6f4f7286713f0ee8d84865b90"
+        }
+      ],
+      "delta": {
+        "base": "7831d0a51d413101b9f453617607a395ac81d74f",
+        "head": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+        "base_tree": "fa926baf6de76d8422d8129b4943f0bb6e3bf06f",
+        "head_tree": "eeceec0ba4fcf72c7e00af58587e58a117d6a79b",
+        "diff_sha256": "d1df6a878d53719a412796d09a8549bbca2a5d10d093cc05c0794a79056330ee",
+        "changed_paths": [
+          "M\tcore/infra_analysis_route.py",
+          "M\tdoc_parser/analysis_extraction.py",
+          "A\ttests/test_analysis_task_lifecycle.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true
+      },
+      "rule_family": [
+        "QG001",
+        "redundant_abstraction"
+      ],
+      "ai_authorship": "Not established per line; real historical project change recovered.",
+      "test_change_authority": "Read-only business input, not permission to rewrite tests."
+    },
+    {
+      "id": "REAL-AGENT-RERANK-REDUCTION",
+      "class": "real_bad_before_after",
+      "status": "historical_reduction_rule_applicability_pending",
+      "repository": "agent-quality-simplification",
+      "quality_question": "Agent是否重复承担RAG已有全局重排职责，增加算法、协议和兜底？",
+      "oracle": "真实23文件变更删LLMReranker，保留RAG边界；现有测试要求不补猜缺失业务前提、复用已获证据、缺真实数据不伪造fallback。",
+      "expected_qg_behavior": "以重复职责证据决定重构，不以删行数算质量，不造项目专属rerank通用禁令。",
+      "anchors": [
+        {
+          "repository": "agent-quality-simplification",
+          "commit": "c46c1717c0901371586822907d5b487590c7ef2c",
+          "path": "core/llm_reranker.py",
+          "symbol_or_text": "class LLMReranker",
+          "lines": [
+            101,
+            111,
+            157
+          ],
+          "git_blob": "69eec1069fad783d2d26bedb6291d5d160b4ba60",
+          "source_sha256": "201acfc655438cbbdd3eb50324f9a4c58a93f0ddd936af870818f266b3bd1386"
+        },
+        {
+          "repository": "agent-quality-simplification",
+          "commit": "e181546ac6394c7db844b3709a4e53f1fdaed4fd",
+          "path": "core/retriever.py",
+          "symbol_or_text": "async def arerank",
+          "lines": [
+            424
+          ],
+          "git_blob": "d5079a2bf9e19cdc8ac4cb7e77c46973ffb61faa",
+          "source_sha256": "a75fd26af1ee910e48f52b28cdc88cb07e552b827864d9808c5b8b82da67dc6b"
+        },
+        {
+          "repository": "agent-quality-simplification",
+          "commit": "e181546ac6394c7db844b3709a4e53f1fdaed4fd",
+          "path": "tests/test_agent_convergence_contracts.py",
+          "symbol_or_text": "def test_missing_business_premise_is_not_filled_from_typical_scene",
+          "lines": [
+            13
+          ],
+          "git_blob": "b0a5b7ab69aa80d8fefdc50657612b960016d550",
+          "source_sha256": "14b98a18efff696b8a08d53f30ed8616ed6f17e4a732d67eadeeadbf593ff911"
+        }
+      ],
+      "delta": {
+        "base": "c46c1717c0901371586822907d5b487590c7ef2c",
+        "head": "e181546ac6394c7db844b3709a4e53f1fdaed4fd",
+        "base_tree": "34b2bc7836b32b5e4f7d3679257171517c1230f8",
+        "head_tree": "c7b6e3f6465b817e8c17f1848491b9aaab0be6ff",
+        "diff_sha256": "067d27d6033a8b068059b7d1a7539556f6a71e3c354e8470543ec15e2f497915",
+        "changed_paths": [
+          "M\tcore/__init__.py",
+          "M\tcore/agent_runtime/prompt_loader.py",
+          "M\tcore/agent_runtime/state.py",
+          "M\tcore/citation_grounded_summarizer.py",
+          "D\tcore/llm_reranker.py",
+          "M\tcore/planner/task_planner.py",
+          "M\tcore/retriever.py",
+          "M\tcore/skills/hazard/skill.md",
+          "M\tcore/skills/nl2sql/skill.md",
+          "M\tcore/skills/rag/skill.md",
+          "M\tcore/skills/template_writing/skill.md",
+          "M\tcore/tools/knowledge_base.py",
+          "M\tcore/tools/sub_agents.py",
+          "A\ttests/test_agent_convergence_contracts.py",
+          "A\ttests/test_agent_evidence_runtime_contracts.py",
+          "A\ttests/test_agent_evidence_semantic_contracts.py",
+          "M\ttests/test_agent_protocol_and_retrieval.py",
+          "M\ttests/test_bugfix_0001_regressions.py",
+          "D\ttests/test_bugfix_0003_reranker_selection_bounds.py",
+          "D\ttests/test_bugfix_0005_reranker_global_candidates.py",
+          "M\ttests/test_hazard_skill_contract.py",
+          "A\ttests/test_prompt_reduction_contract.py",
+          "M\tutils/tracing.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true
+      },
+      "rule_family": [
+        "duplicate_implementation",
+        "unjustified_fallback"
+      ],
+      "profile_caveat": "Historical embedded v0.19.0 differs from current profile; choose and name one fixed profile for engine comparison."
+    },
+    {
+      "id": "REAL-HY-FONT-FALLBACK",
+      "class": "real_bad_before_after",
+      "status": "historical_contract_correction_not_complete_patch_approval",
+      "repository": "hy-algorithm",
+      "quality_question": "配置指定字体，为什么猜font.ttf/系统字体并继续执行，掩盖配置问题且改变显示结果？",
+      "oracle": "真实2024-08-21提交明确只取配置/启动参数，删四种替代字体来源；README v1.3解释显示问题。",
+      "expected_qg_behavior": "暴露未经合同授权的替代来源；需区别有真实业务合同的fallback。不能称该旧补丁全部正确。",
+      "anchors": [
+        {
+          "repository": "hy-algorithm",
+          "commit": "bcce7828a209f1b5edfc158cbda9a63808f11573",
+          "path": "3rd_party/nvx/src/ComputerVision/Draw/vdcreatetextimage.hpp",
+          "symbol_or_text": "ListFont(\"/usr/share/fonts\"",
+          "lines": [
+            30
+          ],
+          "git_blob": "73901422a4b27f3b6e824a7f6b530d0d9ccb9aa3",
+          "source_sha256": "57663ba920184b6160adc7b8be742b4067582b55eab8ee50b2a57394a23519f0"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "83ae7d639dc35f462e583974e35441cda36866d2",
+          "path": "3rd_party/nvx/src/ComputerVision/Draw/vdcreatetextimage.hpp",
+          "symbol_or_text": "HY_ALGORITHM_FREETYPE_TTF",
+          "lines": [
+            27
+          ],
+          "git_blob": "1328f4c1596fd630dc5bba0430c298aa078b1a86",
+          "source_sha256": "ff40ab8723dd6d286f6840cced74a75e08ea79927882af3871b49d172d1530b0"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "77008973dfc1e32f97e7c42fb38071016555c291",
+          "path": "algorithm/src/params.cpp",
+          "symbol_or_text": "setenv(\"HY_ALGORITHM_FREETYPE_TTF\"",
+          "lines": [
+            233
+          ],
+          "git_blob": "eedffde090d03c15e88f78b9838f91f27dcb8b0c",
+          "source_sha256": "e4339fabd2014d2f3a8c9ddc895c8eff01ad939feba2385d724aee8f43451f52"
+        }
+      ],
+      "delta": {
+        "base": "bcce7828a209f1b5edfc158cbda9a63808f11573",
+        "head": "83ae7d639dc35f462e583974e35441cda36866d2",
+        "base_tree": "2f0cc9c37021772d505215fbcba71c4c9b05ca54",
+        "head_tree": "08e1593fa5c43aeb083886a4172578f7453cc6c1",
+        "diff_sha256": "ba7d2ea36c545fd549a2a7980d02c4c61e788905d35aced24a37f9bb8c2ec726",
+        "changed_paths": [
+          "M\t3rd_party/nvx/src/ComputerVision/Draw/vdcreatetextimage.hpp"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true
+      },
+      "remaining_boundary": "getenv缺失和初始化先后仍待验证，不能由fix标题推断全补丁无错。",
+      "scope_exception": "Repository-authored fork change inside 3rd_party/nvx; never exclude solely by directory.",
+      "ai_authorship": "unverified; real historical user-designated handwritten candidate, not invented AI incident."
+    },
+    {
+      "id": "LEGAL-HY-OPTIONAL-TRACK-ID",
+      "class": "legitimate_false_positive_control",
+      "status": "source_and_existing_assertions_confirmed_not_reexecuted",
+      "repository": "hy-algorithm",
+      "quality_question": "std::nullopt默认值有没有真实省略/显式调用和不同结果？",
+      "oracle": "后台insert省略ID；显式777/778保留原ID；consumer缺ID时才取query ID；既有测试核对不同结果与无匹配。",
+      "expected_qg_behavior": "不能因optional/default/条件分支本身报无意义防御；C++未覆盖应UNKNOWN/UNSUPPORTED，不可算正确negative。",
+      "anchors": [
+        {
+          "repository": "hy-algorithm",
+          "commit": "21f4d4309064451dc91e9472817282894da00723",
+          "path": "algorithm/modules/backend/license_plate/license_plate_fuzzy_matcher.hpp",
+          "symbol_or_text": "std::nullopt",
+          "lines": [
+            83
+          ],
+          "git_blob": "68ac71361da20b00d88700652d9f96fbcbbe9132",
+          "source_sha256": "c2f717ed511e717e309a58c7c5a1f794e1b60178b48cd752b834f7ad0f224d90"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "21f4d4309064451dc91e9472817282894da00723",
+          "path": "algorithm/src/backend/license_plate/license_plate_match_server.cpp",
+          "symbol_or_text": "this->_matcher->insert(license_plate, FROM_BACKEND)",
+          "lines": [
+            65
+          ],
+          "git_blob": "f42fe234b00b6f339e0011c3e61c7e1e67252275",
+          "source_sha256": "b15010426e5d8e6f6dd871f84b7924c35cfc2897c08cc6776d7331a442b8567c"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "21f4d4309064451dc91e9472817282894da00723",
+          "path": "algorithm/src/backend/license_plate/license_plate_fuzzy_matcher.cpp",
+          "symbol_or_text": "const TrackId &matched_track_id",
+          "lines": [
+            74
+          ],
+          "git_blob": "c4e034f58d1477820c525f98893c4d0b8852bc37",
+          "source_sha256": "23db1238e4ae7537f0babe920a3cec89b4aa46300aa110e96d71d8b92612caa7"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "21f4d4309064451dc91e9472817282894da00723",
+          "path": "algorithm/test_unit/backend/test_license_plate_fuzzy_matcher.cpp",
+          "symbol_or_text": "FROM_BACKEND, \"car\", 777",
+          "lines": [
+            86
+          ],
+          "git_blob": "1ba5964fa01037ab463f3c683ff2141fe6956990",
+          "source_sha256": "c915b0a61f816de9fb9c025a612717e2d9cbeaa2c54544c551e1e661ba583ab6"
+        },
+        {
+          "repository": "hy-algorithm",
+          "commit": "21f4d4309064451dc91e9472817282894da00723",
+          "path": "algorithm/test_unit/backend/test_license_plate_fuzzy_matcher.cpp",
+          "symbol_or_text": "assert_with_message(!match_result",
+          "lines": [
+            83
+          ],
+          "git_blob": "1ba5964fa01037ab463f3c683ff2141fe6956990",
+          "source_sha256": "c915b0a61f816de9fb9c025a612717e2d9cbeaa2c54544c551e1e661ba583ab6"
+        }
+      ],
+      "rule_family": [
+        "unnecessary_default",
+        "unnecessary_optional",
+        "required_field_fallback"
+      ]
+    },
+    {
+      "id": "LEGAL-SLOWJSON-DISPATCH-INTERFACE",
+      "class": "legitimate_false_positive_control",
+      "status": "local_public_interface_contract_confirmed_not_reexecuted",
+      "repository": "slowjson",
+      "quality_question": "一行模板转发有无独立类型派发合同？",
+      "oracle": "IDumpToString<Self>::dump转入Self::dump_impl；公开dumps调用DumpToString<T>::dump，偏特化决定类型支持。",
+      "expected_qg_behavior": "不能仅短/显式调用少就判冗余；可独立审查真实重复逻辑。",
+      "anchors": [
+        {
+          "repository": "slowjson",
+          "commit": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+          "path": "slowjson/dump_to_string_interface.hpp",
+          "symbol_or_text": "struct IDumpToString",
+          "lines": [
+            19
+          ],
+          "git_blob": "3f821749caf673e7f2c3551d4972de24e836640f",
+          "source_sha256": "66e8b4dcce992f274c64aa7dc75a013a7c5f78b08801ba0508eb28f8d6b6c8e2"
+        },
+        {
+          "repository": "slowjson",
+          "commit": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+          "path": "slowjson/dump.hpp",
+          "symbol_or_text": "DumpToString<T>::dump",
+          "lines": [
+            22
+          ],
+          "git_blob": "72cf556728473ed14ce28959d8fd14321c0296ba",
+          "source_sha256": "fa12f186298ffe0f2516f41c7afebcd4eeb2cf517b9fd95a5a03f4cd40cd47dc"
+        },
+        {
+          "repository": "slowjson",
+          "commit": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+          "path": "tests/test_non_copy_constructible.cpp",
+          "symbol_or_text": "void test_non_copy_constructible",
+          "lines": [
+            39
+          ],
+          "git_blob": "aa0008ddc0581289167aeb85d06ddf24a2d08dca",
+          "source_sha256": "c71235a9457878a379d7fbc40f6cdf9155a4dc59f99ff74ccf2bf64fef583fc4"
+        }
+      ],
+      "rule_family": [
+        "QG001",
+        "unnecessary_helper"
+      ]
+    },
+    {
+      "id": "LEGAL-PLATE-FRAMEWORK-HOOKS",
+      "class": "legitimate_false_positive_control",
+      "status": "framework_candidate_external_version_contract_pending",
+      "repository": "plate-recognition",
+      "quality_question": "logs=None回调和短get_config方法是否被误作零调用/薄helper？",
+      "oracle": "源码继承keras.Callback和keras.Layer，get_callbacks组装回调；实际Keras版本的公开调用/序列化契约仍待确认，不能按方法名白名单。",
+      "expected_qg_behavior": "协议身份已证时不判必要hook冗余；框架无法解析保留UNKNOWN/审查。",
+      "anchors": [
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/callbacks.py",
+          "symbol_or_text": "class WarmupExponentialDecay(Callback)",
+          "lines": [
+            8
+          ],
+          "git_blob": "c3a7ed07675525143dcc9f4736c688a7c6bee655",
+          "source_sha256": "efdfb0a65a13e5005fec043f4d80ff97f6e5a0530532a181f4ad083fd2c297cc"
+        },
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/callbacks.py",
+          "symbol_or_text": "def on_train_begin(self, logs=None)",
+          "lines": [
+            27
+          ],
+          "git_blob": "c3a7ed07675525143dcc9f4736c688a7c6bee655",
+          "source_sha256": "efdfb0a65a13e5005fec043f4d80ff97f6e5a0530532a181f4ad083fd2c297cc"
+        },
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/models/layers.py",
+          "symbol_or_text": "class PatchEmbedding(tf.keras.layers.Layer)",
+          "lines": [
+            252
+          ],
+          "git_blob": "16895ea5a56e1d5dd3b2ab4805735f6f0eaebbfb",
+          "source_sha256": "9624c07946749e96ae09eeadd4e814a0e2219ff1809cc50178fb8392a4977385"
+        },
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/models/layers.py",
+          "symbol_or_text": "def get_config(self)",
+          "lines": [
+            54,
+            123,
+            237,
+            277,
+            305,
+            345
+          ],
+          "git_blob": "16895ea5a56e1d5dd3b2ab4805735f6f0eaebbfb",
+          "source_sha256": "9624c07946749e96ae09eeadd4e814a0e2219ff1809cc50178fb8392a4977385"
+        },
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/utils.py",
+          "symbol_or_text": "def get_callbacks",
+          "lines": [
+            18
+          ],
+          "git_blob": "777c10c3a42d4a95bc70325c5a8807b7e2479aeb",
+          "source_sha256": "612be27a1c71d83ccf171e43a76600ac17636010321f790148f85975beec68e1"
+        }
+      ],
+      "rule_family": [
+        "QG001",
+        "unnecessary_default"
+      ],
+      "authorship_oracle": "Not a blanket handwritten-code exemption."
+    },
+    {
+      "id": "REAL-PLATE-EXPORT-FAILURE",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "print_and_swallow_observed_no_historical_repair_claim",
+      "repository": "plate-recognition",
+      "quality_question": "ONNX转换/写文件失败只print并正常返回，会不会让自动流程误以为成功？",
+      "oracle": "export/export_rknn均except Exception仅print，成功失败皆无显式状态；notebook存在export_rknn调用。仍须核调用方失败义务和产物验收。",
+      "expected_qg_behavior": "暴露失败传播合同疑点；若确有真假成功混淆则诊断，不能凭except语法一刀切，也不能人写免报。",
+      "anchors": [
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/onnx.py",
+          "symbol_or_text": "except Exception as e:",
+          "lines": [
+            68,
+            130
+          ],
+          "git_blob": "5f5438c418ea1eed069bfe7db23fbfd22d0b1fc8",
+          "source_sha256": "8a952829bd2105ad8901e5e5ac7fa6ea1487fd79190742ae481d71c9d8ce81d9"
+        },
+        {
+          "repository": "plate-recognition",
+          "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+          "path": "license_plate_recognizer/onnx.py",
+          "symbol_or_text": "print(f\"模型导出失败",
+          "lines": [
+            70,
+            132
+          ],
+          "git_blob": "5f5438c418ea1eed069bfe7db23fbfd22d0b1fc8",
+          "source_sha256": "8a952829bd2105ad8901e5e5ac7fa6ea1487fd79190742ae481d71c9d8ce81d9"
+        }
+      ],
+      "rule_family": [
+        "silent_error",
+        "false_success"
+      ],
+      "repair_exists": false,
+      "ai_authorship": "unverified",
+      "notebook_source": {
+        "path": "tensorflow转onnx模型.ipynb",
+        "cell_index": 3,
+        "source_line": 16,
+        "call": "export_rknn(new_model, rknn_onnx_model_path)",
+        "sha256": "a8b4619fdb487137401a07ddbf9cd5c91ba14efb18309de5a95d876ae420342b"
+      }
+    },
+    {
+      "id": "LEGAL-AGENT-MISSING-RETURN-ANNOTATION",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison",
+      "repository": "agent-0030",
+      "quality_question": "get_type_hints合法缺return，不能据Mapping身份推成required字段违约。",
+      "oracle": "实际源码与此前同输入新旧引擎对拍审阅；这里只复核source anchors。",
+      "expected_qg_behavior": "对已证合同不再给相应冗余/required误判，与其他有效问题分开。",
+      "anchors": [
+        {
+          "repository": "agent-0030",
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "self.type_hints[\"return\"] if \"return\" in self.type_hints else None",
+          "lines": [
+            567
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        }
+      ],
+      "prior_evidence": "qg-audit-comparison-review.md; no new audit in this task."
+    },
+    {
+      "id": "LEGAL-RAG-MODEL-VALIDATOR",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison",
+      "repository": "rag-task-simplification",
+      "quality_question": "Pydantic字段validator有框架消费者，不能因本仓直接调用数低判薄helper。",
+      "oracle": "实际源码与此前同输入新旧引擎对拍审阅；这里只复核source anchors。",
+      "expected_qg_behavior": "对已证合同不再给相应冗余/required误判，与其他有效问题分开。",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "llm/model_route.py",
+          "symbol_or_text": "def _freeze_capabilities",
+          "lines": [
+            109
+          ],
+          "git_blob": "bc864199bf727c0066575a11025266e1df632fa6",
+          "source_sha256": "182ff696b26f1a79c791b4d244e605b18714addf55eea8488ab08a51ac56e0d6"
+        }
+      ],
+      "prior_evidence": "qg-audit-comparison-review.md; no new audit in this task."
+    },
+    {
+      "id": "LEGAL-AGENT-SQL-CONNECT-HOOK",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison",
+      "repository": "agent-0030",
+      "quality_question": "SQLAlchemy connect事件监听初始化真实数据库状态，不能因短且无显式调用判冗余。",
+      "oracle": "实际源码与此前同输入新旧引擎对拍审阅；这里只复核source anchors。",
+      "expected_qg_behavior": "对已证合同不再给相应冗余/required误判，与其他有效问题分开。",
+      "anchors": [
+        {
+          "repository": "agent-0030",
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/history/sql_executor.py",
+          "symbol_or_text": "def _sqlite_pragmas",
+          "lines": [
+            301
+          ],
+          "git_blob": "98445a365dea50a6fd7e05f4af0349b66d90a064",
+          "source_sha256": "9dacc37ecf221a94192a04c29619c20ed61dcd7d5e09d3f902640b8e5bb1fa57"
+        }
+      ],
+      "prior_evidence": "qg-audit-comparison-review.md; no new audit in this task."
+    },
+    {
+      "id": "CONTRACT-NONE-NECESSITY-PAIR",
+      "class": "authored_requirement_boundary",
+      "status": "authored_oracles_not_historical_ai_defect",
+      "source_manifest": "/workspace/scratch/c0b03b35a49e/audit-purpose/goal-oracles/MANIFEST.json",
+      "source_manifest_sha256": "e2837a1d7fe3e892d179dee7463a9d23740d92c1ef43171c5514a278caa57b9f",
+      "cases": [
+        {
+          "case": "unused_none_default",
+          "root": "/workspace/scratch/c0b03b35a49e/audit-purpose/goal-oracles/unused_none_default",
+          "base": "78c10146a0b30c3801b51ba0c4fdc6147df5dcb3",
+          "head": "806fac957c4b59bd868a79d2e86ca9cc5291231a",
+          "base_tree": "25733ab837906a688df87f8283c15f8e6b8a9b16",
+          "head_tree": "2a96049dce9d99b7682175323f37e3776d676885",
+          "source_sha256": "761e1bb90c91573da2739f4bf2390aa44e4aec9d83f4b734392b624190917ee4",
+          "two_call_sites": [
+            "choose(41)",
+            "choose(5)"
+          ],
+          "requirement_expected_head": [
+            42,
+            6
+          ],
+          "removing_default_and_none_branch_expected": [
+            42,
+            6
+          ]
+        },
+        {
+          "case": "used_none_default",
+          "root": "/workspace/scratch/c0b03b35a49e/audit-purpose/goal-oracles/used_none_default",
+          "base": "78c10146a0b30c3801b51ba0c4fdc6147df5dcb3",
+          "head": "359b818ca5236a39b33164e0098aa880ce719630",
+          "base_tree": "25733ab837906a688df87f8283c15f8e6b8a9b16",
+          "head_tree": "6aecb6f2d0dbd90402cfe4ef71e05b8e3477097d",
+          "source_sha256": "fdc0c462d8172bd00d9b5a90e9a1da8c86c6ba487162fbd5d15c7693c40d7a0a",
+          "two_call_sites": [
+            "choose()",
+            "choose(41)"
+          ],
+          "requirement_expected_head": [
+            0,
+            42
+          ],
+          "removing_default_and_none_branch_expected": {
+            "exception": "TypeError"
+          }
+        }
+      ],
+      "quality_question": "有/无真实None调用的相反必要性，机器能否给出不同证据？",
+      "oracle": "明确业务值域预期：A去默认仍(42,6)，B去默认破坏(0,42)并TypeError。",
+      "classification_boundary": "需求合同最小模型，不能记为两起历史AI错误或两个生产准确率提升。",
+      "prior_evidence": "qg-value-domain-contract-review.md; old/current failed to distinguish, remains OPEN."
+    },
+    {
+      "id": "PROTOCOL-MAPPING-OWNER-AND-FAILURE",
+      "class": "pure_protocol_boundary",
+      "status": "existing_protocol_cases_not_business_defect_count",
+      "source_files": [
+        {
+          "path": "/workspace/scratch/c0b03b35a49e/baseline/return/source/repository-quality-guard/tests/test_mapping_fallback_contract.py",
+          "sha256": "3093b8f76562bb29678bb1a586935732b527ccbb7f14a4be7542cad7b89d0b57"
+        },
+        {
+          "path": "/workspace/scratch/c0b03b35a49e/baseline/return/source/repository-quality-guard/tests/test_native_schema_consumption.py",
+          "sha256": "838022d1f9f40e16f0fdfff6b68cdcc235b533b040523bc81666634e4175b793"
+        },
+        {
+          "path": "/workspace/scratch/c0b03b35a49e/baseline/return/source/repository-quality-guard/tests/test_native_schema_snapshot_routing.py",
+          "sha256": "7df0c9bcbb800a7006562953b26ddd045fa71dfd1844eb0339e592a13c4e4663"
+        },
+        {
+          "path": "/workspace/scratch/c0b03b35a49e/baseline/return/source/repository-quality-guard/tests/test_mapping_open_owner.py",
+          "sha256": "dc514e740ea4b056a3a7b188f518bcb5acfd49665612047a8b35018d866394cd"
+        }
+      ],
+      "quality_question": "错快照/错owner/失败provider会否使required字段误报漏报或空结果假成功？",
+      "oracle": "既有公开Audit合同与独立required/optional输入；验证结果可靠性，不是Graph字段数量。",
+      "expected_qg_behavior": "保留实际保护QG和报告正确性的最小边界；无消费者内部字段快照不计准确率验收。",
+      "classification_boundary": "不冒充历史AI坏例或R3业务完成。"
+    },
+    {
+      "class": "real_source_pending_quality_adjudication",
+      "status": "visible_local_call_binding_candidate_not_global_closed_world_proof",
+      "repository": "rag-task-simplification",
+      "snapshot_commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_path": "core/infra_parse_route.py",
+      "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481",
+      "historical_origin": {
+        "first_observed_definition_addition_on_selected_head_history": "073b4b25185978e545d0f22888dfd20de61c2870",
+        "author_date": "2026-11-10T09:07:43Z",
+        "parent": "f0d63d385097bad7c43357c5bf1a4609cd72e15b",
+        "source_anchor": {
+          "commit": "073b4b25185978e545d0f22888dfd20de61c2870",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "def update_task(",
+          "lines": [
+            224
+          ],
+          "git_blob": "5b384d36bcf0e5d360a7476c92076e2736cbad62",
+          "source_sha256": "d3b3ce1eeec3e27fc7e033a6cb8d1d9f20cc452f12988a2d0f84f3fc5782fe13"
+        },
+        "note": "真实Git历史的符号引入线索；不表示找回当时QG讨论或证明作者为AI。原提交有其他业务变化，不整批推断正确性。"
+      },
+      "visible_calls": [
+        {
+          "line": 343,
+          "end_line": 348,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'running'",
+            "progress": "progress",
+            "message": "str(payload.get('message', '解析中'))"
+          }
+        },
+        {
+          "line": 352,
+          "end_line": 357,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'running'",
+            "progress": "1",
+            "message": "f'开始解析 {filename}，enhance={enhance}，chunker={chunker}'"
+          }
+        },
+        {
+          "line": 384,
+          "end_line": 389,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'running'",
+            "progress": "98",
+            "message": "f'{filename}：解析结果整理完成'"
+          }
+        },
+        {
+          "line": 403,
+          "end_line": 410,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'done'",
+            "progress": "100",
+            "message": "'解析完成'",
+            "content": "content",
+            "chunks": "parsed_chunks"
+          }
+        },
+        {
+          "line": 412,
+          "end_line": 417,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'cancelled'",
+            "message": "'解析取消'",
+            "error": "str(exc)"
+          }
+        },
+        {
+          "line": 422,
+          "end_line": 427,
+          "positional_arguments": [
+            "index"
+          ],
+          "keyword_arguments": {
+            "status": "'failed'",
+            "message": "'解析失败'",
+            "error": "str(exc)"
+          }
+        }
+      ],
+      "binding_scope": {
+        "owner_name": "infra_parse",
+        "owner_lines": [
+          77,
+          495
+        ],
+        "definition_lines": [
+          228,
+          267
+        ],
+        "load_reference_count": 6,
+        "all_visible_name_references_are_direct_calls": true,
+        "visible_alias_or_callback_escape_count": 0,
+        "reflection_calls_in_owner": []
+      },
+      "audit_gate_boundary": "此文件不属于此前选定的业务normal变更范围；这是当前真实源码的规则校准候选，不能冒称已被该次增量门禁验收或新引擎检出。",
+      "repair_exists": false,
+      "business_code_changed_this_task": false,
+      "new_qg_rule_id": null,
+      "ai_authorship": "无逐行独立证明；真实既有AI辅助业务仓源码，不是自编模型。",
+      "proof_limits": [
+        "仅当前提交、该词法owner和可见绑定；不是Python任意动态执行的全闭域证明。",
+        "未运行正式Audit、业务行为回归或执行减法补丁。",
+        "所有callsite都显式供参只支持默认值必要性审查，不能普遍推出实参永不为None；参数值域需单独追producer与路径条件。",
+        "正式诊断应消费来源/调用绑定/可见范围和邻近合法缺省事实；不能靠参数名或此样本特判。"
+      ],
+      "id": "REAL-RAG-UNUSED-STATUS-MESSAGE-DEFAULTS",
+      "quality_question": "同一局部owner的六条调用都传非None状态/消息，为什么还保留status=None、message=None和两个无消费者的缺省分支？",
+      "candidate_parameters": [
+        "status",
+        "message"
+      ],
+      "candidate_kind": "unused_none_default_and_guard_with_visible_non_none_producers",
+      "oracle": "6个直接调用的status均为字符串常量；message分别为str(payload.get(...))、f-string或字符串常量，到达调用时都为str。没有引用逃逸。与同函数其他参数的真实省略相邻对照。",
+      "expected_qg_behavior": "给出可删除默认值/None条件的带范围候选证据；不只根据Optional注解放行，不把全部参数改成必需。正式整改需保持状态/消息更新、锁和进度单调行为。",
+      "source_to_consumer": "parse_progress/worker success/cancel/error → update_task(status,message) → task[status]/task[message] → snapshot → SSE task snapshot",
+      "neighbor_legal_optional": {
+        "omitted_counts_among_six_calls": {
+          "status": 0,
+          "message": 0,
+          "progress": 2,
+          "content": 5,
+          "chunks": 5,
+          "error": 4
+        },
+        "meaning": "异常/取消路径省略progress以保留最后进度；大部分路径省略content/chunks/error，各自存在保留旧状态或未产生结果的业务意义。"
+      },
+      "anchors": [
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "def update_task(",
+          "lines": [
+            228
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        },
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "status: Optional[str] = None",
+          "lines": [
+            230
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        },
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "message: Optional[str] = None",
+          "lines": [
+            232
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        },
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "if status is not None:",
+          "lines": [
+            255
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        },
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "if message is not None:",
+          "lines": [
+            260
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        },
+        {
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "core/infra_parse_route.py",
+          "symbol_or_text": "\"status\": task[\"status\"]",
+          "lines": [
+            215
+          ],
+          "git_blob": "dab6c328e7925a587b11c81a8bdcc0cbb8f204d7",
+          "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481"
+        }
+      ],
+      "adjudication_next_step": "先从完整owner确认这些唯一可见写入合同，再用现有请求进度/成功/取消公开行为回归验证等价削减。不能为该case新建仅按name匹配的QG。"
+    },
+    {
+      "class": "real_source_pending_quality_adjudication",
+      "status": "visible_local_call_binding_candidate_not_global_closed_world_proof",
+      "repository": "agent-0030",
+      "snapshot_commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+      "source_path": "core/tools/tools.py",
+      "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0",
+      "historical_origin": {
+        "first_observed_definition_addition_on_selected_head_history": "0006484130f8ec1a79731dea357dc95f0662603f",
+        "author_date": "2026-05-23T02:41:09+08:00",
+        "parent": "ad22ca94b76504e433ce206c2e9b7866d5fe9ba4",
+        "source_anchor": {
+          "commit": "0006484130f8ec1a79731dea357dc95f0662603f",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "def emit_debug(",
+          "lines": [
+            893
+          ],
+          "git_blob": "05ec39cc83a90a2fe1a77eaac1dc14e242481e39",
+          "source_sha256": "da2243d121db4b59648c24a729fafb7113dc1c96597b2533d3926237000d32ae"
+        },
+        "note": "真实Git历史的符号引入线索；不表示找回当时QG讨论或证明作者为AI。原提交有其他业务变化，不整批推断正确性。"
+      },
+      "visible_calls": [
+        {
+          "line": 1998,
+          "end_line": 1998,
+          "positional_arguments": [
+            "'工具决策'"
+          ],
+          "keyword_arguments": {
+            "call": "call"
+          }
+        },
+        {
+          "line": 2019,
+          "end_line": 2019,
+          "positional_arguments": [
+            "'工具结果'"
+          ],
+          "keyword_arguments": {
+            "call": "call",
+            "record": "record"
+          }
+        },
+        {
+          "line": 2050,
+          "end_line": 2050,
+          "positional_arguments": [
+            "'工具结果'"
+          ],
+          "keyword_arguments": {
+            "call": "call",
+            "record": "record"
+          }
+        },
+        {
+          "line": 2082,
+          "end_line": 2082,
+          "positional_arguments": [
+            "'工具结果'"
+          ],
+          "keyword_arguments": {
+            "call": "call",
+            "record": "record"
+          }
+        },
+        {
+          "line": 2124,
+          "end_line": 2124,
+          "positional_arguments": [
+            "'工具结果'"
+          ],
+          "keyword_arguments": {
+            "call": "call",
+            "record": "record"
+          }
+        }
+      ],
+      "binding_scope": {
+        "owner_name": "_invoke_records",
+        "owner_lines": [
+          1961,
+          2126
+        ],
+        "definition_lines": [
+          1965,
+          1988
+        ],
+        "load_reference_count": 5,
+        "all_visible_name_references_are_direct_calls": true,
+        "visible_alias_or_callback_escape_count": 0,
+        "reflection_calls_in_owner": []
+      },
+      "audit_gate_boundary": "此文件不属于此前选定的业务normal变更范围；这是当前真实源码的规则校准候选，不能冒称已被该次增量门禁验收或新引擎检出。",
+      "repair_exists": false,
+      "business_code_changed_this_task": false,
+      "new_qg_rule_id": null,
+      "ai_authorship": "无逐行独立证明；真实既有AI辅助业务仓源码，不是自编模型。",
+      "proof_limits": [
+        "仅当前提交、该词法owner和可见绑定；不是Python任意动态执行的全闭域证明。",
+        "未运行正式Audit、业务行为回归或执行减法补丁。",
+        "所有callsite都显式供参只支持默认值必要性审查，不能普遍推出实参永不为None；参数值域需单独追producer与路径条件。",
+        "正式诊断应消费来源/调用绑定/可见范围和邻近合法缺省事实；不能靠参数名或此样本特判。"
+      ],
+      "id": "REAL-AGENT-UNUSED-DEBUG-CALL-DEFAULT",
+      "quality_question": "emit_debug的五条调用都提供已经被读取键的call，为什么仍声明call: Json|None=None？相邻record=None却有真实省略与消费。",
+      "candidate_parameters": [
+        "call"
+      ],
+      "candidate_kind": "unused_none_default_with_required_visible_call_value",
+      "oracle": "Tools.calls构造dict列表，_invoke_records遍历并先读取name/arguments/call_id，再传call=call；aborted路径也先读取call键。五条局部直接调用全部供参，未见该函数作为值逃逸。",
+      "expected_qg_behavior": "指出call默认/可空声明缺乏本owner真实消费者的候选；保留有意义的record缺省。此处没有call is None条件，不能声称已删除不存在的分支。",
+      "source_to_consumer": "Tools.calls(payload) → for call in calls / aborted_calls → required key reads → emit_debug(call=call) → payload[call] → stream.debug_agent_state",
+      "neighbor_legal_optional": {
+        "parameter": "record",
+        "omitted_count": 1,
+        "explicit_count": 4,
+        "meaning": "工具决策事件省略record；四个结果路径传真实record，内部record is not None决定是否构造结果摘要。"
+      },
+      "anchors": [
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "def emit_debug(",
+          "lines": [
+            1965
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "event: str, call: Json | None = None, record: Json | None = None",
+          "lines": [
+            1966
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "call = {\"name\": name, \"arguments\": arguments, \"call_id\": call_id}",
+          "lines": [
+            1953
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "calls = self.calls(payload)",
+          "lines": [
+            1581,
+            1990
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "emit_debug(\"工具决策\", call=call)",
+          "lines": [
+            1998
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "\"call\": call,",
+          "lines": [
+            1707,
+            1806,
+            1983
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        },
+        {
+          "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+          "path": "core/tools/tools.py",
+          "symbol_or_text": "if record is not None:",
+          "lines": [
+            1971
+          ],
+          "git_blob": "2dff1f89b84ae6bc7db044ac9ac9cdac4380f84d",
+          "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0"
+        }
+      ],
+      "adjudication_next_step": "核工具决策/成功/失败/批次中断的现有debug公开载荷保持不变；收紧call参数不能改变record可缺语义，也不能一并去掉真实stream/state缺省。"
+    },
+    {
+      "id": "REAL-RAG-CHUNK-IDENTITY-FALLBACK",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "检索身份本来由谁产生？为什么缺字段/错误类型后随便补成-1或原字符串，并让下游过滤丢证据？",
+      "oracle": "Recovered literal -1 and raw-value fallback, actual producer keys, projected fields and downstream filtering. No archived live response or original chat was recovered.",
+      "expected_qg_behavior": "QG004 with authenticated required-key ownership; QG007 for broad default-on-failure; typed catch in _chunk_key is QG023 review. Evidence must name producer and the concrete downstream loss. 修后：No fallback finding for direct reads or explicit identity rejection. Does not certify remaining code or other behaviors.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/engine.py",
+          "symbol_or_text": "OpenSearchEngine._source_fields",
+          "lines": [
+            561
+          ],
+          "end_line": 572,
+          "git_blob": "53848c746e130cce3155546dc9b4e4289f73ba75",
+          "source_sha256": "deb2f835f5f36c38688c69bf0875a14d4afe0ba59687964e36581be485a8038e",
+          "anchor_id": "chunk_source_projection_before",
+          "excerpt_artifact": "source-excerpts/chunk_source_projection_before.txt",
+          "excerpt_sha256": "29c5c3833b6dcc4b94a3f0aa4fd2f653d2c586f0240483c3588077a98c18a44a",
+          "purpose": "Actual request projection includes chunk_id before the fix."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/engine.py",
+          "symbol_or_text": "OpenSearchEngine._source_fields",
+          "lines": [
+            630
+          ],
+          "end_line": 643,
+          "git_blob": "784674b763ce713801b861648d97c0b7d81ba651",
+          "source_sha256": "def335671b65009189d2da4a38e71bc0e469f2933659c096ebead106a2319b98",
+          "anchor_id": "chunk_source_projection_after",
+          "excerpt_artifact": "source-excerpts/chunk_source_projection_after.txt",
+          "excerpt_sha256": "6bbcda0b2233357fab6f752d25a10127a9104ac5aec59606398091ca7e9bdbbc",
+          "purpose": "Projection still includes chunk_id; this was not an omitted projection fix."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "Mention.to_json / Triple.to_json",
+          "lines": [
+            95
+          ],
+          "end_line": 133,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "extraction_identity_schema",
+          "excerpt_artifact": "source-excerpts/extraction_identity_schema.txt",
+          "excerpt_sha256": "ca5f5b9640f57ce5dc5d7559323b7973d4a693ec5e9cf6e154ab74d8e17d1601",
+          "purpose": "Both concrete extraction outputs structurally emit chunk_id; the triple wrapper itself also contains a redundant/possibly masking fallback."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.ingest_from_bulk_ndjson",
+          "lines": [
+            194
+          ],
+          "end_line": 265,
+          "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+          "source_sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
+          "anchor_id": "kg_index_producer_before",
+          "excerpt_artifact": "source-excerpts/kg_index_producer_before.txt",
+          "excerpt_sha256": "108c7bce104fb5dc9d01fe1b98f9ac1815fd62b4533ac67b8824cdd058992031",
+          "purpose": "Internal extraction records become stored mention/triple documents; both explicitly contain chunk_id."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.search_triples_by_nodes",
+          "lines": [
+            373
+          ],
+          "end_line": 402,
+          "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+          "source_sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
+          "anchor_id": "triple_request_before",
+          "excerpt_artifact": "source-excerpts/triple_request_before.txt",
+          "excerpt_sha256": "9f620112e95bbfc17df58cf3818d8bef067d2d700d4ecccc66f642c56a586931",
+          "purpose": "OpenSearch triple request explicitly projects chunk_id and returns hits.hits."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.graph_candidates",
+          "lines": [
+            567
+          ],
+          "end_line": 688,
+          "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+          "source_sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
+          "anchor_id": "chunk_candidate_consumer_before",
+          "excerpt_artifact": "source-excerpts/chunk_candidate_consumer_before.txt",
+          "excerpt_sha256": "f6a6f61e5cf4ab0c5f43b3d2389de1dd858d5eb863325d0381c69850bf194fba",
+          "purpose": "Invalid/missing identity becomes -1 and is filtered from evidence or assigned zero score."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.ingest_from_bulk_ndjson",
+          "lines": [
+            186
+          ],
+          "end_line": 254,
+          "git_blob": "3e77d4fb1cb23cdfc11da1f3b91d4cac4a4cd560",
+          "source_sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887",
+          "anchor_id": "kg_index_producer_after",
+          "excerpt_artifact": "source-excerpts/kg_index_producer_after.txt",
+          "excerpt_sha256": "e84b5f33aaef63258f3da341d4264539a3ef374ef20057a00fc108fa53abb5e3",
+          "purpose": "Missing required extraction keys no longer become -1."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.graph_candidates",
+          "lines": [
+            578
+          ],
+          "end_line": 688,
+          "git_blob": "3e77d4fb1cb23cdfc11da1f3b91d4cac4a4cd560",
+          "source_sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887",
+          "anchor_id": "chunk_candidate_consumer_after",
+          "excerpt_artifact": "source-excerpts/chunk_candidate_consumer_after.txt",
+          "excerpt_sha256": "d9b7b174695229dd4a3708201411c4a6d9ce7b40f03405e2af034c6e7e06dd17",
+          "purpose": "Direct required-field reads replace fabricated identities; still not certification of the entire algorithm."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "34686c47dab24ee404f7a4486e066013eb550662",
+          "path": "engine/query/service.py",
+          "symbol_or_text": "_chunk_key",
+          "lines": [
+            77
+          ],
+          "end_line": 82,
+          "git_blob": "205894068193c349ce4acba727c933efad1589af",
+          "source_sha256": "bd6fa09f58558f82be6b8673bef4232047c6e8a38e77427562bfabb089468bff",
+          "anchor_id": "chunk_key_before",
+          "excerpt_artifact": "source-excerpts/chunk_key_before.txt",
+          "excerpt_sha256": "2766a7c0f648141ffa99313c6bf6ea2d6bb0fd6a440a68443755eb2ede9504a0",
+          "purpose": "Failed int conversion silently falls back to raw identity."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "edad51ba6279bf89d564d3ae3040f69cb50f1058",
+          "path": "engine/query/service.py",
+          "symbol_or_text": "_chunk_key",
+          "lines": [
+            77
+          ],
+          "end_line": 83,
+          "git_blob": "f6d7fa097b8aafa8d40b19fb51aaa138a3fc656a",
+          "source_sha256": "23642dddf43fbfed6ad6284eb3ef6a8de93f083a6a80df295d46dacdbc6b1b84",
+          "anchor_id": "chunk_key_after",
+          "excerpt_artifact": "source-excerpts/chunk_key_after.txt",
+          "excerpt_sha256": "7e6e60a9611cd232e7e5b9408f071ac98827b2adb29be7801c517b292f5e526f",
+          "purpose": "Requires nonempty doc_id and true integer chunk_id (rejecting bool)."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "engine/query/service.py",
+          "symbol_or_text": "ClauseFuseQuery._hydrate_candidate_plan",
+          "lines": [
+            643
+          ],
+          "end_line": 701,
+          "git_blob": "9cda624a7f44f2b1f7cfdc5eea2cba111ea21545",
+          "source_sha256": "f585e281cdd8458d1ab3fe55301c80ddb0f73cbd983b353d898e8f411cb45773",
+          "anchor_id": "current_parent_identity",
+          "excerpt_artifact": "source-excerpts/current_parent_identity.txt",
+          "excerpt_sha256": "37bf717f615da4a84951741943c58a13322de10ce0f8ebabd3892602df51a079",
+          "purpose": "Validates concrete source doc_id/chunk_id before putting source in parents."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "engine/query/file_query.py",
+          "symbol_or_text": "FileQuery._evidence_from_plan",
+          "lines": [
+            427
+          ],
+          "end_line": 461,
+          "git_blob": "cc71f2793d954e1f45619dc276f89e4e34e3426f",
+          "source_sha256": "3ccbe71dd3ca5f3a507c136c276e5abb041d24cf38bd8ef3de96909bb90336d0",
+          "anchor_id": "current_evidence_consumer",
+          "excerpt_artifact": "source-excerpts/current_evidence_consumer.txt",
+          "excerpt_sha256": "b706f72744ac9de859f34ee491d5effc54ba01fd42d0560e9460e1e91eaf8b55",
+          "purpose": "Reads previously populated parent mapping with get(chunk_id), producing a genuine pending candidate."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph._first_standard_in_text",
+          "lines": [
+            324
+          ],
+          "end_line": 329,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "local_non_index_sentinel",
+          "excerpt_artifact": "source-excerpts/local_non_index_sentinel.txt",
+          "excerpt_sha256": "3ed98a0a363ca50e3c28b429bc8bb650b2189a9da09bd1af449849f802ecdf56",
+          "purpose": "A separate local extraction uses -1 only to derive a canonical standard ID; value -1 alone is not evidence of an invalid indexed identity."
+        }
+      ],
+      "rule_family": [
+        "QG003",
+        "QG004",
+        "QG007",
+        "QG023",
+        "required_field_fallback",
+        "identity_loss"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+      "snapshot_parent": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "User remembered this exact incident",
+        "OpenSearch inherently lacks chunk_id",
+        "Any historical request actually returned malformed identity",
+        "Full current caller closure",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-CHUNK-IDENTITY-FALLBACK",
+      "repair_exists": true,
+      "delta": {
+        "base": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+        "head": "9574a5f556063609b5e024573c4d3f624c23e756",
+        "base_tree": "7e14a667ca68bbefac645faaf735c2fa837fd6b7",
+        "head_tree": "c249eb6afe931acc1a1d74e08c5ca7b49be5a878",
+        "diff_sha256": "0d866fdcf27692893126cb336d9e56ba56623cf717a28c9697477b920bea9a39",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tengine/engine.py",
+          "M\tengine/knowledge_graph.py",
+          "M\tengine/knowledge_graph_query.py",
+          "M\tengine/utils.py",
+          "M\tfrontend/index.html",
+          "M\tserver.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "8b3ae713336554c64a592d4bc9b230caa200973c",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/identity_and_failure_cleanup.diff",
+        "scoped_original_patch_sha256": "6c560d204ef01c28a3dbffe97c3dcc08aaebe2213e5d0deabe77caf078d90ee4",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "supplemental_deltas": [
+        {
+          "base": "34686c47dab24ee404f7a4486e066013eb550662",
+          "head": "edad51ba6279bf89d564d3ae3040f69cb50f1058",
+          "base_tree": "a98fa313488065b7786da90413aeded7765f28e8",
+          "head_tree": "72e6cccd5297a2f1b6cf9b0cc9d76d8dec84f5a3",
+          "diff_sha256": "2a46b11074a3c15b7afa8439dc574f45743743183e668cb5d2942e9c9597a99e",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tREADME.md",
+            "M\tcore/server.py",
+            "M\tdoc_parser/segment_builder.py",
+            "M\tengine/engine.py",
+            "M\tengine/query/service.py",
+            "D\texperimental/README.md",
+            "D\texperimental/__init__.py",
+            "D\texperimental/_benchmark.py",
+            "D\texperimental/benchmark.py",
+            "D\texperimental/dataset.py",
+            "D\texperimental/evaluation.py",
+            "D\texperimental/fixtures/september_2026_current_155.json",
+            "D\texperimental/retrieval.py",
+            "D\texperimental/run_september_2026.sh",
+            "D\texperimental/snapshot_stage.py",
+            "D\texperimental/tests/__init__.py",
+            "D\texperimental/tests/test_september.py",
+            "M\tllm/transport.py",
+            "D\trun_september_2026.sh",
+            "M\tscripts/rebuild_index.py",
+            "M\ttests/test_clause_fuse_batch_query.py",
+            "M\ttests/test_contextual_v2_rebuild_contract.py",
+            "M\ttests/test_runtime_v2_replace.py"
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "f5a5b9c9886f9ce4c49cbccf413d6717e0eb1394",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/chunk_key_validation.diff",
+          "scoped_original_patch_sha256": "dd0663e91f66a55971d6d276d77e661af02f4fc4fe0565e2d52e85153922c13d",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+        }
+      ],
+      "replay_observation": {
+        "status": "EXECUTED_DIAGNOSTIC_ONLY",
+        "script": "probe_real_incidents.py",
+        "script_sha256": "2598326fd3ddcfca9e9b7b10f55cd18e2f5f75c3e7bd1053f73552730c5cfa64",
+        "observations": "PROBE-OBSERVATIONS.json",
+        "observations_sha256": "0eaee1ac793d35722e5354c6222b0e9a4393b5c4b4e3f6f84c19b288ec51cbcf",
+        "json_sections": [
+          "chunk_identity"
+        ],
+        "implementation": "Unchanged recovered function definitions; dedentation only; source SHA256 checked at load.",
+        "inputs": "New constructed diagnostic inputs and explicit local adapters; NOT historical production responses.",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      },
+      "current_candidate": {
+        "status": "candidate",
+        "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+        "claim": "FileQuery._evidence_from_plan uses source.get(chunk_id) after _hydrate_candidate_plan validates identity; requires completion of mutation/alias and caller coverage before hard QG003.",
+        "anchors": [
+          "current_parent_identity",
+          "current_evidence_consumer"
+        ],
+        "audit_status": "NOT_RUN",
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "REAL-RAG-GUARDED-CHUNK-DEFAULT",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "上游已检查chunk_id才yield，消费端为什么还使用缺省-1？坏记录为何被静默丢弃？",
+      "oracle": "Reader checks chunk_id in obj before yield; forward materializes these dicts, calls the concrete read-only _guess_doc_standard_id, then iterates and get(chunk_id,-1). Presence is established for the concrete owner, not guessed from a type name; arbitrary subclass overrides remain open.",
+      "expected_qg_behavior": "Redundant default review based on the actual producer guarantee. Missing key in the old reader itself is silently discarded and should be reviewed independently as lost input. 修后：Direct read and explicit schema failure replace the redundant fallback/discard path. 当前边界：MappingAccessRule currently exempts established_key_guard. This is not the same as a reachable required-key violation; do not claim QG004 currently covers it or force an error solely for get syntax.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph._iter_bulk_sources",
+          "lines": [
+            266
+          ],
+          "end_line": 289,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "bulk_reader_before",
+          "excerpt_artifact": "source-excerpts/bulk_reader_before.txt",
+          "excerpt_sha256": "ce5da2c5fbf7eadbc2cc4be4b56f104b7c61a94bac2809ae48bf00f211336339",
+          "purpose": "Yield is guarded by isinstance(dict), a content key, and chunk_id presence; malformed JSON silently continues."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph.forward",
+          "lines": [
+            198
+          ],
+          "end_line": 224,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "bulk_forward_before",
+          "excerpt_artifact": "source-excerpts/bulk_forward_before.txt",
+          "excerpt_sha256": "e093a198bf194c999a4d96645993eec977f185592b0110b8a5b8b89adef304bf",
+          "purpose": "Consumes only yielded records, then unnecessarily supplies chunk_id=-1 fallback."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph._guess_doc_standard_id",
+          "lines": [
+            301
+          ],
+          "end_line": 322,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "bulk_intermediate_owner",
+          "excerpt_artifact": "source-excerpts/bulk_intermediate_owner.txt",
+          "excerpt_sha256": "11261cead242235cd4e1453881c03bb1251fd9b719537b36f1afb4838140cc7a",
+          "purpose": "Intermediate concrete method reads source metadata/text, not chunk_id writes; open subclass overrides are not proven."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph._pick_content_text",
+          "lines": [
+            292
+          ],
+          "end_line": 297,
+          "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+          "source_sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+          "anchor_id": "bulk_intermediate_text",
+          "excerpt_artifact": "source-excerpts/bulk_intermediate_text.txt",
+          "excerpt_sha256": "c37e0869cbb9607d9496917cc384b4aeb801fb337ee11ee0b3ef265c8b38b68e",
+          "purpose": "Intermediate source text accessor is read-only; no deletion of the established identity key."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph._iter_bulk_sources",
+          "lines": [
+            199
+          ],
+          "end_line": 228,
+          "git_blob": "84992a03bbe888b33694f745a2e9c4bd4716442d",
+          "source_sha256": "5ad07aeb1dcdc2d48522aec5f30918e68c2973d809830800a71d8322c792e987",
+          "anchor_id": "bulk_reader_after",
+          "excerpt_artifact": "source-excerpts/bulk_reader_after.txt",
+          "excerpt_sha256": "b42674391a9a4187f39832f638b7f99dfcbbacfd9243995467459e0671864d85",
+          "purpose": "Broken source schema raises explicitly; valid records are yielded."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph.py",
+          "symbol_or_text": "TraditionalKnowledgeGraph.forward",
+          "lines": [
+            145
+          ],
+          "end_line": 166,
+          "git_blob": "84992a03bbe888b33694f745a2e9c4bd4716442d",
+          "source_sha256": "5ad07aeb1dcdc2d48522aec5f30918e68c2973d809830800a71d8322c792e987",
+          "anchor_id": "bulk_forward_after",
+          "excerpt_artifact": "source-excerpts/bulk_forward_after.txt",
+          "excerpt_sha256": "34a0d25195bed7cdba6665cc3f782ba21fafed96d74204e03b5bb9591544d1af",
+          "purpose": "Consumes the guaranteed key with a direct subscript."
+        }
+      ],
+      "rule_family": [
+        "redundant_default_after_producer_guard",
+        "silent_input_loss"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+      "snapshot_parent": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "All arbitrary external mapping accesses are invalid",
+        "Original live malformed NDJSON exists in archive",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-GUARDED-CHUNK-DEFAULT",
+      "repair_exists": true,
+      "delta": {
+        "base": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+        "head": "9574a5f556063609b5e024573c4d3f624c23e756",
+        "base_tree": "7e14a667ca68bbefac645faaf735c2fa837fd6b7",
+        "head_tree": "c249eb6afe931acc1a1d74e08c5ca7b49be5a878",
+        "diff_sha256": "0d866fdcf27692893126cb336d9e56ba56623cf717a28c9697477b920bea9a39",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tengine/engine.py",
+          "M\tengine/knowledge_graph.py",
+          "M\tengine/knowledge_graph_query.py",
+          "M\tengine/utils.py",
+          "M\tfrontend/index.html",
+          "M\tserver.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "8b3ae713336554c64a592d4bc9b230caa200973c",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/identity_and_failure_cleanup.diff",
+        "scoped_original_patch_sha256": "6c560d204ef01c28a3dbffe97c3dcc08aaebe2213e5d0deabe77caf078d90ee4",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "EXECUTED_DIAGNOSTIC_ONLY",
+        "script": "probe_real_incidents.py",
+        "script_sha256": "2598326fd3ddcfca9e9b7b10f55cd18e2f5f75c3e7bd1053f73552730c5cfa64",
+        "observations": "PROBE-OBSERVATIONS.json",
+        "observations_sha256": "0eaee1ac793d35722e5354c6222b0e9a4393b5c4b4e3f6f84c19b288ec51cbcf",
+        "json_sections": [
+          "bulk_reader"
+        ],
+        "implementation": "Unchanged recovered function definitions; dedentation only; source SHA256 checked at load.",
+        "inputs": "New constructed diagnostic inputs and explicit local adapters; NOT historical production responses.",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "REAL-RAG-REFRESH-ERROR-LOST",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "刷新失败被except-pass吞掉后仍记录ingest完成，调用方如何得知未完成的操作？",
+      "oracle": "Actual non-HTTP exception is pass-discarded before a completion log; historical change propagates it.",
+      "expected_qg_behavior": "One failure-loss issue owned by QG007; QG215 is overlapping supporting evidence, not a second independent defect. 修后：No failure-loss finding when the refresh failure propagates.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.ingest_from_bulk_ndjson",
+          "lines": [
+            264
+          ],
+          "end_line": 284,
+          "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+          "source_sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
+          "anchor_id": "refresh_suppression_before",
+          "excerpt_artifact": "source-excerpts/refresh_suppression_before.txt",
+          "excerpt_sha256": "17d147de67268ba4e391c6b314ca9698b1b5965efa2298db8950d655464420d3",
+          "purpose": "Non-HTTP refresh exception is discarded, then completion is logged."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.ingest_from_bulk_ndjson",
+          "lines": [
+            248
+          ],
+          "end_line": 265,
+          "git_blob": "3e77d4fb1cb23cdfc11da1f3b91d4cac4a4cd560",
+          "source_sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887",
+          "anchor_id": "refresh_suppression_after",
+          "excerpt_artifact": "source-excerpts/refresh_suppression_after.txt",
+          "excerpt_sha256": "afda41488b6f26139c04144752e45a0e4b08a2d77e6c03793a345855bd47e05f",
+          "purpose": "Refresh failure escapes instead of logging successful completion."
+        }
+      ],
+      "rule_family": [
+        "QG007",
+        "QG215",
+        "silent_error",
+        "false_success"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+      "snapshot_parent": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "Historical production refresh failure trace",
+        "Every best-effort cleanup must propagate",
+        "A completion log alone guarantees fresh search visibility",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-REFRESH-ERROR-LOST",
+      "repair_exists": true,
+      "delta": {
+        "base": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+        "head": "9574a5f556063609b5e024573c4d3f624c23e756",
+        "base_tree": "7e14a667ca68bbefac645faaf735c2fa837fd6b7",
+        "head_tree": "c249eb6afe931acc1a1d74e08c5ca7b49be5a878",
+        "diff_sha256": "0d866fdcf27692893126cb336d9e56ba56623cf717a28c9697477b920bea9a39",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tengine/engine.py",
+          "M\tengine/knowledge_graph.py",
+          "M\tengine/knowledge_graph_query.py",
+          "M\tengine/utils.py",
+          "M\tfrontend/index.html",
+          "M\tserver.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "8b3ae713336554c64a592d4bc9b230caa200973c",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/identity_and_failure_cleanup.diff",
+        "scoped_original_patch_sha256": "6c560d204ef01c28a3dbffe97c3dcc08aaebe2213e5d0deabe77caf078d90ee4",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "EXECUTED_DIAGNOSTIC_ONLY",
+        "script": "probe_real_incidents.py",
+        "script_sha256": "2598326fd3ddcfca9e9b7b10f55cd18e2f5f75c3e7bd1053f73552730c5cfa64",
+        "observations": "PROBE-OBSERVATIONS.json",
+        "observations_sha256": "0eaee1ac793d35722e5354c6222b0e9a4393b5c4b4e3f6f84c19b288ec51cbcf",
+        "json_sections": [
+          "refresh_failure"
+        ],
+        "implementation": "Unchanged recovered function definitions; dedentation only; source SHA256 checked at load.",
+        "inputs": "New constructed diagnostic inputs and explicit local adapters; NOT historical production responses.",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "REAL-RAG-REDUNDANT-INT-PAIR",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "本函数已经append(int(cid))，随后为什么对自己构造的整数列表再次int(x)？",
+      "oracle": "Same function constructs by_doc lists using int(cid), then reconverts every element with int(x); the historical patch removes this second conversion.",
+      "expected_qg_behavior": "Report the second conversion using producer/list ownership and builtin identity evidence; retain initial external conversion. 修后：No redundant-second-conversion finding for sorted(set(cids)). 当前边界：QG033 is bool-only. No general redundant-int producer was found in current rule catalog; do not credit it as covered.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.fetch_chunks_by_pairs",
+          "lines": [
+            404
+          ],
+          "end_line": 468,
+          "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+          "source_sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
+          "anchor_id": "pair_fetch_before",
+          "excerpt_artifact": "source-excerpts/pair_fetch_before.txt",
+          "excerpt_sha256": "eeb078b98c16829dfd175d293136c612cd5fb9946153f034bce97b5b4af057d8",
+          "purpose": "int(cid) is appended to locally owned lists and each resulting int is reconverted."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "path": "engine/knowledge_graph_query.py",
+          "symbol_or_text": "KnowledgeGraphQuery.fetch_chunks_by_pairs",
+          "lines": [
+            379
+          ],
+          "end_line": 444,
+          "git_blob": "3e77d4fb1cb23cdfc11da1f3b91d4cac4a4cd560",
+          "source_sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887",
+          "anchor_id": "pair_fetch_after",
+          "excerpt_artifact": "source-excerpts/pair_fetch_after.txt",
+          "excerpt_sha256": "5d18cce0e428de961e171f0315f4f8f1d0de82617efffe8c9f7f64f1a7512c4a",
+          "purpose": "Only initial boundary conversion remains; sorted(set(cids)) uses the established ints."
+        }
+      ],
+      "rule_family": [
+        "redundant_value_conversion",
+        "first_boundary_conversion_control"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+      "snapshot_parent": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "Every int(x) with int annotation is redundant",
+        "Numeric conversion changes are always safe for subclass/custom __int__ inputs",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-REDUNDANT-INT-PAIR",
+      "repair_exists": true,
+      "delta": {
+        "base": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+        "head": "9574a5f556063609b5e024573c4d3f624c23e756",
+        "base_tree": "7e14a667ca68bbefac645faaf735c2fa837fd6b7",
+        "head_tree": "c249eb6afe931acc1a1d74e08c5ca7b49be5a878",
+        "diff_sha256": "0d866fdcf27692893126cb336d9e56ba56623cf717a28c9697477b920bea9a39",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tengine/engine.py",
+          "M\tengine/knowledge_graph.py",
+          "M\tengine/knowledge_graph_query.py",
+          "M\tengine/utils.py",
+          "M\tfrontend/index.html",
+          "M\tserver.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "8b3ae713336554c64a592d4bc9b230caa200973c",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/identity_and_failure_cleanup.diff",
+        "scoped_original_patch_sha256": "6c560d204ef01c28a3dbffe97c3dcc08aaebe2213e5d0deabe77caf078d90ee4",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "EXECUTED_DIAGNOSTIC_ONLY",
+        "script": "probe_real_incidents.py",
+        "script_sha256": "2598326fd3ddcfca9e9b7b10f55cd18e2f5f75c3e7bd1053f73552730c5cfa64",
+        "observations": "PROBE-OBSERVATIONS.json",
+        "observations_sha256": "0eaee1ac793d35722e5354c6222b0e9a4393b5c4b4e3f6f84c19b288ec51cbcf",
+        "json_sections": [
+          "redundant_int"
+        ],
+        "implementation": "Unchanged recovered function definitions; dedentation only; source SHA256 checked at load.",
+        "inputs": "New constructed diagnostic inputs and explicit local adapters; NOT historical production responses.",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      },
+      "new_qg_rule_id": null,
+      "current_rule_gap": "QG033 is bool-only at reviewed HEAD. Extending it requires an explicit public purpose/contract change; do not credit current support."
+    },
+    {
+      "id": "REAL-RAG-PARSER-ATTRIBUTE-GUESS",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "candidate_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "真实入口传入的DocParser已声明必需属性，为什么通过hasattr猜测后可能不完成依赖注入？",
+      "oracle": "Concrete entry supplies DocParser, whose constructor unconditionally creates both attrs. The engine guards both assignments with hasattr; historical fix directly assigns them.",
+      "expected_qg_behavior": "QG005 review bound to the concrete DocParser entry. An error requires proof that this owner/required protocol covers the audited path; public parser:Any stays an open boundary. 修后：No hasattr issue at the removed guards. A public API narrowing is a separate review, not automatically justified by the patch.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+          "path": "doc_parser.py",
+          "symbol_or_text": "DocParser.__init__",
+          "lines": [
+            139
+          ],
+          "end_line": 166,
+          "git_blob": "4e97339b0cb00f6588025b299eea20ab2159dc11",
+          "source_sha256": "f39ee9853cd44efa51947ccac66978d906013f74c5079ed2084a7c77f318a58a",
+          "anchor_id": "parser_attribute_contract",
+          "excerpt_artifact": "source-excerpts/parser_attribute_contract.txt",
+          "excerpt_sha256": "ae64b951c63667ec43cb689b881212122b321062c66c279e44860e53bac6e567",
+          "purpose": "Concrete parser assigns os_index and embedder unconditionally."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+          "path": "engine/engine.py",
+          "symbol_or_text": "OpenSearchEngine.__init__",
+          "lines": [
+            115
+          ],
+          "end_line": 190,
+          "git_blob": "84794659b0f88c11ea73349cb2ef94d9422ea6ab",
+          "source_sha256": "296228afcef20728890625cb007ccc2acfb106d92ea72f4b756100fa915500d4",
+          "anchor_id": "parser_injection_before",
+          "excerpt_artifact": "source-excerpts/parser_injection_before.txt",
+          "excerpt_sha256": "0481df63c3f64d33d96c2c8ae10b66bfba1dbdfbc6a6c781c24339e033c7860e",
+          "purpose": "hasattr controls whether concrete parser receives required index/embedder bindings; public input is Any."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "6fd5feec7ccdc964891eec01214b7e54ed6c5005",
+          "path": "engine/engine.py",
+          "symbol_or_text": "OpenSearchEngine.__init__",
+          "lines": [
+            111
+          ],
+          "end_line": 198,
+          "git_blob": "53848c746e130cce3155546dc9b4e4289f73ba75",
+          "source_sha256": "deb2f835f5f36c38688c69bf0875a14d4afe0ba59687964e36581be485a8038e",
+          "anchor_id": "parser_injection_after",
+          "excerpt_artifact": "source-excerpts/parser_injection_after.txt",
+          "excerpt_sha256": "2232e7ae0717accf740778c57e4051574f89ca4aeecb90653d965f49b2326829",
+          "purpose": "The two conditional attribute assignments are direct assignments."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+          "path": "run_server.py",
+          "symbol_or_text": "main",
+          "lines": [
+            103
+          ],
+          "end_line": 121,
+          "git_blob": "bdff6391df4696bdfed696920d6c8a27b10f2b07",
+          "source_sha256": "6d702805ffe46f65202fb6763b950df87ff6dffad552a9830f6ec267aaf0fbdd",
+          "anchor_id": "parser_actual_entry",
+          "excerpt_artifact": "source-excerpts/parser_actual_entry.txt",
+          "excerpt_sha256": "d4bb60e6c61cf6f0f970d71301f412329524a30183f7eecd93366582be8ea5bb",
+          "purpose": "The repository entry constructs DocParser and supplies it to OpenSearchEngine."
+        }
+      ],
+      "rule_family": [
+        "QG005",
+        "internal_attribute_contract"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "6fd5feec7ccdc964891eec01214b7e54ed6c5005",
+      "snapshot_parent": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "candidate",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "All external parser implementations have these attrs",
+        "All capability negotiation via hasattr is low quality",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-PARSER-ATTRIBUTE-GUESS",
+      "repair_exists": true,
+      "delta": {
+        "base": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+        "head": "6fd5feec7ccdc964891eec01214b7e54ed6c5005",
+        "base_tree": "1c577d5e24fdb2363ed0e4ff5b4da6570d3b5ca8",
+        "head_tree": "bd2b4143579d8d5a9e6d544d86601c5aec45c9d7",
+        "diff_sha256": "73749bf6bcfdeec058209d8854b5798254fea089c5e8ab23638c11f850c6fc80",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tengine/engine.py",
+          "M\tengine/knowledge_graph_query.py",
+          "M\tserver.py",
+          "M\t\"\\345\\237\\272\\344\\272\\216OpenSearch\\345\\222\\214Docling\\347\\232\\204\\347\\237\\245\\350\\257\\206\\345\\272\\223\\346\\220\\234\\347\\264\\242\\345\\274\\225\\346\\223\\216\\346\\236\\204\\345\\273\\272.ipynb\""
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "644e69c5c1e3dab2a46cf526928eb47529c25ed9",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/parser_injection.diff",
+        "scoped_original_patch_sha256": "b632c11603b9aba6f9c2b7e77f269476dbbd923daf06c71c1c0139aa5fd38b32",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "NOT_RUN",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "REAL-RAG-FIXED-BUDGET-OVERRIDE",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "candidate_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "声明由服务固定配置拥有的图像预算，为什么仍向调用方开放逐请求覆盖并重复处理？",
+      "oracle": "Original fixed mode and tiered mode were treated alike; historical change rejects mm_processor_kwargs only in fixed mode and retains variable request budget in tiered mode.",
+      "expected_qg_behavior": "Purpose/authority review with this concrete fixed-budget requirement. A general function-arity or constant-value heuristic is insufficient. 修后：Fixed mode rejects client override; tiered mode remains configurable. Same-patch tests are evidence of intended contract, not independent correctness proof. 当前边界：QG180 may request interface review; it does not prove parameter necessity. Do not invent an existing rule ID or mark all configuration overrides as defects.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "355a74e1d27de582b481850de55d3b9e761e15f2",
+          "path": "llm/image.py",
+          "symbol_or_text": "ImageProcessor.apply_precision",
+          "lines": [
+            133
+          ],
+          "end_line": 214,
+          "git_blob": "3484961606d6a28cc2301817366ca3000018747f",
+          "source_sha256": "1b6eff36949968f51e09710022ba8d8c2091496369e8e941cd3894815a17a69e",
+          "anchor_id": "fixed_budget_before",
+          "excerpt_artifact": "source-excerpts/fixed_budget_before.txt",
+          "excerpt_sha256": "06df13367047b8a18c94ac62ca7d805b7e87a81e165de5eb31d2e1b3e17ecc02",
+          "purpose": "Image processor always produces per-request kwargs even for a fixed configured budget."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "154998a93dff6dbe969cb26a216ba762e71e3313",
+          "path": "llm/image.py",
+          "symbol_or_text": "ImageProcessor.apply_precision",
+          "lines": [
+            136
+          ],
+          "end_line": 222,
+          "git_blob": "b0221c7f66b84e40faa3cfe096445251632afd7c",
+          "source_sha256": "758232aa41b18f85d9b14be168df94d49d4fb239c225575fff9d16dbe1afabbd",
+          "anchor_id": "fixed_budget_after",
+          "excerpt_artifact": "source-excerpts/fixed_budget_after.txt",
+          "excerpt_sha256": "d95a63d6b7c2474c25c1a3cc927b722d3c583b41a1b05a757ca51ab7e64d98e0",
+          "purpose": "Fixed mode rejects request processor override; tiered mode retains per-request control."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "154998a93dff6dbe969cb26a216ba762e71e3313",
+          "path": "llm/image.py",
+          "symbol_or_text": "ImageProcessor.__init__",
+          "lines": [
+            53
+          ],
+          "end_line": 83,
+          "git_blob": "b0221c7f66b84e40faa3cfe096445251632afd7c",
+          "source_sha256": "758232aa41b18f85d9b14be168df94d49d4fb239c225575fff9d16dbe1afabbd",
+          "anchor_id": "image_processor_owner",
+          "excerpt_artifact": "source-excerpts/image_processor_owner.txt",
+          "excerpt_sha256": "7db4685cd903b689150c84fe9ab6eb8a1598668ee8b7324636c1c9670f3b14ce",
+          "purpose": "Fixed/tiered mode derives from whether configured budgets is int."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "154998a93dff6dbe969cb26a216ba762e71e3313",
+          "path": "tests/test_image_budget_contract.py",
+          "symbol_or_text": "ImageBudgetContractCase",
+          "lines": [
+            13
+          ],
+          "end_line": 116,
+          "git_blob": "7e6480c934d079062e1e4a6003fbd96919c4c0a9",
+          "source_sha256": "e46dd2c1177872764607407b88a98ae72b01ea143e88531211174e38b88d8911",
+          "anchor_id": "image_budget_original_case",
+          "excerpt_artifact": "source-excerpts/image_budget_original_case.txt",
+          "excerpt_sha256": "9716f7f63f05cc04bd19ccee02be60c51ff34eb95c3e438ace61df68966e8ffc",
+          "purpose": "Original authored contract test; not independent proof and not run in this recovery."
+        }
+      ],
+      "rule_family": [
+        "QG180",
+        "parameter_necessity",
+        "configuration_authority"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "154998a93dff6dbe969cb26a216ba762e71e3313",
+      "snapshot_parent": "355a74e1d27de582b481850de55d3b9e761e15f2",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "candidate",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "Original user authorization for the exact image-budget policy",
+        "All request parameters duplicating config are redundant",
+        "AI authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "REAL-RAG-FIXED-BUDGET-OVERRIDE",
+      "repair_exists": true,
+      "delta": {
+        "base": "355a74e1d27de582b481850de55d3b9e761e15f2",
+        "head": "154998a93dff6dbe969cb26a216ba762e71e3313",
+        "base_tree": "a6b753094e8624185589bd8ed47b4b8c2c5fa5c7",
+        "head_tree": "20022f3363c15fa4cd5b3e50b2c9f17983c3ca8e",
+        "diff_sha256": "a9eee95713444a75a6f9b90689054d3aa20f6d7686535970f4bd2f112527c0a1",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tllm/image.py",
+          "A\ttests/test_image_budget_contract.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "9d6f5bfde5eef9b4b9f9db5e70115615e41f566d",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/fixed_image_budget.diff",
+        "scoped_original_patch_sha256": "5d5f57182afa2c4dee21f5cf0547c69f02f1030a6654c136ef8da9351ba10032",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "NOT_RUN",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "LEGAL-RAG-SAMPLING-OVERRIDE",
+      "class": "legitimate_false_positive_control",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "配置默认之外是否存在真实请求覆盖消费者，能否保留其合法不同语义？",
+      "oracle": "Actual policy preserves supplied values and applies config only for None; original test uses varied request values.",
+      "expected_qg_behavior": "Do not classify all these parameters or None defaults as meaningless; preserve real override consumers. Test alone is not a production trace.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+          "path": "llm/request_policy.py",
+          "symbol_or_text": "VLLMRequestPolicy.prepare_chat",
+          "lines": [
+            148
+          ],
+          "end_line": 171,
+          "git_blob": "5080f07a1c599b1a57c52d077f6900871c65acd6",
+          "source_sha256": "d5ef0da86d2a18e46c5f80b94c3b3fdf136303dc7c371b4a621ecdd16bc8a3cd",
+          "anchor_id": "sampling_override_policy",
+          "excerpt_artifact": "source-excerpts/sampling_override_policy.txt",
+          "excerpt_sha256": "1d55b69b58fb580a621d487615decf456d8ad479324aeaa434df269b8cf4141c",
+          "purpose": "A configured default is applied only when the actual request field is None; real non-null request overrides survive."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+          "path": "tests/test_vllm_runtime_passthrough.py",
+          "symbol_or_text": "test_chat_sampling_defaults_use_config_unless_request_is_non_null",
+          "lines": [
+            385
+          ],
+          "end_line": 422,
+          "git_blob": "7f4732b632eadb9d0bbee61f6da0cff2ce922909",
+          "source_sha256": "c59f0f828086caba377e40192640019afb99d49545ab672e7309a5037198e90e",
+          "anchor_id": "sampling_original_case",
+          "excerpt_artifact": "source-excerpts/sampling_original_case.txt",
+          "excerpt_sha256": "6ebc0d7f4e2536da84459074f526aebed7dfd8136fb2eb3a3458c280cc0f1ace",
+          "purpose": "Original before/after feature test documents legitimate varied request consumers; not a production trace."
+        }
+      ],
+      "rule_family": [
+        "unnecessary_default",
+        "parameter_necessity",
+        "legitimate_configuration_override"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+      "snapshot_parent": "3e2aec9a36fdef8cb26aab554864484be4ab9c1a",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "Every new configurable sampling parameter is necessarily justified",
+        "AI or human authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "LEGAL-RAG-SAMPLING-OVERRIDE",
+      "repair_exists": false,
+      "delta": {
+        "base": "3e2aec9a36fdef8cb26aab554864484be4ab9c1a",
+        "head": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+        "base_tree": "19c0137770bd325737de8f2bd0f63e50b8d436a8",
+        "head_tree": "5fd2650c231e7ed3a538c658fcb32bfc2e116167",
+        "diff_sha256": "1e4bcb31a170319972d73c86591c886e0f9ab2c786c1b4b87996990387fb6f29",
+        "diff_format": "git diff --binary --full-index <parent> <commit>",
+        "changed_paths": [
+          "M\tREADME.md",
+          "M\tconfig.json",
+          "M\tconfig_qwen.json",
+          "M\tllm/request_policy.py",
+          "M\tllm/vllm_config.py",
+          "M\ttests/test_vllm_bootstrap_config.py",
+          "M\ttests/test_vllm_runtime_passthrough.py"
+        ],
+        "mode": "normal",
+        "authentic_git_history": true,
+        "stable_patch_id": "2a50236f6bfd8bdfe81b1669b1487fbf3a904488",
+        "is_ancestor_of_selected_snapshot": true,
+        "scoped_original_patch": "patches/sampling_override.diff",
+        "scoped_original_patch_sha256": "dd3d87a510a2344ca8fabdebbd6310089db31002f761219afb51a5e3fb621eba",
+        "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved."
+      },
+      "replay_observation": {
+        "status": "NOT_RUN",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    },
+    {
+      "id": "LEGAL-RAG-WINDOW-IDENTITY-SHAPE",
+      "class": "legitimate_false_positive_control",
+      "status": "proven_source_contract_audit_not_run",
+      "repository": "rag-task-simplification",
+      "quality_question": "单块合并成窗口后已变为chunk_ids，是否错误要求所有产出都必须含单数chunk_id？",
+      "oracle": "Actual expander deletes chunk_id after writing chunk_ids; actual downstream consumer selects the right identity shape.",
+      "expected_qg_behavior": "Legal shape-specific key guard. A proposed universal required-chunk_id schema would be wrong here; fabricating a singular ID would also be wrong.",
+      "anchors": [
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "engine/chunk_expander.py",
+          "symbol_or_text": "ChunkExpander.expand",
+          "lines": [
+            302
+          ],
+          "end_line": 327,
+          "git_blob": "fb55ca5b6b8f5c2645e1cbbf51b8992e1644f3c6",
+          "source_sha256": "96d9700c252fde28a5132bda6fed7745a9001e2985bc4d06b527c3cc118df5ea",
+          "anchor_id": "window_chunk_shape",
+          "excerpt_artifact": "source-excerpts/window_chunk_shape.txt",
+          "excerpt_sha256": "761a942ac83cf4c19fc813f0f8f07adc845c1a6bc00f373cba57677026ec63af",
+          "purpose": "A real transformation replaces singular chunk_id with chunk_ids; missing singular field is intentional here."
+        },
+        {
+          "repository": "rag-task-simplification",
+          "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+          "path": "engine/engine.py",
+          "symbol_or_text": "OpenSearchEngine._set_chunk_sources",
+          "lines": [
+            2449
+          ],
+          "end_line": 2481,
+          "git_blob": "ea53dcf3bd4525324aaac131ccc648059283c14e",
+          "source_sha256": "3a9bed053d0d8aa5b07d3f51fb7cc6279be0b9c34da80b55316fc40c9a6bece1",
+          "anchor_id": "window_source_consumer",
+          "excerpt_artifact": "source-excerpts/window_source_consumer.txt",
+          "excerpt_sha256": "72f68fc2ee6695065b8f967a4924249e06919f94979094d6eb8e2dc0c67c5121",
+          "purpose": "Actual consumer branches on the output shape and consumes chunk_ids or chunk_id, without inventing an identity."
+        }
+      ],
+      "rule_family": [
+        "required_field_fallback",
+        "shape_specific_contract",
+        "legitimate_guard"
+      ],
+      "ai_authorship": "未取得逐行AI/人工来源证明；真实Git源码与历史变更，不冒称原聊天或独立线上事故。",
+      "test_change_authority": "Read-only business source input and independent evidence artifact. No authorization implied to modify business code or historical tests.",
+      "original_archive_key": "rag-v0135",
+      "original_archive": {
+        "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+        "name": "geek-ai-rag-202612111009.7z",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+        "bytes": 6814440,
+        "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+      },
+      "snapshot_commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "snapshot_parent": "7831d0a51d413101b9f453617607a395ac81d74f",
+      "selected_current_snapshot": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "source_contract_status": "proven_source_contract",
+      "audit_status": "NOT_RUN",
+      "old_new_engine_comparison_status": "NOT_RUN",
+      "accuracy_credit": {
+        "TP": null,
+        "TN": null,
+        "FP": null,
+        "FN": null,
+        "explanation": "Source proof and local replay are not an observed QG classification."
+      },
+      "business_code_changed_this_task": false,
+      "historical_tests_reexecuted": false,
+      "proof_limits": [
+        "All missing chunk_id paths are valid",
+        "AI or human authorship",
+        "proven_source_contract只表示文中限定具体路径的源码合同/行为事实，不是全程序闭域证明或QG已检出。",
+        "真实历史fix不是整份补丁正确性的独立证明；不得将未覆盖的旧源码算TN。"
+      ],
+      "evidence_manifest": "REAL-INCIDENTS.json",
+      "evidence_manifest_case": "LEGAL-RAG-WINDOW-IDENTITY-SHAPE",
+      "repair_exists": false,
+      "audit_gate_boundary": "当前真实源码合法对照；该文件不在既定3文件task-reduction normal diff内，不能宣称已经受该次门禁覆盖。",
+      "replay_observation": {
+        "status": "NOT_RUN",
+        "rqg_audit": false,
+        "counts_as_TP_TN_FP_FN": false
+      }
+    }
+  ]
+}

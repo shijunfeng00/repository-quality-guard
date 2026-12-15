@@ -7,3 +7,5 @@ This directory is an executable reference Profile for Repository Quality Guard. 
 `extension.py` demonstrates code-level plugin capability. It adds static-analysis contracts for a state object and a model adapter. This is the appropriate layer for project-specific AST, interface, relationship, or contract analysis that cannot be represented as JSON alone.
 
 If a project only needs rule-level changes, rule disablement, path policy, or commit-message policy, `extension.py` is unnecessary; keep those decisions in `profile.json`. The example commit convention is only an example and may be replaced with the repository's own convention.
+
+The QG203 `BLOCKER` and QG205 `SEMANTIC` entries explicitly enable this example's project policies. Generic audits leave both policies inactive; the example retains its configured findings and gates.

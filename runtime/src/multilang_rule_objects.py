@@ -92,7 +92,7 @@ class CppDeltaContext:
 
 
 class DuplicateScriptDeclarationRule(CoreQualityRule[ScriptDuplicateContext]):
-    """QG195: report same-scope declaration shadowing.
+    """QG195: report duplicate same-scope implementations, not overload signatures.
 
     The rule evaluates its supplied analysis context and reports evidence-backed findings."""
 
@@ -106,7 +106,8 @@ class DuplicateScriptDeclarationRule(CoreQualityRule[ScriptDuplicateContext]):
 
         Returns:
             Findings backed by the supplied evidence, or an empty list."""
-        if len(context.definitions) <= 1:
+        implementations = [row for row in context.definitions if row["has_body"]]
+        if len(implementations) <= 1:
             return []
         return [
             Finding(
@@ -114,14 +115,14 @@ class DuplicateScriptDeclarationRule(CoreQualityRule[ScriptDuplicateContext]):
                 severity="error",
                 confidence="high",
                 path=context.path,
-                line=min(row["line"] for row in context.definitions),
+                line=min(row["line"] for row in implementations),
                 column=1,
                 symbol=f"{context.scope}::{context.name}",
                 message=(
                     f"同一作用域 `{context.scope}` 重复定义 `{context.name}`，后声明会遮蔽前声明。"
                 ),
                 suggestion="删除重复声明或改成唯一 owner；不要依赖 JavaScript declaration shadowing。",
-                evidence={"lines": [row["line"] for row in context.definitions]},
+                evidence={"lines": [row["line"] for row in implementations]},
                 source=_SOURCE,
             )
         ]
@@ -445,7 +446,7 @@ class NestedHelperGrowthRule(CoreQualityRule[ScriptDeltaContext]):
 
 
 class CppChangedComplexityRule(CoreQualityRule[CppDeltaContext]):
-    """QG204: compare exact Clang metrics for changed C++ definitions.
+    """QG204: compare source or compiler metrics for changed C++ definitions.
 
     The rule evaluates its supplied analysis context and reports evidence-backed findings."""
 
@@ -460,20 +461,20 @@ class CppChangedComplexityRule(CoreQualityRule[CppDeltaContext]):
         Returns:
             Findings backed by the supplied evidence, or an empty list."""
         current, baseline, config = context.current, context.baseline, context.config
-        crossed = (
-            current["lines"] > config.max_function_lines
-            or current["branches"] > config.max_branches
-            or current["max_nesting"] > config.max_nesting
-        )
-        worsened = baseline is None or any(
-            current[field] > baseline[field]
-            for field in ("lines", "branches", "max_nesting")
-        )
-        if not crossed or not worsened:
+        limits = {
+            "lines": config.max_function_lines,
+            "branches": config.max_branches,
+            "max_nesting": config.max_nesting,
+        }
+        worsened = [
+            field
+            for field, limit in limits.items()
+            if current[field] > limit
+            and (baseline is None or current[field] > baseline[field])
+        ]
+        if not worsened:
             return []
-        severity = (
-            "critical" if current["lines"] > config.max_function_lines else "warning"
-        )
+        severity = "critical" if "lines" in worsened else "warning"
         return [
             Finding(
                 code=self.code,
@@ -492,7 +493,11 @@ class CppChangedComplexityRule(CoreQualityRule[CppDeltaContext]):
                     "保留 -Werror/ctest，同时按真实职责降低结构复杂度；"
                     "不要只依赖编译器 warning gate。"
                 ),
-                evidence={"baseline": baseline, "current": current},
+                evidence={
+                    "baseline": baseline,
+                    "current": current,
+                    "worsened_metrics": worsened,
+                },
                 source=_SOURCE,
             )
         ]

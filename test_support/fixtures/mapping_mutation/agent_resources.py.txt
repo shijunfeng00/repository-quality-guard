@@ -1,0 +1,596 @@
+# -*- coding: utf-8 -*-
+"""Agent 运行时资源容器。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections import namedtuple
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from typing import TYPE_CHECKING, Any, Optional
+
+import httpx
+
+if TYPE_CHECKING:
+    from sse.uploaded_file import UploadedFile
+
+Json = dict[str, Any]
+
+
+_AgentResourceTuple = namedtuple(
+    "_AgentResourceTuple",
+    (
+        "name",
+        "file",
+        "type",
+        "created_turn",
+        "description",
+        "minio_config",
+        "request_timeout",
+    ),
+    defaults=("", None, "file", 0, "", None, 30.0),
+)
+
+
+class AgentResource(_AgentResourceTuple):
+    """Agent state 中的不可变资源描述。"""
+
+    __slots__ = ()
+
+    def __new__(
+        cls,
+        name: Optional[str] = None,
+        file: Optional["UploadedFile"] = None,
+        type: Optional[str] = None,
+        created_turn: int = 0,
+        minio_config: Optional[dict[str, Any]] = None,
+        request_timeout: float = 30.0,
+        description: str = "",
+    ) -> "AgentResource":
+        """
+        初始化单个 Agent 资源.
+
+        Args:
+            name: 资源名。
+            file: 上传文件对象。
+            type: 资源类型，例如 image、audio、video、file。
+            created_turn: 资源首次进入会话的用户轮次。
+            minio_config: 恢复 minio:// 文件时使用的配置。
+            request_timeout: 远程文件读取超时时间。
+            description: 面向模型的资源用途描述。
+
+        Returns:
+            AgentResource: 规范化且不可变的资源。
+        """
+        return super().__new__(
+            cls,
+            name or "",
+            file,
+            type or "file",
+            int(created_turn),
+            str(description or ""),
+            None if minio_config is None else dict(minio_config),
+            float(request_timeout),
+        )
+
+    def __repr__(self) -> str:
+        """返回不泄露远程访问配置的资源描述。
+
+        Returns:
+            str: 与原冻结 dataclass 一致的业务字段描述。
+        """
+        return (
+            f"AgentResource(name={self.name!r}, file={self.file!r}, "
+            f"type={self.type!r}, created_turn={self.created_turn!r}, "
+            f"description={self.description!r})"
+        )
+
+    def __eq__(self, other: object) -> bool:
+        """仅按业务资源字段比较，忽略远程访问配置。
+
+        Args:
+            other: 待比较对象。
+
+        Returns:
+            bool: 两个资源业务字段是否一致。
+        """
+        if not isinstance(other, AgentResource):
+            return NotImplemented
+        return self[:5] == other[:5]
+
+    def __hash__(self) -> int:
+        """按业务资源字段计算哈希。
+
+        Returns:
+            int: 与相等性字段一致的哈希值。
+        """
+        return hash(self[:5])
+
+    @property
+    def filename(self) -> str:
+        """返回原始文件名。"""
+        if self.file is None:
+            return ""
+        return self.file.filename
+
+    def export(self, target: str, **kwargs: Any) -> Any:
+        """
+        导出资源内容。
+
+        Args:
+            target: 导出目标类型，支持 image、pandas、bytesIO。
+            **kwargs: 透传给 UploadedFile.export。
+
+        Returns:
+            Any: 导出后的对象。
+        """
+        if self.file is None:
+            raise ValueError(f"资源 {self.name!r} 缺少文件对象")
+        return self.file.export(target, **kwargs)
+
+    def serializable(self, mode: str = "normal") -> Json:
+        """
+        序列化资源。
+
+        Args:
+            mode: 序列化用途。normal 用于持久化；resources/materials 用于模型可见
+                安全元数据视图，不暴露文件正文、远程访问配置或二进制内容。
+
+        Returns:
+            dict[str, Any]: JSON 可序列化结构。
+        """
+        if self.file is None:
+            raise ValueError(f"资源 {self.name!r} 缺少文件对象")
+        if mode in {"resources", "materials"}:
+            data: Json = {
+                "__type__": "AgentResource",
+                "filename": self.filename,
+                "type": self.type,
+                "created_turn": self.created_turn,
+            }
+            if self.description:
+                data["description"] = self.description
+            return data
+        if mode != "normal":
+            raise ValueError(f"不支持的 AgentResource 序列化模式: {mode}")
+        data = {
+            "__type__": "AgentResource",
+            "name": self.name,
+            "type": self.type,
+            "created_turn": self.created_turn,
+            "file": self.file.serializable(mode="normal"),
+        }
+        if self.description:
+            data["description"] = self.description
+        return data
+
+    def deserializable(self, data: Mapping[str, Any]) -> "AgentResource":
+        """
+        从 JSON 结构恢复资源对象。
+
+        Args:
+            data: AgentResource.serializable() 生成的结构。
+
+        Returns:
+            AgentResource: 新资源对象。
+        """
+        return self.from_json(
+            data,
+            minio_config=self.minio_config,
+            request_timeout=self.request_timeout,
+        )
+
+    @classmethod
+    def from_json(
+        cls,
+        data: Mapping[str, Any],
+        minio_config: Optional[dict[str, Any]] = None,
+        request_timeout: float = 30.0,
+    ) -> "AgentResource":
+        """
+        从 JSON 结构构造资源对象。
+
+        Args:
+            data: AgentResource.serializable() 生成的结构。
+            minio_config: 恢复 minio:// 文件时使用的配置。
+            request_timeout: 远程文件读取超时时间。
+            description: 面向模型的资源用途描述。
+
+        Returns:
+            AgentResource: 新资源对象。
+        """
+        from sse.uploaded_file import UploadedFile
+
+        file_data = data["file"]
+        if not isinstance(file_data, Mapping):
+            raise TypeError("AgentResource.file 必须是 object")
+        file = UploadedFile(
+            minio_config=minio_config,
+            request_timeout=request_timeout,
+        ).deserializable(dict(file_data))
+        return cls(
+            name=str(data["name"]),
+            type=str(data["type"]),
+            created_turn=int(data["created_turn"]),
+            file=file,
+            minio_config=minio_config,
+            request_timeout=request_timeout,
+            description=(
+                str(data["description"])
+                if "description" in data and data["description"] is not None
+                else ""
+            ),
+        )
+
+    @classmethod
+    async def afrom_json(
+        cls,
+        data: Mapping[str, Any],
+        minio_config: Optional[dict[str, Any]] = None,
+        request_timeout: float = 30.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> "AgentResource":
+        """从 JSON 结构构造资源对象。
+
+        Args:
+            data: 输入数据。
+            minio_config: MinIO/S3 配置。
+            request_timeout: 远程请求超时秒数。
+            http_client: 可复用的异步 HTTP 客户端。
+
+        Returns:
+            'AgentResource': 返回该接口定义的结果。
+        """
+        from sse.uploaded_file import UploadedFile
+
+        file_data = data["file"]
+        if not isinstance(file_data, Mapping):
+            raise TypeError("AgentResource.file 必须是 object")
+        file = await UploadedFile(
+            minio_config=minio_config,
+            request_timeout=request_timeout,
+        ).adeserializable(dict(file_data), http_client=http_client)
+        return cls(
+            name=str(data["name"]),
+            type=str(data["type"]),
+            created_turn=int(data["created_turn"]),
+            file=file,
+            minio_config=minio_config,
+            request_timeout=request_timeout,
+            description=(
+                str(data["description"])
+                if "description" in data and data["description"] is not None
+                else ""
+            ),
+        )
+
+
+class AgentResources(MutableMapping[str, AgentResource]):
+    """Agent state 中的资源映射，资源对象只追加，快照只复制 key 到 hash 的视图。"""
+
+    def __init__(
+        self,
+        values: Optional[Mapping[str, AgentResource | Mapping[str, Any]]] = None,
+        minio_config: Optional[dict[str, Any]] = None,
+        request_timeout: float = 30.0,
+    ) -> None:
+        """
+        初始化资源容器.
+
+        Args:
+            values: 初始资源映射。
+            minio_config: 恢复 minio:// 文件时使用的配置。
+            request_timeout: 远程文件读取超时时间。
+        Returns:
+            None。
+        """
+        self._store: dict[str, AgentResource] = {}
+        self._mapping: dict[str, str] = {}
+        self._checkpoint: dict[str, str] | None = None
+        self._minio_config = None if minio_config is None else dict(minio_config)
+        self._request_timeout = float(request_timeout)
+        if values:
+            self._load_values(values)
+
+    def configure_remote_access(
+        self,
+        minio_config: Optional[dict[str, Any]],
+        request_timeout: float,
+    ) -> None:
+        """配置后续反序列化远程资源时使用的访问参数。
+
+        Args:
+            minio_config: 恢复 minio:// 文件时使用的配置。
+            request_timeout: 远程文件读取超时时间。
+
+        Returns:
+            None。
+        """
+        self._minio_config = None if minio_config is None else dict(minio_config)
+        self._request_timeout = float(request_timeout)
+
+    def _load_values(
+        self, values: Mapping[str, AgentResource | Mapping[str, Any]]
+    ) -> None:
+        """加载初始资源映射。"""
+        if (
+            values.get("__type__") == "AgentResources"
+            and "store" in values
+            and "mapping" in values
+        ):
+            self.deserializable(values)
+            return
+        source = (
+            values.get("items")
+            if values.get("__type__") == "AgentResources"
+            else values
+        )
+        if not isinstance(source, Mapping):
+            raise TypeError("AgentResources 初始值必须是 object")
+        for name, resource in source.items():
+            self[str(name)] = resource
+
+    def __getitem__(self, key: str) -> AgentResource:
+        """读取资源对象。"""
+        return self._store[self._mapping[str(key)]]
+
+    def __setitem__(self, key: str, value: AgentResource | Mapping[str, Any]) -> None:
+        """写入资源对象。"""
+        if isinstance(value, AgentResource):
+            resource = value
+        elif isinstance(value, Mapping):
+            resource = AgentResource(
+                minio_config=self._minio_config,
+                request_timeout=self._request_timeout,
+            ).deserializable(value)
+        else:
+            raise TypeError("AgentResources 只能保存 AgentResource 或其 JSON 结构")
+        resource_hash = self._hash_resource(resource)
+        self._store.setdefault(resource_hash, resource)
+        self._mapping[str(key)] = resource_hash
+
+    def __delitem__(self, key: str) -> None:
+        """删除资源名映射，不删除底层资源对象。"""
+        del self._mapping[str(key)]
+
+    def __iter__(self) -> Iterator[str]:
+        """迭代资源名。"""
+        return iter(self._mapping)
+
+    def __len__(self) -> int:
+        """返回当前可见资源数量。"""
+        return len(self._mapping)
+
+    def clear(self) -> None:
+        """清空当前资源映射。"""
+        self._mapping.clear()
+
+    def checkpoint(self) -> None:
+        """记录当前资源名映射恢复点。"""
+        self._checkpoint = dict(self._mapping)
+
+    def revert(self) -> None:
+        """恢复最近一次资源名映射恢复点。"""
+        if self._checkpoint is None:
+            return
+        self._mapping = dict(self._checkpoint)
+
+    def add(
+        self,
+        file: "UploadedFile",
+        created_turn: int,
+        name: Optional[str] = None,
+        description: str = "",
+    ) -> AgentResource:
+        """
+        添加资源。
+
+        Args:
+            file: 上传文件对象。
+            created_turn: 资源首次进入会话的用户轮次。
+            name: 可选资源名；不传时按资源类型自动生成。
+            description: 面向模型的资源用途描述。
+
+        Returns:
+            AgentResource: 新增资源对象。
+        """
+        resource_type = file.type
+        resource_name = name or self.next_name(resource_type)
+        resource = AgentResource(
+            name=resource_name,
+            file=file,
+            type=resource_type,
+            created_turn=created_turn,
+            minio_config=self._minio_config,
+            request_timeout=self._request_timeout,
+            description=description,
+        )
+        self[resource_name] = resource
+        return resource
+
+    def add_many(
+        self, files: Iterable["UploadedFile"], created_turn: int
+    ) -> list[AgentResource]:
+        """
+        批量添加资源。
+
+        Args:
+            files: 上传文件列表。
+            created_turn: 资源首次进入会话的用户轮次。
+
+        Returns:
+            list[AgentResource]: 新增资源列表。
+        """
+        return [self.add(file, created_turn=created_turn) for file in files]
+
+    def list(self, resource_type: Optional[str] = None) -> dict[str, AgentResource]:
+        """
+        返回指定类型资源。
+
+        Args:
+            resource_type: 资源类型；为 None 时返回全部资源。
+
+        Returns:
+            dict[str, AgentResource]: 资源名到资源对象的映射。
+        """
+        if resource_type is None:
+            return dict(self.items())
+        return {name: item for name, item in self.items() if item.type == resource_type}
+
+    def next_name(self, resource_type: str) -> str:
+        """
+        生成不重复资源名。
+
+        Args:
+            resource_type: 资源类型。
+
+        Returns:
+            str: 资源名。
+        """
+        index = 1
+        while f"{resource_type}_{index}" in self:
+            index += 1
+        return f"{resource_type}_{index}"
+
+    def serializable(self, mode: str = "normal") -> Json:
+        """
+        序列化资源容器。
+
+        Args:
+            mode: 序列化用途。normal 用于持久化；resources/materials 用于模型可见
+                安全元数据视图。
+
+        Returns:
+            dict[str, Any]: JSON 可序列化结构。
+        """
+        if mode in {"resources", "materials"}:
+            data: Json = {"__type__": "AgentResources"}
+            for name, resource in self.items():
+                data[name] = resource.serializable(mode="resources")
+            return data
+        if mode != "normal":
+            raise ValueError(f"不支持的 AgentResources 序列化模式: {mode}")
+        return {
+            "__type__": "AgentResources",
+            "store": {
+                resource_hash: resource.serializable(mode="normal")
+                for resource_hash, resource in self._store.items()
+            },
+            "mapping": dict(self._mapping),
+        }
+
+    def deserializable(self, data: Mapping[str, Any]) -> "AgentResources":
+        """
+        从 JSON 结构恢复当前资源容器。
+
+        Args:
+            data: AgentResources.serializable() 生成的结构。
+
+        Returns:
+            AgentResources: 当前容器。
+        """
+        self._store.clear()
+        self._mapping.clear()
+        self._checkpoint = None
+
+        if "store" in data and "mapping" in data:
+            store = data["store"]
+            mapping = data["mapping"]
+            if not isinstance(store, Mapping):
+                raise TypeError("AgentResources.store 必须是 object")
+            if not isinstance(mapping, Mapping):
+                raise TypeError("AgentResources.mapping 必须是 object")
+            for resource_hash, resource in store.items():
+                self._store[str(resource_hash)] = AgentResource(
+                    minio_config=self._minio_config,
+                    request_timeout=self._request_timeout,
+                ).deserializable(resource)
+            self._mapping = {
+                str(name): str(resource_hash) for name, resource_hash in mapping.items()
+            }
+            return self
+
+        items = (
+            data.get("items", {}) if data.get("__type__") == "AgentResources" else data
+        )
+        if not isinstance(items, Mapping):
+            raise TypeError("AgentResources.items 必须是 object")
+        for name, resource in items.items():
+            self[str(name)] = resource
+        return self
+
+    async def adeserializable(self, data: Mapping[str, Any]) -> "AgentResources":
+        """
+        从 JSON 结构恢复当前资源容器。
+
+        Args:
+            data: AgentResources.serializable() 生成的结构。
+
+        Returns:
+            AgentResources: 当前容器。
+        """
+        self._store.clear()
+        self._mapping.clear()
+        self._checkpoint = None
+
+        if "store" in data and "mapping" in data:
+            store = data["store"]
+            mapping = data["mapping"]
+            if not isinstance(store, Mapping):
+                raise TypeError("AgentResources.store 必须是 object")
+            if not isinstance(mapping, Mapping):
+                raise TypeError("AgentResources.mapping 必须是 object")
+            async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+                keys = [str(resource_hash) for resource_hash in store]
+                values = await asyncio.gather(
+                    *(
+                        AgentResource.afrom_json(
+                            resource,
+                            minio_config=self._minio_config,
+                            request_timeout=self._request_timeout,
+                            http_client=client,
+                        )
+                        for resource in store.values()
+                    )
+                )
+            self._store.update(zip(keys, values))
+            self._mapping = {
+                str(name): str(resource_hash) for name, resource_hash in mapping.items()
+            }
+            return self
+
+        items = (
+            data["items"]
+            if "__type__" in data and data["__type__"] == "AgentResources"
+            else data
+        )
+        if not isinstance(items, Mapping):
+            raise TypeError("AgentResources.items 必须是 object")
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            restored = await asyncio.gather(
+                *(
+                    AgentResource.afrom_json(
+                        resource,
+                        minio_config=self._minio_config,
+                        request_timeout=self._request_timeout,
+                        http_client=client,
+                    )
+                    for resource in items.values()
+                )
+            )
+        for name, resource in zip(items, restored):
+            self[str(name)] = resource
+        return self
+
+    @staticmethod
+    def _hash_resource(resource: AgentResource) -> str:
+        """按资源序列化内容生成稳定 hash。"""
+        payload = json.dumps(
+            resource.serializable(mode="normal"),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()

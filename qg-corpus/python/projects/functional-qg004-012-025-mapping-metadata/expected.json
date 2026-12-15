@@ -1,0 +1,10 @@
+{
+  "case_id": "functional-qg004-012-025-mapping-metadata",
+  "present": [
+    "QG012",
+    "QG025"
+  ],
+  "absent": [
+    "QG004"
+  ]
+}

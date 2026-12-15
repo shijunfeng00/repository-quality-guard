@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg039-no-name-guess-is_enabled",
+  "present": [],
+  "absent": [
+    "QG039"
+  ]
+}

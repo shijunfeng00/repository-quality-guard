@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg013-shared-primitives",
+  "present": [],
+  "absent": [
+    "QG013"
+  ]
+}

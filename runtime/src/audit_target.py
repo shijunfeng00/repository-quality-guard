@@ -35,6 +35,7 @@ class AuditTarget:
     focus_roots: tuple[Path, ...]
     notes: tuple[str, ...]
     git_enabled: bool
+    git_repository: bool = True
     git_issue_message: str = ""
     git_issue_suggestion: str = ""
 
@@ -55,15 +56,12 @@ class GitRootLookup:
 
 @dataclass(slots=True, frozen=True)
 class GitComparisonPlan:
-    """Bind a Git baseline to the requested index or working-tree target.
-
-    The selection records why that baseline was chosen so callers can display
-    the same comparison provenance as the scanner actually used.
-    """
+    """Bind a Git baseline to one immutable commit and comparison target."""
 
     base_revision: str
     target_label: str
     mode: str
+    requested_revision: str = ""
 
 
 def apply_audit_mode(
@@ -250,22 +248,26 @@ def _git_root(path: Path) -> GitRootLookup:
             encoding="utf-8",
             errors="surrogateescape",
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
         )
-    except FileNotFoundError:
-        return GitRootLookup(
-            None,
-            "当前环境没有 git 可执行文件，接口 diff 已跳过。",
-            "安装 Git 或修正 PATH 后重跑，避免缺失接口变动审查。",
-        )
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            "当前环境没有 git 可执行文件，无法确定审计目标身份。"
+        ) from error
     if result.returncode != 0:
-        return git_failure_lookup(path, result.stderr, result.returncode)
+        if "not a git repository" in result.stderr.lower():
+            if any(os.path.lexists(parent / ".git") for parent in (cwd, *cwd.parents)):
+                raise RuntimeError(
+                    f"Git 仓库身份探测失败：{cwd} 存在 Git 元数据但无法解析工作树。{result.stderr.strip()}"
+                )
+            return git_failure_lookup(path, result.stderr, result.returncode)
+        failure = git_failure_lookup(path, result.stderr, result.returncode)
+        raise RuntimeError(
+            f"Git 仓库身份探测失败：{failure.issue_message} {failure.issue_suggestion}"
+        )
     root_text = result.stdout.strip()
     if not root_text:
-        return GitRootLookup(
-            None,
-            "Git 返回了空仓库根目录，接口 diff 已跳过。",
-            "确认仓库状态和 Git 输出后重跑。",
-        )
+        raise RuntimeError("Git 返回空仓库根目录，无法确定审计目标身份。")
     return GitRootLookup(Path(root_text).resolve())
 
 
@@ -431,60 +433,84 @@ def _relevant_worktree_changes(status_output: str) -> list[str]:
     return relevant_changes
 
 
+def resolve_git_commit(root: Path, revision: str) -> str:
+    """Resolve any commit-ish to one immutable full Git object ID.
+
+    Symbolic refs are accepted only at the boundary. All downstream audit
+    stages receive the resulting object ID, never the caller's mutable alias.
+    """
+    result = run_readonly_git(
+        root,
+        ("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"),
+    )
+    resolved = result.stdout.strip() if result.returncode == 0 else ""
+    if not resolved or any(char not in "0123456789abcdef" for char in resolved):
+        detail = result.stderr.strip() or f"revision did not resolve to a commit: {revision}"
+        raise ValueError(f"无效 Git 基线 `{revision}`：{detail}")
+    return resolved
+
+
 def git_comparison_plan(
     target: AuditTarget, args: argparse.Namespace
 ) -> GitComparisonPlan:
-    """Resolve the explicit or last-push baseline for this audit selection.
+    """Resolve the selected baseline once and bind the audit to its commit ID.
 
-    Args:
-        target: Repository and focus selection with resolved Git capability.
-        args: CLI request containing baseline and staged-target preferences.
-
-    Returns:
-        Baseline, comparison target and human-readable provenance.
+    The original user expression is retained only in the human-readable
+    provenance. ``base_revision`` is always the immutable full commit ID.
     """
     requested_target = "STAGED" if args.staged else "WORKTREE"
-    if args.diff_base:
-        return GitComparisonPlan(
-            args.diff_base,
-            requested_target,
-            f"显式基线：{args.diff_base}→{requested_target}",
-        )
     if not target.git_enabled:
-        return GitComparisonPlan("", "CURRENT", "非 Git 输入：历史比较 N/A")
-    status = run_readonly_git(
-        target.root, ("status", "--porcelain=v1", "--untracked-files=all")
-    )
-    if status.returncode != 0:
-        detail = status.stderr.strip() or f"exit={status.returncode}"
-        raise RuntimeError(f"无法判断 Git dirty/clean 状态：{detail}")
-    relevant_changes = _relevant_worktree_changes(status.stdout)
-    effective_target = requested_target if args.staged or relevant_changes else "HEAD"
-    pushed = _last_pushed_revision(target.root)
-    if pushed is not None:
-        revision, source = pushed
-        return GitComparisonPlan(
-            revision,
-            effective_target,
-            "自动累计批次基线：最后一次 Git push/远端批次 "
-            f"`{revision[:12]}`（{source}）→{effective_target}",
+        if args.diff_base or args.staged:
+            raise ValueError("当前源码目标不支持 Git diff 基线或暂存区审计。")
+        return GitComparisonPlan("", "CURRENT", "当前源码：历史比较 N/A")
+
+    if args.diff_base:
+        requested_revision = args.diff_base
+        description = f"显式基线：{requested_revision}→{requested_target}"
+        target_label = requested_target
+    else:
+        status = run_readonly_git(
+            target.root, ("status", "--porcelain=v1", "--untracked-files=all")
         )
-    if relevant_changes:
-        return GitComparisonPlan(
-            "HEAD",
-            requested_target,
-            f"自动 dirty 回退基线：HEAD→{requested_target}（{len(relevant_changes)} 个有效变更路径）",
-        )
-    parent = git_stdout(
-        target.root,
-        ("rev-parse", "--verify", "HEAD~1^{commit}"),
-    )
-    if not parent:
-        raise RuntimeError(
-            "无法定位最后一次 push/upstream，且 clean 工作树没有可用父提交；请显式传入 --diff-base。"
-        )
+        if status.returncode != 0:
+            detail = status.stderr.strip() or f"exit={status.returncode}"
+            raise RuntimeError(f"无法判断 Git dirty/clean 状态：{detail}")
+        relevant_changes = _relevant_worktree_changes(status.stdout)
+        effective_target = requested_target if args.staged or relevant_changes else "HEAD"
+        pushed = _last_pushed_revision(target.root)
+        if pushed is not None:
+            requested_revision, source = pushed
+            description = (
+                "自动累计批次基线：最后一次 Git push/远端批次 "
+                f"`{requested_revision[:12]}`（{source}）→{effective_target}"
+            )
+            target_label = effective_target
+        elif relevant_changes:
+            requested_revision = "HEAD"
+            description = (
+                f"自动 dirty 回退基线：HEAD→{requested_target}"
+                f"（{len(relevant_changes)} 个有效变更路径）"
+            )
+            target_label = requested_target
+        else:
+            requested_revision = git_stdout(
+                target.root, ("rev-parse", "--verify", "HEAD~1^{commit}")
+            )
+            if not requested_revision:
+                raise RuntimeError(
+                    "无法定位最后一次 push/upstream，且 clean 工作树没有可用父提交；请显式传入 --diff-base。"
+                )
+            description = (
+                f"自动 clean 回退基线：HEAD~1 `{requested_revision[:12]}`→HEAD"
+            )
+            target_label = "HEAD"
+
+    resolved_commit = resolve_git_commit(target.root, requested_revision)
     return GitComparisonPlan(
-        parent, "HEAD", f"自动 clean 回退基线：HEAD~1 `{parent[:12]}`→HEAD"
+        resolved_commit,
+        target_label,
+        f"{description}（固定 Commit `{resolved_commit}`）",
+        requested_revision,
     )
 
 
@@ -537,6 +563,7 @@ def _resolve_files_target(raw_files: str) -> AuditTarget:
         focus_roots=(),
         notes=(git_issue_message, git_issue_suggestion),
         git_enabled=False,
+        git_repository=False,
         git_issue_message=git_issue_message,
         git_issue_suggestion=git_issue_suggestion,
     )
@@ -576,6 +603,7 @@ def resolve_target(args: argparse.Namespace) -> AuditTarget:
             focus_roots=(),
             notes=(git_lookup.issue_message, git_lookup.issue_suggestion),
             git_enabled=False,
+            git_repository=False,
             git_issue_message=git_lookup.issue_message,
             git_issue_suggestion=git_lookup.issue_suggestion,
         )
@@ -589,6 +617,7 @@ def resolve_target(args: argparse.Namespace) -> AuditTarget:
             focus_roots=(),
             notes=(git_lookup.issue_message, git_lookup.issue_suggestion),
             git_enabled=False,
+            git_repository=False,
             git_issue_message=git_lookup.issue_message,
             git_issue_suggestion=git_lookup.issue_suggestion,
         )

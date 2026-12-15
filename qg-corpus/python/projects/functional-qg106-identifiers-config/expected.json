@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg106-identifiers-config",
+  "present": [],
+  "absent": [
+    "QG106"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "go",
+  "projects": [
+    {
+      "case_id": "go-qg016-nested-five",
+      "root": "projects/go-qg016-nested-five/source",
+      "oracle": "projects/go-qg016-nested-five/expected.json",
+      "source_sha256": {
+        "projects/go-qg016-nested-five/source/sample.go": "942f263cbb919dfdaa67c73048a003f3af09b3c92cf4cb6ee572386aa1fb905e"
+      }
+    },
+    {
+      "case_id": "go-qg016-nested-four",
+      "root": "projects/go-qg016-nested-four/source",
+      "oracle": "projects/go-qg016-nested-four/expected.json",
+      "source_sha256": {
+        "projects/go-qg016-nested-four/source/sample.go": "a279744c5cd61b069a1f3169da9d50071603dc7a62dbe669d43fd919acf1fa70"
+      }
+    }
+  ]
+}

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .core_rule_contract import CoreQualityRule
+from .exception_handler_flow import handler_path_outcomes
 from .model import Finding
 
 
@@ -151,6 +152,7 @@ class _HandlerCollector(ast.NodeVisitor):
 
 def handler_rule_contexts(
     snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
 ) -> tuple[HandlerRuleContext, ...]:
     """Extract source-bound exception handler contexts from one frozen repository snapshot.
 
@@ -160,11 +162,14 @@ def handler_rule_contexts(
 
     Args:
         snapshot: Immutable parsed source units with stable repository paths.
+        selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
     Returns:
         Tuple of handler contexts ordered by file and AST encounter order."""
     contexts: list[HandlerRuleContext] = []
     for path in snapshot.paths:
+        if selected_paths is not None and path not in selected_paths:
+            continue
         unit = snapshot.units[path]
         if unit.tree is None:
             continue
@@ -197,7 +202,7 @@ def handler_rule_contexts(
 
 
 class SilentExceptionFallbackRule(CoreQualityRule[HandlerRuleContext]):
-    """QG214: detect direct broad-handler return of an authored sentinel.
+    """QG214：识别宽泛异常直接或记录后返回显式哨兵的有限路径。
 
     Its evaluator owns both the condition and the resulting Finding payload.
     """
@@ -220,35 +225,59 @@ class SilentExceptionFallbackRule(CoreQualityRule[HandlerRuleContext]):
             and handler.type.id in {"Exception", "BaseException"}
         ):
             return []
-        if len(handler.body) != 1 or not isinstance(handler.body[0], ast.Return):
-            return []
-        returned = handler.body[0]
-        sentinel = _fallback(returned.value, context.defaulted_parameters)
-        if sentinel is None:
-            return []
-        return [
-            Finding(
-                code=self.code,
-                severity="warning",
-                confidence="medium",
-                path=context.path,
-                line=returned.lineno,
-                column=returned.col_offset + 1,
-                symbol=context.method_name,
-                message="宽泛异常在此处理器内未经记录便转为 fallback 返回；需核对是否掩盖失败。",
-                suggestion="核对调用方是否明确允许该异常路径的降级值；若不允许，保留错误可观察性并使契约失败显式化。",
-                evidence={
-                    "capability": "SOURCE_BOUND_BROAD_HANDLER_DIRECT_SENTINEL_OPEN_RUNTIME",
-                    "source_sha256": context.source_sha256,
-                    "try_line": context.block.lineno,
-                    "handler_line": handler.lineno,
-                    "return_line": returned.lineno,
-                    "fallback": sentinel,
-                    "semantic_status": "REVIEW_NOT_PROVEN_DEFECT",
-                },
-                source="source-bound-r3",
+        direct = len(handler.body) == 1 and isinstance(handler.body[0], ast.Return)
+        returned_paths: dict[ast.Return, set[int]] = {}
+        for path in handler_path_outcomes(handler):
+            if not isinstance(path.statement, ast.Return):
+                continue
+            if direct or path.log_line is not None:
+                lines = returned_paths.setdefault(path.statement, set())
+                if path.log_line is not None:
+                    lines.add(path.log_line)
+        findings = []
+        for returned, lines in sorted(
+            returned_paths.items(), key=lambda row: row[0].lineno
+        ):
+            sentinel = _fallback(returned.value, context.defaulted_parameters)
+            if sentinel is None:
+                continue
+            evidence = {
+                "capability": "SOURCE_BOUND_BROAD_HANDLER_DIRECT_SENTINEL_OPEN_RUNTIME",
+                "source_sha256": context.source_sha256,
+                "try_line": context.block.lineno,
+                "handler_line": handler.lineno,
+                "return_line": returned.lineno,
+                "fallback": sentinel,
+                "semantic_status": "REVIEW_NOT_PROVEN_DEFECT",
+            }
+            message = (
+                "宽泛异常在此处理器内未经记录便转为 fallback 返回；需核对是否掩盖失败。"
             )
-        ]
+            if lines:
+                evidence.update(
+                    capability="SOURCE_BOUND_BROAD_HANDLER_LOGGED_SENTINEL_OPEN_RUNTIME",
+                    log_lines=sorted(lines),
+                    outcome="return",
+                )
+                message = (
+                    "宽泛异常记录后沿有限路径转为 fallback 返回；需核对调用方失败义务。"
+                )
+            findings.append(
+                Finding(
+                    code=self.code,
+                    severity="warning",
+                    confidence="medium",
+                    path=context.path,
+                    line=returned.lineno,
+                    column=returned.col_offset + 1,
+                    symbol=context.method_name,
+                    message=message,
+                    suggestion="核对调用方是否明确允许该异常路径的降级值；若不允许，保留错误可观察性并使契约失败显式化。",
+                    evidence=evidence,
+                    source="source-bound-handler-fallback",
+                )
+            )
+        return findings
 
 
 class SilentHandlerFallthroughRule(CoreQualityRule[HandlerRuleContext]):
@@ -294,13 +323,14 @@ class SilentHandlerFallthroughRule(CoreQualityRule[HandlerRuleContext]):
                     "local": variable,
                     "semantic_status": "REVIEW_NOT_PROVEN_DEFECT",
                 },
-                source="source-bound-r3",
+                source="source-bound-handler-suppression",
             )
         ]
 
 
 def exception_handler_rule_findings(
     snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
 ) -> tuple[tuple[Finding, ...], tuple[Finding, ...]]:
     """Evaluate both silent-fallback rule owners on the same handler facts.
 
@@ -309,6 +339,7 @@ def exception_handler_rule_findings(
 
     Args:
         snapshot: Frozen source units shared by both exception detectors.
+        selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
     Returns:
         Pair of sorted Finding tuples for fallback and handler suppression."""
@@ -316,7 +347,7 @@ def exception_handler_rule_findings(
     suppression_rule = SilentHandlerFallthroughRule()
     fallback: list[Finding] = []
     suppression: list[Finding] = []
-    for context in handler_rule_contexts(snapshot):
+    for context in handler_rule_contexts(snapshot, selected_paths):
         fallback.extend(fallback_rule.evaluate(context))
         suppression.extend(suppression_rule.evaluate(context))
     return (

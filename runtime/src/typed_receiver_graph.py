@@ -7,12 +7,14 @@ MUST targets. No inference is made from bare method names or fallback values.
 from __future__ import annotations
 
 import ast
+from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from .topology_facts import UsageEdge, UsageKind
 
 
-def _local_calls(body):
+def _local_calls(body, *, include_comprehension_bindings=True):
     """Collect calls and writes within one lexical callable, never nested owners."""
 
     class _Visitor(ast.NodeVisitor):
@@ -25,22 +27,87 @@ def _local_calls(body):
                 None.
             """
             self.calls = []
-            self.writes = []
+            self.writes = Counter()
 
         def visit_FunctionDef(self, node):
-            """Skip nested callable declarations owned by a different symbol.
-
-            Args:
-                node: Nested function expression or declaration.
-
-            Returns:
-                None.
-            """
-            return None
+            """记录嵌套声明及显式闭包写入，函数体调用保留其独立归属。"""
+            self.writes[node.name] += 1
+            nonlocal_names = {
+                name
+                for part in ast.walk(node)
+                if isinstance(part, ast.Nonlocal)
+                for name in part.names
+            }
+            for part in ast.walk(node):
+                if (
+                    isinstance(part, ast.Name)
+                    and isinstance(part.ctx, (ast.Store, ast.Del))
+                    and part.id in nonlocal_names
+                ):
+                    self.writes[part.id] += 1
+            for decorator in node.decorator_list:
+                self.visit(decorator)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for default in (*node.args.defaults, *node.args.kw_defaults):
+                    if default is not None:
+                        self.visit(default)
 
         visit_AsyncFunctionDef = visit_FunctionDef
         visit_ClassDef = visit_FunctionDef
-        visit_Lambda = visit_FunctionDef
+
+        def visit_Lambda(self, node):
+            """默认实参属于当前作用域，lambda 函数体拥有自己的绑定。"""
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if default is not None:
+                    self.visit(default)
+
+        def visit_ListComp(self, node):
+            """迭代目标属于推导式；赋值表达式仍按外层写入处理。"""
+            for generator in node.generators:
+                if include_comprehension_bindings:
+                    self.visit(generator.target)
+                self.visit(generator.iter)
+                for condition in generator.ifs:
+                    self.visit(condition)
+            if isinstance(node, ast.DictComp):
+                self.visit(node.key)
+                self.visit(node.value)
+            else:
+                self.visit(node.elt)
+
+        visit_SetComp = visit_ListComp
+        visit_DictComp = visit_ListComp
+        visit_GeneratorExp = visit_ListComp
+
+        def visit_Import(self, node):
+            """导入也会替换当前参数或局部变量的绑定。"""
+            for alias in node.names:
+                self.writes[alias.asname or alias.name.split(".")[0]] += 1
+
+        def visit_ImportFrom(self, node):
+            """保留显式导入覆盖的真实本地名称。"""
+            for alias in node.names:
+                self.writes[alias.asname or alias.name] += 1
+
+        def visit_ExceptHandler(self, node):
+            """异常处理变量在进入和退出分支时都会改写绑定。"""
+            if node.name:
+                self.writes[node.name] += 1
+            self.generic_visit(node)
+
+        def visit_MatchAs(self, node):
+            """模式匹配捕获属于当前词法作用域。"""
+            if node.name:
+                self.writes[node.name] += 1
+            self.generic_visit(node)
+
+        visit_MatchStar = visit_MatchAs
+
+        def visit_MatchMapping(self, node):
+            """记录映射模式的剩余成员绑定。"""
+            if node.rest:
+                self.writes[node.rest] += 1
+            self.generic_visit(node)
 
         def visit_Call(self, node):
             """Record all calls belonging to the current lexical owner.
@@ -64,7 +131,7 @@ def _local_calls(body):
                 None.
             """
             if isinstance(node.ctx, (ast.Store, ast.Del)):
-                self.writes.append(node.id)
+                self.writes[node.id] += 1
 
     visitor = _Visitor()
     for statement in body:
@@ -72,20 +139,127 @@ def _local_calls(body):
     return visitor.calls, visitor.writes
 
 
-def _declared_receiver_types(graph, owner, function, fields=None):
-    """Return unique declared class identities for unmodified formal receivers."""
-    calls, writes = _local_calls(function.body)
+@lru_cache(maxsize=512)
+def function_binding_writes(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> Counter[str]:
+    """复用接收者分析的词法写入证据，包含闭包 nonlocal 写入。"""
+    return _local_calls(function.body, include_comprehension_bindings=False)[1]
+
+
+def declared_parameter_annotation(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    expression: ast.expr,
+    parents: dict[ast.AST, ast.AST],
+) -> ast.expr | None:
+    """取仍指向原形参的声明；重绑定和推导式同名变量保持未知。"""
+    if not isinstance(expression, ast.Name):
+        return None
+    name = expression.id
+    if function_binding_writes(function)[name]:
+        return None
+    child: ast.AST = expression
+    inner: ast.AST | None = None
+    current = parents.get(child)
+    while current is not function:
+        if current is None or isinstance(
+            current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+        ):
+            return None
+        if isinstance(
+            current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        ):
+            first = current.generators[0]
+            in_body = child is not first or inner is not first.iter
+            if in_body and any(
+                isinstance(part, ast.Name) and part.id == name
+                for generator in current.generators
+                for part in ast.walk(generator.target)
+            ):
+                return None
+        inner, child, current = child, current, parents.get(current)
+    return next(
+        (
+            arg.annotation
+            for arg in (
+                *function.args.posonlyargs,
+                *function.args.args,
+                *function.args.kwonlyargs,
+            )
+            if arg.arg == name
+        ),
+        None,
+    )
+
+
+DECLARED_BUILTIN_TYPES = frozenset(
+    {
+        "str",
+        "bytes",
+        "bytearray",
+        "int",
+        "float",
+        "complex",
+        "bool",
+        "dict",
+        "list",
+        "tuple",
+        "set",
+        "frozenset",
+        "object",
+    }
+)
+
+
+def declared_builtin_type(tree: ast.Module, expression: ast.expr) -> str | None:
+    """消费既有词法绑定，解析明确内置声明的容器根或简单类型。"""
+    from .ast_utils import parent_nodes
+    from .state_boundary_rules import resolve_lexical_expression_identity
+
+    root = expression.value if isinstance(expression, ast.Subscript) else expression
+    identity = resolve_lexical_expression_identity(
+        root, expression, tree, parent_nodes(tree), DECLARED_BUILTIN_TYPES
+    )
+    if identity in {f"builtins.{name}" for name in DECLARED_BUILTIN_TYPES}:
+        return identity.removeprefix("builtins.")
+    return None
+
+
+def builtin_contract_accepts(actual: str, formal: str) -> bool:
+    """保留 Python 的 bool 子类型及静态声明的数值兼容合同。"""
+    return (
+        actual == formal
+        or formal == "object"
+        or actual
+        in {
+            "int": {"bool"},
+            "float": {"int", "bool"},
+            "complex": {"float", "int", "bool"},
+        }.get(formal, set())
+    )
+
+
+def _declared_receiver_types(graph, owner, function, fields=None, call_cache=None):
+    """Bind receivers only to their authored, lexically preceding definitions."""
+    if call_cache is not None and function in call_cache:
+        calls, writes = call_cache[function]
+    else:
+        calls, writes = _local_calls(function.body)
+        if call_cache is not None:
+            call_cache[function] = (calls, writes)
     types = {}
+    bound_lines = {}
     fields = fields or {}
     args = function.args.posonlyargs + function.args.args + function.args.kwonlyargs
     for arg in args:
-        if arg.annotation is None or arg.arg in writes:
+        if arg.annotation is None or writes[arg.arg]:
             continue
         class_id = graph.resolve_authored_class(
             owner.module, owner.node_id, arg.annotation
         )
         if class_id is not None:
             types[arg.arg] = class_id
+            bound_lines[arg.arg] = 0
     for statement in function.body:
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
             continue
@@ -97,7 +271,7 @@ def _declared_receiver_types(graph, owner, function, fields=None):
         if len(targets) != 1 or not isinstance(targets[0], ast.Name):
             continue
         variable = targets[0].id
-        if writes.count(variable) != 1 or variable in types:
+        if writes[variable] != 1 or variable in types:
             continue
         value = statement.value
         if isinstance(statement, ast.AnnAssign) and statement.annotation is not None:
@@ -108,11 +282,31 @@ def _declared_receiver_types(graph, owner, function, fields=None):
             class_id = _receiver_class(graph, owner, value, types, fields)
         if class_id is not None:
             types[variable] = class_id
-    return calls, types
+            bound_lines[variable] = statement.end_lineno or statement.lineno
+    return calls, types, bound_lines
 
 
-def _field_receivers(graph, owner, class_node, injected=None):
-    """Resolve uniquely initialized self fields; later writes invalidate candidates."""
+def _instance_receiver_name(function):
+    """Return the declared instance receiver parameter, independent of its spelling.
+
+    Python binds the instance to the first positional parameter of an instance
+    method. ``self`` is a convention, not a language keyword. Static/class methods
+    do not expose an instance receiver for this field-propagation analysis.
+    """
+    decorators = {
+        name
+        for decorator in function.decorator_list
+        for name in (getattr(decorator, "id", None), getattr(decorator, "attr", None))
+        if name
+    }
+    if decorators & {"staticmethod", "classmethod"}:
+        return None
+    parameters = function.args.posonlyargs + function.args.args
+    return parameters[0].arg if parameters else None
+
+
+def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
+    """Resolve uniquely initialized receiver fields; later writes invalidate candidates."""
     constructors = [
         item
         for item in class_node.body
@@ -122,7 +316,12 @@ def _field_receivers(graph, owner, class_node, injected=None):
     if len(constructors) != 1:
         return {}
     constructor = constructors[0]
-    _, constructor_types = _declared_receiver_types(graph, owner, constructor)
+    receiver_name = _instance_receiver_name(constructor)
+    if receiver_name is None:
+        return {}
+    _, constructor_types, _ = _declared_receiver_types(
+        graph, owner, constructor, call_cache=call_cache
+    )
     constructor_types.update(injected or {})
     written = {}
     for member in class_node.body:
@@ -133,10 +332,12 @@ def _field_receivers(graph, owner, class_node, injected=None):
                 continue
             targets = item.targets if isinstance(item, ast.Assign) else [item.target]
             for target in targets:
+                member_receiver = _instance_receiver_name(member)
                 if (
-                    isinstance(target, ast.Attribute)
+                    member_receiver is not None
+                    and isinstance(target, ast.Attribute)
                     and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
+                    and target.value.id == member_receiver
                 ):
                     written.setdefault(target.attr, []).append(item)
     result = {}
@@ -151,19 +352,21 @@ def _field_receivers(graph, owner, class_node, injected=None):
         if len(targets) != 1 or not isinstance(targets[0], ast.Attribute):
             continue
         target = targets[0]
-        if not isinstance(target.value, ast.Name) or target.value.id != "self":
+        if not isinstance(target.value, ast.Name) or target.value.id != receiver_name:
             continue
         if len(written[target.attr]) != 1:
             continue
         value = statement.value
-        resolved = _receiver_class(graph, owner, value, constructor_types, {})
+        resolved = _receiver_class(
+            graph, owner, value, constructor_types, {}, receiver_name
+        )
         if resolved is not None:
             result[target.attr] = resolved
     return result
 
 
-def _receiver_class(graph, owner, func, local, fields):
-    """Resolve a simple local, initialized self field, or inline constructor."""
+def _receiver_class(graph, owner, func, local, fields, receiver_name=None):
+    """Resolve a local, initialized receiver field, or inline constructor."""
     if isinstance(func, ast.Name):
         return local.get(func.id)
     if isinstance(func, ast.Call):
@@ -171,13 +374,16 @@ def _receiver_class(graph, owner, func, local, fields):
     if (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Name)
-        and func.value.id == "self"
+        and receiver_name is not None
+        and func.value.id == receiver_name
     ):
         return fields.get(func.attr)
     return None
 
 
-def _constructor_injection_types(graph, classes, methods, known_fields):
+def _constructor_injection_types(
+    graph, classes, methods, known_fields, call_cache, witnesses=None
+):
     """Bind constructor parameters from explicit call sites with typed arguments.
 
     Args:
@@ -192,8 +398,15 @@ def _constructor_injection_types(graph, classes, methods, known_fields):
     observed = {}
     for owner, node in methods:
         field_types = known_fields.get(f"{owner.module}.{owner.owner}", {})
-        calls, local_types = _declared_receiver_types(graph, owner, node, field_types)
+        calls, local_types, bound_lines = _declared_receiver_types(
+            graph, owner, node, field_types, call_cache
+        )
         for call in calls:
+            call_types = {
+                name: identity
+                for name, identity in local_types.items()
+                if bound_lines[name] < call.lineno
+            }
             class_id = graph.resolve_authored_class(
                 owner.module, owner.node_id, call.func
             )
@@ -209,9 +422,13 @@ def _constructor_injection_types(graph, classes, methods, known_fields):
             if len(constructors) != 1 or any(k.arg is None for k in call.keywords):
                 continue
             args = constructors[0].args
-            parameters = args.posonlyargs + args.args
-            if parameters and parameters[0].arg == "self":
-                parameters = parameters[1:]
+            positional_parameters = args.posonlyargs + args.args
+            if not positional_parameters:
+                continue
+            # __init__ receives the instance in its first positional parameter,
+            # whatever identifier the author chose.
+            receiver_parameter = positional_parameters[0].arg
+            parameters = positional_parameters[1:]
             formal = [x.arg for x in parameters]
             if len(call.args) > len(formal):
                 continue
@@ -219,7 +436,7 @@ def _constructor_injection_types(graph, classes, methods, known_fields):
             keyword_names = {
                 item.arg
                 for item in (*args.args, *args.kwonlyargs)
-                if item.arg != "self"
+                if item.arg != receiver_parameter
             }
             if any(
                 keyword.arg in actual
@@ -244,9 +461,13 @@ def _constructor_injection_types(graph, classes, methods, known_fields):
                 continue
             for parameter, expression in actual.items():
                 resolved = _receiver_class(
-                    graph, owner, expression, local_types, field_types
+                    graph, owner, expression, call_types, field_types
                 )
                 observed.setdefault((class_id, parameter), set()).add(resolved)
+                if witnesses is not None and resolved is not None:
+                    witnesses.setdefault((class_id, parameter, resolved), set()).add(
+                        (owner.node_id, owner.path, call.lineno)
+                    )
     inferred = {}
     for (class_id, parameter), possibilities in observed.items():
         if len(possibilities) == 1 and None not in possibilities:
@@ -256,7 +477,7 @@ def _constructor_injection_types(graph, classes, methods, known_fields):
     return inferred
 
 
-def _method_receiver_edges(graph, owner, node, fields):
+def _method_receiver_edges(graph, owner, node, fields, call_cache):
     """Resolve a single lexical callable without guessing owner or polymorphism.
 
     Args:
@@ -269,12 +490,26 @@ def _method_receiver_edges(graph, owner, node, fields):
         Source-located possible call edges, never unverified direct calls.
     """
     edges = []
-    calls, receivers = _declared_receiver_types(graph, owner, node, fields)
+    calls, receivers, bound_lines = _declared_receiver_types(
+        graph, owner, node, fields, call_cache
+    )
     for call in calls:
         func = call.func
         if not isinstance(func, ast.Attribute):
             continue
-        class_id = _receiver_class(graph, owner, func.value, receivers, fields)
+        call_receivers = {
+            name: identity
+            for name, identity in receivers.items()
+            if bound_lines[name] < call.lineno
+        }
+        class_id = _receiver_class(
+            graph,
+            owner,
+            func.value,
+            call_receivers,
+            fields,
+            _instance_receiver_name(node),
+        )
         if class_id is None:
             continue
         target = graph.resolve_authored_method(class_id, func.attr)
@@ -293,7 +528,7 @@ def _method_receiver_edges(graph, owner, node, fields):
     return edges
 
 
-def _receiver_declarations(graph):
+def _receiver_declarations(graph, call_cache):
     """Index real class declarations and callable owners for typed propagation.
 
     Args:
@@ -332,13 +567,15 @@ def _receiver_declarations(graph):
         if is_class:
             class_declarations[owner.node_id] = node
             class_owners[owner.node_id] = owner
-            class_nodes[owner.node_id] = _field_receivers(graph, owner, node)
+            class_nodes[owner.node_id] = _field_receivers(
+                graph, owner, node, call_cache=call_cache
+            )
         else:
             methods.append((owner, node))
     return class_nodes, class_declarations, class_owners, methods
 
 
-def typed_receiver_edges(graph):
+def typed_receiver_projection(graph):
     """Create MAY_DISPATCH facts only for uniquely source-bound typed receivers.
 
     Args:
@@ -348,15 +585,22 @@ def typed_receiver_edges(graph):
         Tuple of possible call edges with source positions; never DIRECT_CALL.
     """
     edges = []
+    call_cache = {}
     class_nodes, class_declarations, class_owners, methods = _receiver_declarations(
-        graph
+        graph, call_cache
     )
+    declared_fields = {owner: dict(fields) for owner, fields in class_nodes.items()}
+    witnesses = {}
     injected = _constructor_injection_types(
-        graph, class_declarations, methods, class_nodes
+        graph, class_declarations, methods, class_nodes, call_cache, witnesses
     )
     for class_id, fields in injected.items():
         class_nodes[class_id] = _field_receivers(
-            graph, class_owners[class_id], class_declarations[class_id], fields
+            graph,
+            class_owners[class_id],
+            class_declarations[class_id],
+            fields,
+            call_cache,
         )
     for owner, node in methods:
         identity = f"{owner.module}.{owner.owner}"
@@ -364,5 +608,22 @@ def typed_receiver_edges(graph):
             fields = class_nodes[identity]
         else:
             fields = {}  # Standalone functions have no instance receiver fields.
-        edges.extend(_method_receiver_edges(graph, owner, node, fields))
-    return tuple(edges)
+        edges.extend(_method_receiver_edges(graph, owner, node, fields, call_cache))
+    from .reflection_member_contract import reflection_member_contracts
+
+    contracts = reflection_member_contracts(
+        graph,
+        methods,
+        class_declarations,
+        declared_fields,
+        class_nodes,
+        injected,
+        witnesses,
+        call_cache,
+    )
+    return tuple(edges), contracts
+
+
+def typed_receiver_edges(graph):
+    """返回既有接收者调用边，保持公开投影入口的结果合同。"""
+    return typed_receiver_projection(graph)[0]

@@ -1,0 +1,18 @@
+from typing import TypedDict
+
+class Payload(TypedDict):
+    id: int
+
+def produce() -> Payload:
+    return {"id": 1}
+
+def helper():
+    return 1
+    missing()
+
+def consume(data: Payload):
+    helper()
+    return data
+
+def run():
+    return consume(produce())

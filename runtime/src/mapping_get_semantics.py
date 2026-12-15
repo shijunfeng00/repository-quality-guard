@@ -7,8 +7,13 @@ retains traversal and finding emission responsibilities without a parallel graph
 from __future__ import annotations
 
 import ast
+from collections import Counter, defaultdict
 from typing import Protocol
-from .ast_utils import annotation_is_mapping, dotted_name
+from pathlib import Path
+from .ast_utils import dotted_name
+from .source_inputs import MAPPING_IMPORT_MEMBERS
+from .typed_consumers import rebound_module_names
+from .typed_guard_flow import presence_witnesses
 
 
 class MappingGetSyntax(Protocol):
@@ -19,6 +24,7 @@ class MappingGetSyntax(Protocol):
     """
 
     tree: ast.Module | None
+    path: Path
 
 
 class MappingGetOwner(Protocol):
@@ -32,6 +38,13 @@ class MappingGetOwner(Protocol):
     local_classes: dict[str, ast.ClassDef]
     class_stack: list[str]
     function_node_stack: list[ast.FunctionDef | ast.AsyncFunctionDef]
+    native_mapping_overrides: frozenset[tuple[str, int, str]]
+    native_mapping_local_imports: frozenset[tuple[str, str]]
+
+    @property
+    def annotation_nodes(self) -> dict[str, ast.expr]:
+        """返回同一源码快照内当前可见注解的原 AST 节点。"""
+        ...
 
     @property
     def annotations(self) -> dict[str, str]:
@@ -60,53 +73,234 @@ class MappingGetSemantics:
             None; the analyzer only retains this visitor's stable state.
         """
         self.owner = owner
+        self._literal_returns: dict[str, ast.Dict] | None = None
         self._parents: dict[ast.AST, ast.AST] | None = None
+        self._mapping_identities: dict[ast.expr, str | None] = {}
+        self._presence_by_receiver: dict[tuple[ast.AST, str], dict] = {}
+        self._module_import_roots = (
+            frozenset(
+                alias.asname or alias.name.split(".", 1)[0]
+                for statement in owner.facts.tree.body
+                if isinstance(statement, (ast.Import, ast.ImportFrom))
+                for alias in statement.names
+            )
+            if owner.facts.tree is not None
+            else frozenset()
+        )
+        self._rebound_modules = (
+            rebound_module_names(owner.facts.tree)
+            if owner.facts.tree is not None
+            else set()
+        )
+        # One immutable lexical index per function, discarded with this collector.
+        # Repeated .get() calls must not walk the full function for each receiver.
+        self._local_indices: dict[
+            ast.FunctionDef | ast.AsyncFunctionDef,
+            tuple[Counter[str], dict[str, tuple[ast.expr | None, ...]]],
+        ] = {}
 
-    def _mapping_class_or_method(self, class_name: str) -> str:
+    def _literal_producers(self) -> dict[str, ast.Dict]:
+        """仅接受唯一绑定、无装饰器、唯一执行语句返回字典字面量的模块函数。"""
+        tree = self.owner.facts.tree
+        if tree is None:
+            return {}
+        candidates = {}
+        for definition in tree.body:
+            if not isinstance(definition, ast.FunctionDef) or definition.decorator_list:
+                continue
+            body = definition.body[int(ast.get_docstring(definition) is not None) :]
+            if (
+                len(body) == 1
+                and isinstance(body[0], ast.Return)
+                and isinstance(body[0].value, ast.Dict)
+            ):
+                candidates[definition.name] = body[0].value
+        if not candidates:
+            return {}
+        # 对同名局部绑定也保守处理，不将不同作用域的调用错误相连。
+        writes: Counter[str] = Counter()
+        for item in ast.walk(tree):
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                writes[item.name] += 1
+            elif isinstance(item, ast.Name) and isinstance(
+                item.ctx, (ast.Store, ast.Del)
+            ):
+                writes[item.id] += 1
+            elif isinstance(item, ast.alias):
+                if item.name == "*":
+                    return {}
+                writes[item.asname or item.name.split(".")[0]] += 1
+            elif (
+                isinstance(item, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+                and item.name
+            ):
+                writes[item.name] += 1
+            elif isinstance(item, ast.MatchMapping) and item.rest:
+                writes[item.rest] += 1
+        return {name: value for name, value in candidates.items() if writes[name] == 1}
+
+    def literal_return_key(self, node: ast.Call, selector: str) -> str | None:
+        """直接调用或相邻局部赋值后立即读取，拒绝中途修改和未知返回分支。"""
+        if (
+            not selector
+            or not isinstance(node.func, ast.Attribute)
+            or len(node.args) != 2
+            or node.keywords
+        ):
+            return None
+        receiver = node.func.value
+        if isinstance(receiver, ast.Name):
+            if not self.owner.function_node_stack:
+                return None
+            function = self.owner.function_node_stack[-1]
+            parent = self._parent_index().get(node)
+            if not isinstance(parent, ast.Return) or parent not in function.body:
+                return None
+            index = function.body.index(parent)
+            if not index or self._local_index(function)[0][receiver.id] != 1:
+                return None
+            prior = function.body[index - 1]
+            if not isinstance(prior, ast.Assign) or len(prior.targets) != 1:
+                return None
+            target = prior.targets[0]
+            if not isinstance(target, ast.Name) or target.id != receiver.id:
+                return None
+            if parent.value is not node or not isinstance(node.args[1], ast.Constant):
+                return None
+            receiver = prior.value
+        if not isinstance(receiver, ast.Call) or not isinstance(
+            receiver.func, ast.Name
+        ):
+            return None
+        parents = self._parent_index()
+        scope = parents.get(node)
+        while scope is not None:
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                args = scope.args
+                params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                if any(p and p.arg == receiver.func.id for p in params):
+                    return None
+            scope = parents.get(scope)
+        if self._literal_returns is None:
+            self._literal_returns = self._literal_producers()
+        result = self._literal_returns.get(receiver.func.id)
+        if result is not None and any(
+            isinstance(k, ast.Constant) and k.value == selector for k in result.keys
+        ):
+            return f"literal_return:{receiver.func.id}:{result.lineno}"
+        return None
+
+    def _local_index(
+        self, function: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> tuple[Counter[str], dict[str, tuple[ast.expr | None, ...]]]:
+        """Reuse exact authored writes and assignments within one AST snapshot."""
+        cached = self._local_indices.get(function)
+        if cached is not None:
+            return cached
+        writes: Counter[str] = Counter()
+        assignments: dict[str, list[ast.expr | None]] = defaultdict(list)
+        for item in ast.walk(function):
+            if isinstance(item, ast.Name) and isinstance(
+                item.ctx, (ast.Store, ast.Del)
+            ):
+                writes[item.id] += 1
+            if isinstance(item, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    (item.target,) if isinstance(item, ast.AnnAssign) else item.targets
+                )
+                for name in {
+                    target.id for target in targets if isinstance(target, ast.Name)
+                }:
+                    assignments[name].append(item.value)
+        result = (writes, {name: tuple(values) for name, values in assignments.items()})
+        self._local_indices[function] = result
+        return result
+
+    def _mapping_class_or_method(
+        self, class_name: str, expression: ast.expr | None = None
+    ) -> str:
         """Inspect local class hierarchy before attributing get to Mapping.
 
         External unresolved ancestors never provide a negative proof.
         """
-        visited: set[str] = set()
 
-        def resolve(name: str) -> str:
+        def resolve(
+            name: str, ancestors: frozenset[str], source: ast.expr | None
+        ) -> str:
             """Resolve a local class or base without assuming its runtime MRO.
 
             Args:
                 name: Name of the authored local class or ancestor.
+                ancestors: Classes on the current inheritance path.
+                source: 原源码中的类型或构造器表达式，保持实际词法作用域。
 
             Returns:
                 Mapping, method, or unknown source-bound owner classification.
             """
-            if name in visited:
+            if name in ancestors:
                 return "unknown"
-            visited.add(name)
-            if name in {"dict", "Dict", "Mapping", "MutableMapping", "TypedDict"}:
-                return "mapping"
+            # A qualified foreign base is not the builtin/typing declaration
+            # with the same final segment. It leaves method ownership open.
+            root = name.split(".", 1)[0]
+            if (
+                root in self._rebound_modules
+                or (
+                    self.owner.facts.path.as_posix(),
+                    root,
+                )
+                in self.owner.native_mapping_local_imports
+            ):
+                return "unknown"
             definition = self.owner.local_classes.get(name)
             if definition is None:
+                if source is None or self.owner.facts.tree is None:
+                    return "unknown"
+                if source not in self._mapping_identities:
+                    # 延迟导入复用统一绑定器，避免 facts → semantics → facts 环。
+                    from .state_boundary_rules import (
+                        resolve_lexical_expression_identity,
+                    )
+
+                    self._mapping_identities[source] = (
+                        resolve_lexical_expression_identity(
+                            source,
+                            source,
+                            self.owner.facts.tree,
+                            self._parent_index(),
+                            frozenset({"dict"}),
+                        )
+                    )
+                identity = self._mapping_identities[source]
+                if identity == "builtins.dict":
+                    return "mapping"
+                # 原生本地导入证明只覆盖模块级 binding；函数内新导入和未知
+                # 类型别名不能借另一个作用域的 stdlib 拼写获得身份。
+                if root not in self._module_import_roots or identity is None:
+                    return "unknown"
+                module, _, member = identity.rpartition(".")
+                if member in MAPPING_IMPORT_MEMBERS.get(module, ()):
+                    return "mapping"
                 return "unknown"
-            parents = [
-                dotted_name(base.value if isinstance(base, ast.Subscript) else base)
-                for base in definition.bases
-            ]
-            inherited = [resolve(parent.split(".")[-1]) for parent in parents]
-            if "mapping" in inherited and "method" in inherited:
-                return "unknown"  # Unproved multiple-inheritance method resolution.
-            if "mapping" in inherited:
-                return "mapping"
-            if (
-                any(
-                    isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and item.name == "get"
-                    for item in definition.body
-                )
-                or "method" in inherited
+            # An authored override owns the method even when a base is a mapping.
+            if any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and item.name == "get"
+                for item in definition.body
             ):
                 return "method"
-            return "unknown"
+            parents = [
+                base.value if isinstance(base, ast.Subscript) else base
+                for base in definition.bases
+            ]
+            inherited = {
+                resolve(dotted_name(parent), ancestors | {name}, parent)
+                for parent in parents
+            }
+            # A base outside the proven hierarchy could supply an override.
+            # Distinct known owners also leave the effective MRO unresolved.
+            return next(iter(inherited)) if len(inherited) == 1 else "unknown"
 
-        return resolve(class_name)
+        return resolve(class_name, frozenset(), expression)
 
     def _constructor_field_owner(
         self, method: ast.FunctionDef | ast.AsyncFunctionDef, field: str
@@ -129,16 +323,21 @@ class MappingGetSemantics:
             ):
                 continue
             value = statement.value
+            annotation = (
+                statement.annotation.value
+                if isinstance(statement, ast.AnnAssign)
+                and isinstance(statement.annotation, ast.Subscript)
+                else statement.annotation
+                if isinstance(statement, ast.AnnAssign)
+                else None
+            )
             if (
                 (
-                    isinstance(statement, ast.AnnAssign)
-                    and (
-                        annotation_is_mapping(statement.annotation)
-                        or self._mapping_class_or_method(
-                            dotted_name(statement.annotation).split(".")[-1]
-                        )
-                        == "mapping"
+                    annotation is not None
+                    and self._mapping_class_or_method(
+                        dotted_name(annotation), annotation
                     )
+                    == "mapping"
                 )
                 or isinstance(value, (ast.Dict, ast.DictComp))
                 or (
@@ -149,7 +348,7 @@ class MappingGetSemantics:
                 return "mapping"
             if isinstance(value, ast.Call):
                 return self._mapping_class_or_method(
-                    dotted_name(value.func).split(".")[-1]
+                    dotted_name(value.func), value.func
                 )
             if isinstance(value, ast.Name):
                 assignments = [
@@ -190,8 +389,31 @@ class MappingGetSemantics:
                 dotted_name(base.value if isinstance(base, ast.Subscript) else base)
                 for base in owner.bases
             ]
-            class_name = parents[0].split(".")[-1] if len(parents) == 1 else ""
+            class_name = parents[0] if len(parents) == 1 else ""
         return "unknown"
+
+    def _formal_annotation(self, receiver_name: str) -> ast.expr | None:
+        """Read the current formal's existing annotation without inferring its type."""
+        if not receiver_name.isidentifier() or not self.owner.function_node_stack:
+            return None
+        function = self.owner.function_node_stack[-1]
+        args = (
+            *function.args.posonlyargs,
+            *function.args.args,
+            *function.args.kwonlyargs,
+        )
+        return next((arg.annotation for arg in args if arg.arg == receiver_name), None)
+
+    def has_formal_annotation(self, receiver_name: str) -> bool:
+        """Check for an authored annotation, including generic syntax.
+
+        Args:
+            receiver_name: Local name of the candidate receiver.
+
+        Returns:
+            Whether the current formal has an annotation in the captured source.
+        """
+        return self._formal_annotation(receiver_name) is not None
 
     def rebound_formal_receiver(self, receiver_name: str) -> bool:
         """Determine whether an authored formal receiver has local rebindings.
@@ -205,15 +427,16 @@ class MappingGetSemantics:
         """
         if not receiver_name.isidentifier() or not self.owner.function_node_stack:
             return False
-        if receiver_name not in self.owner.annotations:
+        if (
+            receiver_name not in self.owner.annotation_nodes
+            and not self.has_formal_annotation(receiver_name)
+        ):
             return False
         function = self.owner.function_node_stack[-1]
-        return any(
-            isinstance(item, ast.Name)
-            and item.id == receiver_name
-            and isinstance(item.ctx, (ast.Store, ast.Del))
-            for item in ast.walk(function)
-        )
+        annotation = self.owner.annotation_nodes.get(receiver_name)
+        declaration = self._parent_index().get(annotation)
+        declared_write = int(isinstance(declaration, ast.AnnAssign))
+        return self._local_index(function)[0][receiver_name] > declared_write
 
     def local_get_owner(self, receiver_name: str) -> str:
         """Classify a local get receiver using authored owners and constructors.
@@ -225,6 +448,18 @@ class MappingGetSemantics:
             Mapping, local method, or unresolved owner classification.
         """
         root, _, field = receiver_name.partition(".")
+        if (
+            not field
+            and self.owner.function_node_stack
+            and (
+                self.owner.facts.path.as_posix(),
+                self.owner.function_node_stack[-1].lineno,
+                root,
+            )
+            in self.owner.native_mapping_overrides
+            and not self.rebound_formal_receiver(root)
+        ):
+            return "method"
         if root in {"self", "cls"} and self.owner.class_stack:
             class_name = self.owner.class_stack[-1]
             return (
@@ -234,28 +469,27 @@ class MappingGetSemantics:
             )
         if field:
             return "unknown"
-        class_name = (
-            ""
+        annotation = (
+            None
             if self.rebound_formal_receiver(root)
-            else self.owner.annotations.get(root, "").split(".")[-1]
+            else self.owner.annotation_nodes.get(root)
         )
+        expression = (
+            annotation.value if isinstance(annotation, ast.Subscript) else annotation
+        )
+        class_name = dotted_name(expression) if expression is not None else ""
         if not class_name and self.owner.function_node_stack:
-            declarations = [
-                item.value
-                for item in ast.walk(self.owner.function_node_stack[-1])
-                if isinstance(item, (ast.Assign, ast.AnnAssign))
-                and any(
-                    isinstance(target, ast.Name) and target.id == root
-                    for target in (
-                        (item.target,)
-                        if isinstance(item, ast.AnnAssign)
-                        else item.targets
-                    )
-                )
-            ]
+            declarations = self._local_index(self.owner.function_node_stack[-1])[1].get(
+                root, ()
+            )
             if len(declarations) == 1 and isinstance(declarations[0], ast.Call):
-                class_name = dotted_name(declarations[0].func).split(".")[-1]
-        return self._mapping_class_or_method(class_name) if class_name else "unknown"
+                class_name = dotted_name(declarations[0].func)
+                expression = declarations[0].func
+        return (
+            self._mapping_class_or_method(class_name, expression)
+            if class_name
+            else "unknown"
+        )
 
     def _self_field_type(self, field: str) -> str:
         """Read one authored self.field annotation from constructor source."""
@@ -299,18 +533,18 @@ class MappingGetSemantics:
         if not receiver_name.isidentifier() or not self.owner.function_node_stack:
             return receiver_name
         function = self.owner.function_node_stack[-1]
-        writes = [
-            part.id
-            for part in ast.walk(function)
-            if isinstance(part, ast.Name) and isinstance(part.ctx, (ast.Store, ast.Del))
-        ]
+        writes = self._local_index(function)[0]
         current = receiver_name
         seen: set[str] = set()
         while current not in seen:
             seen.add(current)
-            if current in self.owner.annotations:
-                return current if writes.count(current) == 0 else receiver_name
-            if writes.count(current) != 1:
+            if current in self.owner.annotation_nodes:
+                return (
+                    current
+                    if not self.rebound_formal_receiver(current)
+                    else receiver_name
+                )
+            if writes[current] != 1:
                 break
             assigned = [
                 stmt
@@ -326,7 +560,7 @@ class MappingGetSemantics:
                 break
             source = dotted_name(assigned[0].value)
             if source.startswith("self."):
-                return source if writes.count("self") == 0 else receiver_name
+                return source if writes["self"] == 0 else receiver_name
             if not source.isidentifier():
                 break
             current = source
@@ -397,32 +631,15 @@ class MappingGetSemantics:
         return None
 
     def established_key_guard(
-        self, receiver_name: str, selector: str, node: ast.Call
+        self, receiver_name: str, selector: str, node: ast.expr
     ) -> bool:
-        """Prove a missing-key guard aborts immediately before a direct return.
-
-        Args:
-            receiver_name: Identity used by the guard and subsequent read.
-            selector: Exact literal key checked before the read.
-            node: Source-bound mapping call directly returned after the guard.
-
-        Returns:
-            True only when an adjacent top-level missing-key branch raises
-            before that exact read, without an intervening mutation path.
-        """
+        """复用同一结构化 CFG 的键存在证据，读取前重绑和未知效果使证明失效。"""
         if not self.owner.function_node_stack or not selector:
             return False
         function = self.owner.function_node_stack[-1]
-        # This bounded proof accepts no intervening statements or receiver writes.
-        if receiver_name.isidentifier() and any(
-            isinstance(item, ast.Name)
-            and item.id == receiver_name
-            and isinstance(item.ctx, (ast.Store, ast.Del))
-            for item in ast.walk(function)
-        ):
-            return False
-        for guard, following in zip(function.body, function.body[1:]):
-            if (
+        if not receiver_name.isidentifier():
+            # 保留旧合同的相邻属性 Guard；跨语句属性身份留待成员关系图认证。
+            return any(
                 isinstance(guard, ast.If)
                 and not guard.orelse
                 and len(guard.body) == 1
@@ -436,9 +653,21 @@ class MappingGetSemantics:
                 and guard.test.left.value == selector
                 and len(guard.test.comparators) == 1
                 and dotted_name(guard.test.comparators[0]) == receiver_name
-            ):
-                return True
-        return False
+                for guard, following in zip(function.body, function.body[1:])
+            )
+        key = (function, receiver_name)
+        if key not in self._presence_by_receiver:
+            self._presence_by_receiver[key] = presence_witnesses(
+                function, {receiver_name}, mapping_calls=True
+            )
+        # IfExp 的首个下标读取可能已受本次判断保护，不能据此证明判断自身冗余。
+        location = node.test if isinstance(node, ast.IfExp) else node
+        return (
+            location.lineno,
+            location.col_offset,
+            receiver_name,
+            selector,
+        ) in self._presence_by_receiver[key]
 
     def required_schema_key(self, receiver_name: str, selector: str) -> bool:
         """Determine whether a named TypedDict field is contractually required.

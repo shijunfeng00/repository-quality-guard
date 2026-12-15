@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import ast
 from collections import defaultdict
+from typing import TYPE_CHECKING
 
 from .ast_utils import (
     decorator_leaf,
@@ -28,6 +29,9 @@ from .policy_common import (
     expression_type,
 )
 from .return_rules import return_shape
+
+if TYPE_CHECKING:
+    from .native_inert_calls import InertCallProof
 
 STATE_MAPPING_METHODS = {
     "clear",
@@ -350,6 +354,7 @@ def check_agent_rules(
     contracts: dict[str, StateContract],
     config: GuardConfig,
     signals: RepositorySignals,
+    inert_history_call: InertCallProof | None = None,
 ) -> list[Finding]:
     """
     检查 Tool、State、History 和 Trace 的边界。
@@ -362,6 +367,7 @@ def check_agent_rules(
         contracts: 仓库状态契约。
         config: 当前仓库质量配置。
         signals: 跨模块信号汇总对象。
+        inert_history_call: 可选的无副作用调用证明。
 
     Returns:
         Agent 专项规则发现列表。
@@ -385,7 +391,11 @@ def check_agent_rules(
     findings.extend(check_state_merge_methods(facts, node, qualname, methods))
     if is_tool:
         findings.extend(check_tool_contract(facts, node, qualname, nodes))
-    findings.extend(check_history_trace_rules(facts, node, qualname, nodes, config))
+    findings.extend(
+        check_history_trace_rules(
+            facts, node, qualname, nodes, config, inert_history_call
+        )
+    )
     return findings
 
 
@@ -954,7 +964,7 @@ def check_tool_contract(
     """
     findings: list[Finding] = []
     returns = [item for item in nodes if isinstance(item, ast.Return)]
-    shapes = {return_shape(item.value) for item in returns}
+    shapes = {return_shape(item.value, facts=facts) for item in returns}
     dict_keys = tool_return_dict_keys(returns)
     docstring = ast.get_docstring(node, clean=False) or ""
     undocumented = sorted(key for key in dict_keys if key not in docstring)
@@ -994,6 +1004,7 @@ def check_history_trace_rules(
     qualname: str,
     nodes: list[ast.AST],
     config: GuardConfig,
+    inert_history_call: InertCallProof | None = None,
 ) -> list[Finding]:
     """
     检查 History、Trace 和失败路径的数据边界。
@@ -1004,6 +1015,7 @@ def check_history_trace_rules(
         qualname: 函数限定名称。
         nodes: 当前函数直接拥有的 AST 节点。
         config: 当前仓库质量配置。
+        inert_history_call: 可选的无副作用调用证明。
 
     Returns:
         History 与 Trace 发现列表。
@@ -1022,7 +1034,14 @@ def check_history_trace_rules(
         for name in call_names
     )
     context = HistoryTraceRuleContext(
-        facts, node, qualname, nodes, config, uses_history, uses_trace
+        facts,
+        node,
+        qualname,
+        nodes,
+        config,
+        uses_history,
+        uses_trace,
+        inert_history_call,
     )
     findings: list[Finding] = []
     findings.extend(MixedHistoryTraceRule().evaluate(context))
@@ -1456,7 +1475,7 @@ class ToolReturnContractContext:
 class HistoryTraceRuleContext:
     """Carry typed rule inputs: facts, node, qualname, nodes, config.
 
-    Fields: facts, node, qualname, nodes, config, uses_history, uses_trace."""
+    Fields: facts, node, qualname, nodes, config, uses_history, uses_trace, inert_history_call."""
 
     facts: ModuleFacts
     node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -1465,6 +1484,7 @@ class HistoryTraceRuleContext:
     config: GuardConfig
     uses_history: bool
     uses_trace: bool
+    inert_history_call: InertCallProof | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -1646,20 +1666,27 @@ class FailureHistoryPollutionRule(CoreQualityRule[HistoryTraceRuleContext]):
         for item in nodes:
             if not isinstance(item, ast.ExceptHandler):
                 continue
-            history_calls = [
-                child
-                for statement in item.body
-                for child in ast.walk(statement)
-                if isinstance(child, ast.Call)
-                and any(
-                    marker in call_name(child).lower()
-                    for marker in config.history_markers
-                )
-            ]
-            if history_calls:
+            history_call = next(
+                (
+                    child
+                    for statement in item.body
+                    for child in ast.walk(statement)
+                    if isinstance(child, ast.Call)
+                    and any(
+                        marker in call_name(child).lower()
+                        for marker in config.history_markers
+                    )
+                    and (
+                        context.inert_history_call is None
+                        or not context.inert_history_call(facts.path.as_posix(), child)
+                    )
+                ),
+                None,
+            )
+            if history_call is not None:
                 findings.append(
                     facts.make_finding(
-                        history_calls[0],
+                        history_call,
                         "QG130",
                         "异常处理路径把失败步骤写入 History。",
                         symbol=qualname,

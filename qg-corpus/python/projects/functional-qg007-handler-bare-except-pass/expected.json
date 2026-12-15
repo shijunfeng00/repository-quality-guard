@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-bare-except-pass",
+  "present": [
+    "QG007"
+  ],
+  "absent": []
+}

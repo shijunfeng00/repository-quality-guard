@@ -1,0 +1,46 @@
+[workspace]
+members = [
+    "workspace-hack",
+    "bifrost-jvm-analysis",
+    "bifrost-rust-analysis",
+    "bifrost-go-analysis",
+    "bifrost-csharp-analysis",
+    "bifrost-php-analysis",
+    "bifrost-cpp-analysis",
+    "bifrost-python-analysis",
+    "bifrost-js-ts-analysis",
+    "bifrost-ruby-analysis",
+    "bifrost-tools",
+    "bifrost-semantic",
+    "bifrost-store",
+    "bifrost-analysis",
+    "bifrost-core",
+    "bifrost-cpp",
+    "bifrost-csharp",
+    "bifrost-flow",
+    "bifrost-go",
+    "bifrost-js-ts",
+    "bifrost-jvm",
+    "bifrost-php",
+    "bifrost-python",
+    "bifrost-ruby",
+    "bifrost-rust",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.15.2"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+repository = "https://github.com/BrokkAi/bifrost"
+homepage = "https://github.com/BrokkAi/bifrost"
+keywords = ["analyzer", "tree-sitter", "code-analysis"]
+categories = ["development-tools", "parser-implementations"]
+
+[workspace.dependencies]
+workspace-hack = { path = "workspace-hack" }
+brokk-bifrost-store = { path = "bifrost-store", version = "=0.15.2" }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(scheduled_tests)"] }

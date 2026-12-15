@@ -1,0 +1,7 @@
+{
+  "case_id": "ast-protocol-declared_frozen_postinit_field_is_not_qg183",
+  "present": [],
+  "absent": [
+    "QG183"
+  ]
+}

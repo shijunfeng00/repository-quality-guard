@@ -1,0 +1,7 @@
+{
+  "case_id": "ast-protocol-shadowed_ast_is_not_trusted",
+  "present": [],
+  "absent": [
+    "QG060"
+  ]
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "label": "fixed_before",
+    "commit": "355a74e1d27de582b481850de55d3b9e761e15f2",
+    "path": "llm/image.py",
+    "artifact": "fixed_before.txt",
+    "sha256": "1b6eff36949968f51e09710022ba8d8c2091496369e8e941cd3894815a17a69e",
+    "git_blob": "3484961606d6a28cc2301817366ca3000018747f"
+  },
+  {
+    "label": "fixed_after",
+    "commit": "154998a93dff6dbe969cb26a216ba762e71e3313",
+    "path": "llm/image.py",
+    "artifact": "fixed_after.txt",
+    "sha256": "758232aa41b18f85d9b14be168df94d49d4fb239c225575fff9d16dbe1afabbd",
+    "git_blob": "b0221c7f66b84e40faa3cfe096445251632afd7c"
+  },
+  {
+    "label": "sampling",
+    "commit": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+    "path": "llm/request_policy.py",
+    "artifact": "sampling.txt",
+    "sha256": "d5ef0da86d2a18e46c5f80b94c3b3fdf136303dc7c371b4a621ecdd16bc8a3cd",
+    "git_blob": "5080f07a1c599b1a57c52d077f6900871c65acd6"
+  }
+]

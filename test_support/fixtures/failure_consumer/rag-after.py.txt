@@ -1,0 +1,699 @@
+# -*- coding: utf-8 -*-
+"""
+knowledge_graph_query.py
+
+Knowledge Graph 相关能力封装：
+- 图索引维护：ingest / delete
+- 图查询原语：mentions / triples
+- graph 候选生成：seed(flat) -> mentions -> multi-hop triples -> 回表 chunks
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+from .utils import HttpClient, Json, bulk_index_docs, hash_short_sha1
+
+
+@dataclass
+class GraphQueryConfig:
+    """
+    graph 查询参数配置。
+
+    该配置对象用于统一 graph 检索阶段的最终生效参数，
+    行为上对应 OpenSearchEngineConfig 的 graph_* 默认项。
+    """
+
+    hops: int
+    seed_flat_topk: int
+    seed_kg_docs_topk: int
+    edge_topk_per_hop: int
+    graph_max_evidence_pairs: int
+    chunk_fetch_cap: int
+
+
+class KnowledgeGraphQuery:
+    """
+    Knowledge Graph 查询与维护封装。
+
+    负责：
+    - 图索引存在性检查
+    - 图索引增删改维护
+    - graph 检索候选生成
+    """
+
+    def __init__(
+        self,
+        cfg: Any,
+        http: HttpClient,
+        dsl: Any,
+        logger: Optional[logging.Logger] = None,
+        kg: Optional[Any] = None,
+        kg_lock: Optional[Any] = None,
+    ) -> None:
+        """
+        初始化 KnowledgeGraphQuery。
+
+        Args:
+            cfg: OpenSearchEngineConfig 实例。
+            http: OpenSearch HTTP 客户端。
+            dsl: 元数据 DSL 解析器。
+            logger: 可选日志对象。
+            kg: 知识图谱抽取器实例。
+            kg_lock: 可选锁对象，用于串行化 KG 抽取。
+        """
+        self.cfg = cfg
+        self.http = http
+        self._dsl = dsl
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+        self.kg = kg
+        self._kg_lock = kg_lock
+
+    @property
+    def graph_index(self) -> str:
+        """
+        返回图索引名。
+
+        Returns:
+            str: {base_index}{graph_index_suffix}
+        """
+        return f"{self.cfg.index}{self.cfg.graph_index_suffix}"
+
+    def _index_exists(self, index_name: str) -> bool:
+        """
+        判断指定索引是否存在。
+
+        Args:
+            index_name: 索引名。
+
+        Returns:
+            bool:
+                - True: 索引存在
+                - False: 索引不存在
+
+        Raises:
+            RuntimeError: HEAD 请求返回非 404 且 >=400 时抛出。
+        """
+        name = str(index_name).strip()
+        if name == "":
+            return False
+
+        response = self.http.head_raw(name, timeout=self.cfg.request_timeout)
+        if response.status_code == 404:
+            return False
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"[OpenSearch 索引存在性检查失败] HEAD {self.http.url(name)} -> {response.status_code}\n"
+                f"{(response.text or '')[:2000]}"
+            )
+        return True
+
+    def available(self) -> bool:
+        """
+        判断当前图索引是否可用。
+
+        Returns:
+            bool:
+                - True: kg 实例存在且图索引存在
+                - False: kg 未初始化或图索引不存在
+        """
+        if self.kg is None:
+            return False
+        return self._index_exists(self.graph_index)
+
+    def delete_doc_ids(self, doc_ids: List[str]) -> None:
+        """
+        删除指定 doc_id 在图索引中的记录。
+
+        Args:
+            doc_ids: 待删除的文档 ID 列表。
+
+        Returns:
+            None
+        """
+        if self.kg is None:
+            raise RuntimeError("KnowledgeGraphQuery.delete_doc_ids: kg 未初始化")
+
+        normalized = [str(x).strip() for x in doc_ids if str(x).strip() != ""]
+        if len(normalized) == 0:
+            return
+
+        body = {"query": {"terms": {"doc_id": normalized}}}
+        self.http.post(
+            f"{self.graph_index}/_delete_by_query",
+            body,
+            timeout=self.cfg.request_timeout * 4,
+        )
+
+    def ingest_from_bulk_ndjson(
+        self,
+        bulk_ndjson_path: Union[str, Path],
+        doc_id: str,
+        file_name: str,
+        source_path: str,
+    ) -> None:
+        """
+        从 chunks bulk NDJSON 中抽取 mentions / triples，并写入图索引。
+
+        Args:
+            bulk_ndjson_path: chunks bulk NDJSON 文件路径。
+            doc_id: 文档 ID。
+            file_name: 原始文件名。
+            source_path: 原始文件路径。
+
+        Returns:
+            None
+
+        Raises:
+            RuntimeError: kg 未初始化或抽取结果字段不完整时抛出。
+        """
+        if self.kg is None:
+            raise RuntimeError("KnowledgeGraphQuery.ingest_from_bulk_ndjson: kg 未初始化")
+
+        start = time.perf_counter()
+        ndjson_path = Path(bulk_ndjson_path)
+
+        if self._kg_lock is None:
+            parsed = self.kg.forward(str(ndjson_path))
+        else:
+            with self._kg_lock:
+                parsed = self.kg.forward(str(ndjson_path))
+
+        if "mentions" not in parsed or "triples" not in parsed:
+            raise RuntimeError("KG 抽取结果缺少 mentions 或 triples 字段")
+
+        mentions = parsed["mentions"]
+        triples = parsed["triples"]
+
+        docs: List[Tuple[str, Json]] = []
+
+        for mention in mentions:
+            chunk_id = int(mention["chunk_id"])
+            text = str(mention["text"])
+            entity_type = str(mention["type"])
+            canonical_id = str(mention["canonical_id"])
+            start_pos = int(mention["start"])
+            end_pos = int(mention["end"])
+            confidence = float(mention["confidence"])
+
+            _id = f"{doc_id}:M:{chunk_id}:{entity_type}:{start_pos}:{end_pos}:{hash_short_sha1(canonical_id + '|' + text)}"
+            src = {
+                "doc_type": "mention",
+                "doc_id": doc_id,
+                "file_name": file_name,
+                "source_path": source_path,
+                "chunk_id": chunk_id,
+                "entity_type": entity_type,
+                "text": text,
+                "canonical_id": canonical_id,
+                "start": start_pos,
+                "end": end_pos,
+                "confidence": confidence,
+            }
+            docs.append((_id, src))
+
+        for triple in triples:
+            head = str(triple["head"])
+            rel = str(triple["rel"])
+            tail = str(triple["tail"])
+            weight = float(triple["weight"])
+            evidence = triple["evidence"]
+            ev_chunk = int(evidence["chunk_id"])
+            ev_text = str(evidence["text"])
+            if len(ev_text) > 240:
+                ev_text = ev_text[:240] + "..."
+
+            _id = f"{doc_id}:T:{ev_chunk}:{hash_short_sha1(head + '|' + rel + '|' + tail + '|' + ev_text)}"
+            src = {
+                "doc_type": "triple",
+                "doc_id": doc_id,
+                "file_name": file_name,
+                "source_path": source_path,
+                "chunk_id": ev_chunk,
+                "head": head,
+                "rel": rel,
+                "tail": tail,
+                "weight": weight,
+                "evidence_text": ev_text,
+            }
+            docs.append((_id, src))
+
+        batch_size = max(1000, self.cfg.bulk_max_lines)
+        batch: List[Tuple[str, Json]] = []
+        for doc in docs:
+            batch.append(doc)
+            if len(batch) >= batch_size:
+                bulk_index_docs(self.http, self.graph_index, batch)
+                batch = []
+
+        if len(batch) > 0:
+            bulk_index_docs(self.http, self.graph_index, batch)
+
+        self.http.post(f"{self.graph_index}/_refresh", {})
+
+        end = time.perf_counter()
+        self._log.info(
+            "KG ingest 完成 doc_id=%s mentions=%d triples=%d cost=%.2fms",
+            doc_id,
+            len(mentions),
+            len(triples),
+            (end - start) * 1000.0,
+        )
+
+    def search_mentions_for_chunks(self, doc_id: str, chunk_ids: List[int], size: int) -> List[Json]:
+        """
+        在图索引中查询指定文档、指定 chunk 集合内的 mention 节点。
+
+        Args:
+            doc_id: 文档 ID。
+            chunk_ids: 待查询的 chunk_id 列表。
+            size: 返回数量上限。
+
+        Returns:
+            List[Json]: OpenSearch hits 原始结构列表。
+        """
+        did = str(doc_id).strip()
+        if did == "":
+            return []
+
+        if len(chunk_ids) == 0:
+            return []
+
+        cids: List[int] = []
+        for idx, value in enumerate(chunk_ids):
+            try:
+                cids.append(int(value))
+            except ValueError as e:
+                raise ValueError(f"search_mentions_for_chunks: invalid chunk_ids[{idx}]={value!r}") from e
+
+        cids = sorted(set([cid for cid in cids if cid >= 0]))
+        if len(cids) == 0:
+            return []
+
+        topk = int(size)
+        if topk <= 0:
+            return []
+
+        body = {
+            "size": topk,
+            "track_total_hits": False,
+            "_source": ["doc_id", "chunk_id", "doc_type", "canonical_id", "entity_type", "text", "confidence"],
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_type": "mention"}},
+                        {"term": {"doc_id": did}},
+                        {"terms": {"chunk_id": cids}},
+                    ]
+                }
+            },
+            "collapse": {"field": "canonical_id"},
+            "sort": [
+                {"confidence": {"order": "desc", "missing": "_last", "unmapped_type": "float"}},
+                {"_id": "asc"},
+            ],
+        }
+
+        response = self.http.post(f"{self.graph_index}/_search", body)
+        return response["hits"]["hits"]
+
+    def search_triples_by_nodes(
+        self,
+        node_ids: List[str],
+        size: int,
+        allowed_doc_ids: Optional[List[str]] = None,
+    ) -> List[Json]:
+        """
+        以节点 canonical_id 集合为种子，查询相连 triples。
+
+        Args:
+            node_ids: 节点 ID 列表。
+            size: 返回数量上限。
+            allowed_doc_ids: 可选，限制返回 triples 所属文档范围。
+
+        Returns:
+            List[Json]: OpenSearch hits 原始结构列表。
+        """
+        nodes = [str(x).strip() for x in node_ids if str(x).strip() != ""]
+        if len(nodes) == 0:
+            return []
+
+        topk = int(size)
+        if topk <= 0:
+            return []
+
+        filters: List[Dict[str, Any]] = [{"term": {"doc_type": "triple"}}]
+        if allowed_doc_ids is not None:
+            dids = [str(x).strip() for x in allowed_doc_ids if str(x).strip() != ""]
+            if len(dids) == 0:
+                return []
+            filters.append({"terms": {"doc_id": dids}})
+
+        body = {
+            "size": topk,
+            "track_total_hits": False,
+            "_source": ["doc_id", "chunk_id", "doc_type", "head", "rel", "tail", "weight", "evidence_text"],
+            "query": {
+                "bool": {
+                    "filter": filters,
+                    "should": [
+                        {"terms": {"head": nodes}},
+                        {"terms": {"tail": nodes}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            },
+            "sort": [
+                {"weight": {"order": "desc", "missing": "_last", "unmapped_type": "float"}},
+                {"_id": "asc"},
+            ],
+        }
+
+        response = self.http.post(f"{self.graph_index}/_search", body)
+        return response["hits"]["hits"]
+
+    def fetch_chunks_by_pairs(
+        self,
+        pairs: List[Tuple[str, int]],
+        cap: int,
+        source_fields: List[str],
+        filter_dsl: Optional[Dict[str, Any]] = None,
+        allowed_doc_ids: Optional[List[str]] = None,
+    ) -> List[Json]:
+        """
+        按 (doc_id, chunk_id) 对回表查询 chunks 索引。
+
+        Args:
+            pairs: 证据对列表，每项为 (doc_id, chunk_id)。
+            cap: 返回结果上限。
+            source_fields: chunks 回表时需要的 _source 字段。
+            filter_dsl: 可选额外过滤条件。
+            allowed_doc_ids: 可选，允许的 doc_id 白名单。
+
+        Returns:
+            List[Json]: chunks 索引的 OpenSearch hits 原始结构列表。
+        """
+        if len(pairs) == 0:
+            return []
+
+        limit = int(cap)
+        if limit <= 0:
+            limit = 1
+
+        allow_set: Optional[set[str]] = None
+        if allowed_doc_ids is not None:
+            allow_set = set([str(x).strip() for x in allowed_doc_ids if str(x).strip() != ""])
+            if len(allow_set) == 0:
+                return []
+
+        by_doc: Dict[str, List[int]] = {}
+        for did_raw, cid_raw in pairs:
+            did = str(did_raw).strip()
+            if did == "":
+                continue
+            if allow_set is not None and did not in allow_set:
+                continue
+            by_doc.setdefault(did, []).append(int(cid_raw))
+
+        out: List[Json] = []
+        for did, cids in by_doc.items():
+            uniq_cids = sorted(set(cids))[:limit]
+            filters: List[Dict[str, Any]] = [
+                {"term": {"doc_id": did}},
+                {"terms": {"chunk_id": uniq_cids}},
+            ]
+            if filter_dsl is not None:
+                filters.append(filter_dsl)
+
+            body = {
+                "size": min(len(uniq_cids), limit),
+                "_source": source_fields,
+                "query": {"bool": {"filter": filters}},
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            }
+            response = self.http.post(f"{self.cfg.index}/_search", body)
+            hits = response["hits"]["hits"]
+            out.extend(hits)
+            if len(out) >= limit:
+                break
+
+        return out[:limit]
+
+    def build_graph_config(
+        self,
+        graph_hops: Optional[int],
+        seed_flat_topk: Optional[int],
+        seed_kg_docs_topk: Optional[int],
+        edge_topk_per_hop: Optional[int],
+        graph_max_evidence_pairs: Optional[int],
+        chunk_fetch_cap: Optional[int],
+    ) -> GraphQueryConfig:
+        """
+        将 graph 查询显式参数与 OpenSearchEngineConfig 默认值合并为最终配置。
+
+        Args:
+            graph_hops: hop 数。
+            seed_flat_topk: flat seed 数量。
+            seed_kg_docs_topk: mention 提取 TopK。
+            edge_topk_per_hop: 每 hop triple TopK。
+            graph_max_evidence_pairs: 证据对上限。
+            chunk_fetch_cap: chunks 回表上限。
+
+        Returns:
+            GraphQueryConfig: graph 查询最终生效配置。
+        """
+        hops = max(0, self.cfg.graph_hops if graph_hops is None else int(graph_hops))
+        seed_flat = max(1, self.cfg.graph_seed_flat_topk if seed_flat_topk is None else int(seed_flat_topk))
+        seed_kg = max(10, self.cfg.graph_seed_kg_docs_topk if seed_kg_docs_topk is None else int(seed_kg_docs_topk))
+        edge_topk = max(50, self.cfg.graph_edge_topk_per_hop if edge_topk_per_hop is None else int(edge_topk_per_hop))
+        max_pairs = max(50, self.cfg.graph_max_evidence_pairs if graph_max_evidence_pairs is None else int(graph_max_evidence_pairs))
+        fetch_cap = max(50, self.cfg.graph_topk if chunk_fetch_cap is None else int(chunk_fetch_cap))
+
+        return GraphQueryConfig(
+            hops=hops,
+            seed_flat_topk=seed_flat,
+            seed_kg_docs_topk=seed_kg,
+            edge_topk_per_hop=edge_topk,
+            graph_max_evidence_pairs=max_pairs,
+            chunk_fetch_cap=fetch_cap,
+        )
+
+    def graph_candidates(
+        self,
+        query_text: str,
+        source_fields: List[str],
+        seed_func: Callable[..., List[Json]],
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        graph_hops: Optional[int] = None,
+        seed_flat_topk: Optional[int] = None,
+        seed_kg_docs_topk: Optional[int] = None,
+        edge_topk_per_hop: Optional[int] = None,
+        graph_max_evidence_pairs: Optional[int] = None,
+        chunk_fetch_cap: Optional[int] = None,
+        trace_id: Optional[str] = None,
+    ) -> List[Json]:
+        """
+        生成 graph 模式下的候选 chunks。
+
+        Args:
+            query_text: 查询文本。
+            source_fields: 回表 chunks 时需要的 _source 字段。
+            seed_func: flat 检索函数，用于生成 graph 起点。
+            metadata_filter: 元数据过滤条件。
+            doc_id_set: 可选，限制检索文档范围。
+            graph_hops: hop 数。
+            seed_flat_topk: flat seed 数量。
+            seed_kg_docs_topk: mention 提取 TopK。
+            edge_topk_per_hop: 每 hop triple TopK。
+            graph_max_evidence_pairs: 证据对上限。
+            chunk_fetch_cap: chunks 回表上限。
+            trace_id: 可选链路追踪 ID。
+
+        Returns:
+            List[Json]: chunks 索引的候选 hits 原始结构列表。
+                每个 hit 会补充：
+                - graph_score
+                - _score
+                - score
+        """
+        q = str(query_text).strip()
+        if q == "":
+            return []
+        if self.kg is None:
+            raise RuntimeError("KnowledgeGraphQuery.graph_candidates: kg 未初始化")
+        if not self.available():
+            raise RuntimeError("KnowledgeGraphQuery.graph_candidates: 图索引不存在")
+
+        current_trace = trace_id or hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+        graph_cfg = self.build_graph_config(
+            graph_hops,
+            seed_flat_topk,
+            seed_kg_docs_topk,
+            edge_topk_per_hop,
+            graph_max_evidence_pairs,
+            chunk_fetch_cap,
+        )
+
+        filter_dsl = self._dsl.parse(metadata_filter)
+
+        allowed_doc_ids: Optional[List[str]] = None
+        allow_set: Optional[set[str]] = None
+        if doc_id_set is not None:
+            allowed_doc_ids = [str(x).strip() for x in doc_id_set if str(x).strip() != ""]
+            if len(allowed_doc_ids) == 0:
+                return []
+            allow_set = set(allowed_doc_ids)
+
+        self._log.info(
+            "[检索][trace=%s] mode=graph q=%s (hops=%d seed_flat=%d edge/hop=%d graph_max_evidence_pairs=%d cap=%d)",
+            current_trace,
+            q,
+            graph_cfg.hops,
+            graph_cfg.seed_flat_topk,
+            graph_cfg.edge_topk_per_hop,
+            graph_cfg.graph_max_evidence_pairs,
+            graph_cfg.chunk_fetch_cap,
+        )
+
+        seed_hits = seed_func(
+            query_text=q,
+            bm25_topk=min(100, self.cfg.bm25_topk),
+            dense_topk=min(100, self.cfg.dense_topk),
+            sparse_topk=min(100, self.cfg.sparse_topk),
+            rrf_topk=min(120, self.cfg.rrf_topk),
+            rerank_topk=0,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            trace_id=current_trace + ".seed",
+        )[: graph_cfg.seed_flat_topk]
+
+        if len(seed_hits) == 0:
+            return []
+
+        frontier: List[str] = []
+        seen_nodes: set[str] = set()
+        seed_pairs: List[Tuple[str, int]] = []
+
+        for hit in seed_hits:
+            src = hit["_source"]
+            did = str(src["doc_id"]).strip()
+            cid = int(src["chunk_id"])
+            if did != "" and cid >= 0:
+                seed_pairs.append((did, cid))
+
+        evidence_weight: Dict[Tuple[str, int], float] = {}
+        for did, cid in seed_pairs:
+            evidence_weight[(did, cid)] = max(evidence_weight.get((did, cid), 0.0), 0.65)
+
+        by_doc: Dict[str, List[int]] = {}
+        for did, cid in seed_pairs:
+            by_doc.setdefault(did, []).append(cid)
+
+        for did, cids in by_doc.items():
+            mention_hits = self.search_mentions_for_chunks(
+                doc_id=did,
+                chunk_ids=sorted(set(cids)),
+                size=graph_cfg.seed_kg_docs_topk,
+            )
+            for hit in mention_hits:
+                src = hit["_source"]
+                node_id = str(src["canonical_id"]).strip()
+                if node_id == "":
+                    continue
+                if node_id in seen_nodes:
+                    continue
+                seen_nodes.add(node_id)
+                frontier.append(node_id)
+
+        if len(frontier) == 0 or graph_cfg.hops <= 0:
+            for hit in seed_hits:
+                score = self._score_of_hit(hit)
+                hit["graph_score"] = score
+                hit["score"] = score
+                hit["_score"] = score
+            seed_hits.sort(key=lambda x: float(x["graph_score"]), reverse=True)
+            return seed_hits
+
+        current_nodes = list(frontier)
+        for hop in range(1, graph_cfg.hops + 1):
+            triple_hits = self.search_triples_by_nodes(
+                current_nodes,
+                size=graph_cfg.edge_topk_per_hop,
+                allowed_doc_ids=allowed_doc_ids,
+            )
+            if len(triple_hits) == 0:
+                break
+
+            next_nodes: List[str] = []
+            for hit in triple_hits:
+                src = hit["_source"]
+                head = str(src["head"]).strip()
+                tail = str(src["tail"]).strip()
+                did = str(src["doc_id"]).strip()
+                cid = int(src["chunk_id"])
+                weight = float(src["weight"])
+
+                hop_factor = 1.0 / float(hop + 0.5)
+                score = max(0.05, min(1.0, weight * hop_factor))
+
+                if did != "" and cid >= 0:
+                    if allow_set is None or did in allow_set:
+                        key = (did, cid)
+                        old = evidence_weight.get(key, 0.0)
+                        if score > old:
+                            evidence_weight[key] = score
+
+                for node_id in (head, tail):
+                    if node_id == "":
+                        continue
+                    if node_id in seen_nodes:
+                        continue
+                    seen_nodes.add(node_id)
+                    next_nodes.append(node_id)
+
+            if len(next_nodes) == 0:
+                break
+
+            current_nodes = next_nodes
+            if len(evidence_weight) >= graph_cfg.graph_max_evidence_pairs:
+                break
+
+        pairs_sorted = sorted(evidence_weight.items(), key=lambda x: x[1], reverse=True)
+        pairs = [pair for pair, _ in pairs_sorted][: min(graph_cfg.graph_max_evidence_pairs, graph_cfg.chunk_fetch_cap)]
+
+        hits = self.fetch_chunks_by_pairs(
+            pairs=pairs,
+            cap=graph_cfg.chunk_fetch_cap,
+            source_fields=source_fields,
+            filter_dsl=filter_dsl,
+            allowed_doc_ids=allowed_doc_ids,
+        )
+
+        weight_map = {pair: weight for pair, weight in evidence_weight.items()}
+        for hit in hits:
+            src = hit["_source"]
+            did = str(src["doc_id"]).strip()
+            cid = int(src["chunk_id"])
+            graph_score = float(weight_map.get((did, cid), 0.0))
+            hit["graph_score"] = graph_score
+            hit["_score"] = graph_score
+            hit["score"] = graph_score
+
+        hits.sort(key=lambda x: float(x["graph_score"]), reverse=True)
+        return hits
+
+    @staticmethod
+    def _score_of_hit(hit: Json) -> float:
+        """
+        从内部 hit 结构中读取当前分数。
+        """
+        if "score" in hit:
+            return float(hit["score"])
+        if "_score" in hit:
+            return float(hit["_score"])
+        return 0.0

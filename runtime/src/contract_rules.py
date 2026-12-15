@@ -4,10 +4,16 @@ import ast
 from collections import defaultdict
 from dataclasses import dataclass
 
-from .ast_utils import dotted_name
+from .ast_utils import dotted_name, parent_nodes
 from .core_rule_contract import CoreQualityRule
 from .facts import ModuleFacts
+from .exception_handler_flow import handler_path_outcomes
 from .model import Finding
+from .typed_receiver_graph import (
+    declared_builtin_type,
+    declared_parameter_annotation,
+    function_binding_writes,
+)
 from .policy_common import (
     all_parameters,
     call_name,
@@ -321,134 +327,140 @@ class TypeProbeRuleContext:
 
 
 class ProvenTypeMismatchRule(CoreQualityRule[TypeProbeRuleContext]):
-    """QG060: reject source-proven disjoint runtime type discrimination.
-
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
+    """QG060：区分声明合同冲突、重复检查和合法子类型分派。"""
 
     code = "QG060"
 
     def evaluate(self, context: TypeProbeRuleContext) -> list[Finding]:
-        """Evaluate QG060 using the supplied rule evidence.
-
-        Args:
-            context: Precollected typed analysis facts for this rule.
-
-        Returns:
-            Findings backed by the supplied evidence, or an empty list."""
-        facts = context.module
-        function = context.function
-        item = context.item
-        qualname = context.qualname
-        parameter_annotations = context.parameter_annotations
-        findings: list[Finding] = []
-        if (
+        """只消费真实内置判别与仍有效的形参声明证据。"""
+        facts, function, item = context.module, context.function, context.item
+        if not (
             isinstance(item, ast.Call)
-            and call_name(item) == "isinstance"
             and len(item.args) == 2
             and not item.keywords
-            and _builtin_isinstance_unshadowed(facts, function)
+            and isinstance(item.args[0], ast.Name)
+            and item.args[0].id in context.parameter_annotations
+            and _is_builtin_type_probe(facts, item)
         ):
-            checked = dotted_name(item.args[0])
-            if checked in parameter_annotations:
-                annotation = parameter_annotations[checked]
-                if root_annotation_name(annotation) in {
-                    "Any",
-                    "object",
-                    "Union",
-                    "Optional",
-                }:
-                    return findings
-                relation, provenance = _type_probe_relation(
-                    facts, function, annotation, item.args[1]
-                )
-                if _scope_rebinds(function, checked):
-                    # The annotated formal is no longer an authoritative type
-                    # source after a local assignment/augmented assignment.
-                    relation, provenance = "unknown", "parameter_rebound"
-                if _verified_registration_guard(
-                    facts, function, item, checked, annotation, item.args[1]
-                ):
-                    return findings
-                if relation == "subtype":
-                    # A formal descendant of the declared input is a legitimate
-                    # type discriminant. Its usefulness belongs to behavioral/
-                    # structure review, not an unproven type-contract CRITICAL.
-                    return findings
-                # An UNKNOWN import/hierarchy and an input validation guard are
-                # not evidence that a type probe is a quality defect. Source-
-                # bound, statically disjoint concrete builtins are the only
-                # type-contract violation this rule currently proves.  In
-                # particular, do not flood users with REVIEW warnings merely
-                # because an external DSL subtype could not be resolved.
-                definitive = relation == "disjoint_builtin"
-                if not definitive:
-                    return findings
-                findings.append(
-                    facts.make_finding(
-                        item,
-                        "QG060",
-                        (
-                            f"`{checked}` 的类型判别与声明契约静态不相容。"
-                            if definitive
-                            else f"`{checked}` 的运行时类型判别尚无可核实的必要性证明。"
-                        ),
-                        symbol=qualname,
-                        severity="critical" if definitive else "warning",
-                        confidence="high" if definitive else "medium",
-                        suggestion=(
-                            "按已声明的输入类型直接使用；如确实存在多个合法类型，"
-                            "须明确建模类型关系和各分支业务语义。不得通过转换兜底掩盖契约违例。"
-                        ),
-                        evidence={
-                            "annotation": ast.unparse(annotation),
-                            "discriminator": ast.unparse(item.args[1]),
-                            "relation": relation,
-                            "type_provenance": provenance,
-                            "classification": "PROVEN" if definitive else "REVIEW",
-                        },
-                    )
-                )
-        return findings
+            return []
+        annotation = declared_parameter_annotation(
+            function, item.args[0], parent_nodes(facts.tree)
+        )
+        if annotation is None or root_annotation_name(annotation) in {
+            "Any",
+            "object",
+            "Union",
+            "Optional",
+        }:
+            return []
+        checked = dotted_name(item.args[0])
+        relation, provenance = _type_probe_relation(
+            facts, function, annotation, item.args[1]
+        )
+        if relation not in {"disjoint_builtin", "redundant_under_declared_contract"}:
+            return []
+        if _verified_registration_guard(
+            facts, function, item, checked, annotation, item.args[1]
+        ):
+            return []
+        disjoint = relation == "disjoint_builtin"
+        parent = parent_nodes(facts.tree).get(item)
+        if (
+            not disjoint
+            and isinstance(parent, ast.IfExp)
+            and parent.test is item
+            and wraps_by_type_probe(parent)
+        ):
+            return []  # 同一完整包装表达式由 QG061 给出更具体的合同证据。
+        return [
+            facts.make_finding(
+                item,
+                "QG060",
+                f"`{checked}` 的类型判别与声明契约静态不相容。"
+                if disjoint
+                else f"`{checked}` 在已声明类型合同成立时重复检查同一类型。",
+                symbol=context.qualname,
+                severity="critical" if disjoint else "warning",
+                confidence="high" if disjoint else "medium",
+                suggestion=(
+                    "核对调用方与正式类型合同；真实多类型输入应声明合法联合和分支语义。"
+                    if disjoint
+                    else "按声明合同直接消费该值；若此处接收未经校验的外部值，请在真实输入边界明确表示其开放类型。"
+                ),
+                evidence={
+                    "annotation": ast.unparse(annotation),
+                    "discriminator": ast.unparse(item.args[1]),
+                    "relation": relation,
+                    "type_provenance": provenance,
+                    "classification": "PROVEN" if disjoint else "REVIEW",
+                    "parameter": checked,
+                    "declaration_line": annotation.lineno,
+                },
+            )
+        ]
 
 
 class ProbeBasedContainerWrappingRule(CoreQualityRule[TypeProbeRuleContext]):
-    """QG061: detect type-probe based temporary collection coercion.
-
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
+    """QG061：同一内部值的固定容器合同被类型包装重复修补。"""
 
     code = "QG061"
 
     def evaluate(self, context: TypeProbeRuleContext) -> list[Finding]:
-        """Evaluate QG061 using the supplied rule evidence.
-
-        Args:
-            context: Precollected typed analysis facts for this rule.
-
-        Returns:
-            Findings backed by the supplied evidence, or an empty list."""
-        facts = context.module
-        item = context.item
-        qualname = context.qualname
-        parameter_annotations = context.parameter_annotations
-        findings: list[Finding] = []
-        if (
+        """先核同一值与原始声明，真实联合类型适配保留其合法边界。"""
+        facts, item = context.module, context.item
+        if not (
             isinstance(item, ast.IfExp)
             and wraps_by_type_probe(item)
-            and isinstance(item.test, ast.Call)
-            and bool(item.test.args)
-            and dotted_name(item.test.args[0]) in parameter_annotations
+            and _is_builtin_type_probe(facts, item.test)
         ):
-            findings.append(
-                facts.make_finding(
-                    item,
-                    "QG061",
-                    "根据 isinstance() 把内部值临时包装为列表或字典。",
-                    symbol=qualname,
-                    severity="critical",
-                    suggestion="生产方固定容器类型，消费方直接按契约使用；禁止用 isinstance 三元包装替代正式 schema。",
-                )
+            return []
+        annotation = declared_parameter_annotation(
+            context.function, item.test.args[0], parent_nodes(facts.tree)
+        )
+        if root_annotation_name(annotation) in {"Union", "Optional"}:
+            return []
+        declared = (
+            declared_builtin_type(facts.tree, annotation)
+            if annotation is not None
+            else None
+        )
+        checked = declared_builtin_type(facts.tree, item.test.args[1])
+        fixed = declared in {"list", "dict", "tuple", "set", "frozenset"}
+        if declared is not None and not fixed:
+            return []
+        if fixed and checked is None:
+            return []
+        return [
+            facts.make_finding(
+                item,
+                "QG061",
+                "已声明的内部容器被重复判别并包装，掩盖调用方的类型违约。"
+                if fixed
+                else "同一值的类型包装尚缺明确输入合同，需核对是否为真实边界适配。",
+                symbol=context.qualname,
+                severity="critical" if fixed else "info",
+                confidence="high" if fixed else "low",
+                suggestion=(
+                    "由生产方和调用方履行已声明容器合同，消费方直接使用该值。"
+                    if fixed
+                    else "确认入口是否正式接受标量与容器联合；边界适配成立时明确声明其输入范围。"
+                ),
+                evidence={
+                    "parameter": dotted_name(item.test.args[0]),
+                    "annotation": ast.unparse(annotation)
+                    if annotation is not None
+                    else "",
+                    "discriminator": ast.unparse(item.test.args[1]),
+                    "same_value": True,
+                    "classification": "PROVEN_DECLARED_CONTAINER"
+                    if fixed
+                    else "UNKNOWN_BOUNDARY",
+                    "declaration_line": annotation.lineno
+                    if annotation is not None
+                    else None,
+                },
             )
-        return findings
+        ]
 
 
 _TYPE_PROBE_RULES: tuple[CoreQualityRule[TypeProbeRuleContext], ...] = (
@@ -697,77 +709,41 @@ _CLOSED_BUILTINS = frozenset(
 )
 
 
-def _builtin_isinstance_unshadowed(
-    facts: ModuleFacts, function: ast.FunctionDef | ast.AsyncFunctionDef
-) -> bool:
-    """Do not mistake a user-defined identifier for the builtin type predicate."""
-    if any(parameter.arg == "isinstance" for parameter in all_parameters(function)):
-        return False
-    if _scope_rebinds(function, "isinstance"):
-        return False
-    if "isinstance" in facts.imports or facts.tree is None:
-        return False
-    return not any(
-        (
-            isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and statement.name == "isinstance"
+def _is_builtin_type_probe(facts: ModuleFacts, call: ast.Call) -> bool:
+    """复用公共词法调用绑定，识别真实 isinstance 及其显式别名。"""
+    from .state_boundary_rules import resolve_lexical_call_identity
+
+    return (
+        resolve_lexical_call_identity(
+            call, facts, parent_nodes(facts.tree), frozenset({"isinstance"})
         )
-        or (
-            isinstance(statement, (ast.Assign, ast.AnnAssign, ast.AugAssign))
-            and any(
-                isinstance(target, ast.Name) and target.id == "isinstance"
-                for target in (
-                    statement.targets
-                    if isinstance(statement, ast.Assign)
-                    else [statement.target]
-                )
-            )
-        )
-        for statement in facts.tree.body
+        == "builtins.isinstance"
     )
 
 
 def _builtin_type_unshadowed(
     facts: ModuleFacts, function: ast.FunctionDef | ast.AsyncFunctionDef, name: str
 ) -> bool:
-    """Assert lexical ownership of a canonical built-in type name."""
-    if facts.tree is None or name in facts.imports:
+    """使用同一词法 owner 核对函数执行作用域中的内置类型身份。"""
+    from .state_boundary_rules import resolve_lexical_expression_identity
+
+    if facts.tree is None:
         return False
-    if name in {argument.arg for argument in all_parameters(function)}:
-        return False
-    if _scope_rebinds(function, name):
-        return False
-    for stmt in facts.tree.body:
-        if (
-            isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            and stmt.name == name
-        ):
-            return False
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(
-                isinstance(target, ast.Name) and target.id == name for target in targets
-            ):
-                return False
-    return True
+    return (
+        resolve_lexical_expression_identity(
+            ast.Name(id=name, ctx=ast.Load()),
+            function.body[0],
+            facts.tree,
+            parent_nodes(facts.tree),
+            _CLOSED_BUILTINS,
+        )
+        == f"builtins.{name}"
+    )
 
 
 def _scope_rebinds(function: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
-    """Detect a local overwrite of an annotated formal or source import."""
-    for node in direct_body_nodes(function):
-        if isinstance(node, ast.ExceptHandler) and node.name == name:
-            return True
-        if (
-            isinstance(node, ast.Name)
-            and node.id == name
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-        ):
-            return True
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if (alias.asname or alias.name.split(".", 1)[0]) == name:
-                    return True
-    return False
+    """复用接收者的词法写入证据；推导式目标不改写外层形参。"""
+    return bool(function_binding_writes(function)[name])
 
 
 def _canonical_ast_type(
@@ -825,6 +801,15 @@ def _type_probe_relation(
             _type_probe_relation(facts, function, annotation, item)
             for item in discriminator.elts
         ]
+        if any(relation == "unknown" for relation, _ in branches):
+            return "unknown", "tuple_contains_unresolved_type"
+        if any(
+            relation == "redundant_under_declared_contract" for relation, _ in branches
+        ):
+            return (
+                "redundant_under_declared_contract",
+                "tuple_contains_declared_contract",
+            )
         if all(relation == "subtype" for relation, _ in branches):
             return "subtype", "tuple_of_declared_subtypes"
         if all(relation == "disjoint_builtin" for relation, _ in branches):
@@ -860,23 +845,17 @@ def _type_probe_relation(
                 return "subtype", "source_class_inheritance"
             if _local_class_descends(declarations, declared_class, checked_class):
                 return "redundant_or_narrowing", "source_class_inheritance"
-    declared = dotted_name(annotation)
-    checked = dotted_name(discriminator)
-    if (
-        declared in _CLOSED_BUILTINS
-        and checked in _CLOSED_BUILTINS
-        and _builtin_type_unshadowed(facts, function, declared)
-        and _builtin_type_unshadowed(facts, function, checked)
-    ):
+    declared = declared_builtin_type(facts.tree, annotation)
+    checked = declared_builtin_type(facts.tree, discriminator)
+    if declared in _CLOSED_BUILTINS and checked in _CLOSED_BUILTINS:
+        # float 声明兼容 int；运行时的 float/int 分派仍有实际用途。
+        if declared == "float" and checked in {"float", "int", "bool"}:
+            return "subtype", "python_numeric_annotation_domain"
         if declared == "int" and checked == "bool":
             return "subtype", "builtin_type_contract"
         if declared == checked or (declared == "bool" and checked == "int"):
-            return "redundant_or_narrowing", "builtin_type_contract"
+            return "redundant_under_declared_contract", "builtin_type_contract"
         return "disjoint_builtin", "builtin_closed_type_contract"
-    # Explicit same nominal type does not prove misuse, but a repeated runtime
-    # check cannot be called a high-confidence bug from syntax alone.
-    if declared and declared == checked:
-        return "redundant_or_narrowing", "same_declared_type"
     return "unknown", "unresolved_type_binding"
 
 
@@ -1246,6 +1225,23 @@ def field_rule_context(
     accesses: dict[str, set[str]] = defaultdict(set)
     for item in nodes:
         if isinstance(item, ast.Subscript):
+            # 数字索引与切片是序列协议，不能直接充当字典字段访问证据。
+            index = item.slice
+            if isinstance(index, ast.Slice):
+                continue
+            if isinstance(index, ast.UnaryOp) and isinstance(
+                index.op, (ast.UAdd, ast.USub)
+            ):
+                index = index.operand
+            if isinstance(index, ast.Constant) and type(index.value) is int:
+                continue
+            annotation = declared_parameter_annotation(
+                function, item.value, parent_nodes(facts.tree)
+            )
+            if annotation is not None and declared_builtin_type(
+                facts.tree, annotation
+            ) in {"bytes", "bytearray", "str", "list", "tuple"}:
+                continue
             base = dotted_name(item.value)
             if base:
                 accesses[base].add("mapping")
@@ -1417,10 +1413,28 @@ def wraps_by_type_probe(node: ast.IfExp) -> bool:
     Returns:
         命中 `x if isinstance(x, list) else [x]` 等模式时返回 True。
     """
-    if not isinstance(node.test, ast.Call) or call_name(node.test) != "isinstance":
+    if (
+        not isinstance(node.test, ast.Call)
+        or len(node.test.args) != 2
+        or node.test.keywords
+    ):
         return False
-    return isinstance(node.body, (ast.Name, ast.Attribute)) and isinstance(
-        node.orelse, (ast.List, ast.Dict, ast.Tuple)
+    checked = node.test.args[0]
+    if not isinstance(checked, ast.Name) or not isinstance(node.body, ast.Name):
+        return False
+    if node.body.id != checked.id:
+        return False
+    wrapped = node.orelse
+    if isinstance(wrapped, (ast.List, ast.Tuple, ast.Set)):
+        values = wrapped.elts
+    elif isinstance(wrapped, ast.Dict):
+        values = wrapped.values
+    else:
+        return False
+    return (
+        len(values) == 1
+        and isinstance(values[0], ast.Name)
+        and values[0].id == checked.id
     )
 
 
@@ -1791,23 +1805,12 @@ def handler_logs_without_raising(handler: ast.ExceptHandler) -> bool:
         handler: 异常处理节点。
 
     Returns:
-        处理块包含日志且没有 raise/return 时返回 True。
+        存在当前词法处理器内先记录后继续的有限路径时返回 True。
     """
-    has_log = any(
-        isinstance(item, ast.Call)
-        and (
-            call_name(item).startswith(("logger.", "logging."))
-            or call_name(item) == "print"
-        )
-        for statement in handler.body
-        for item in ast.walk(statement)
+    return any(
+        path.kind in {"fallthrough", "continue", "break"} and path.log_line is not None
+        for path in handler_path_outcomes(handler)
     )
-    terminates = any(
-        isinstance(item, (ast.Raise, ast.Return))
-        for statement in handler.body
-        for item in ast.walk(statement)
-    )
-    return has_log and not terminates
 
 
 def translates_exception_without_cause(handler: ast.ExceptHandler) -> bool:

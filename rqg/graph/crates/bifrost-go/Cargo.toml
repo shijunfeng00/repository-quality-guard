@@ -1,0 +1,29 @@
+[package]
+name = "brokk-bifrost-go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Go language knowledge for brokk-bifrost: package identity, declarations, hierarchy, and usage-graph resolution"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[lib]
+name = "brokk_bifrost_go"
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+brokk-bifrost-core = { path = "../bifrost-core", version = "=0.15.2" }
+regex = "1.12.2"
+tree-sitter = "0.25.10"
+tree-sitter-go = "0.25.0"
+moka = { version = "0.12.11", features = ["sync"] }
+workspace-hack.workspace = true

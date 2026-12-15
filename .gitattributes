@@ -16,3 +16,7 @@
 *.webp -text
 *.ico -text
 *.pdf -text
+
+# Real-project corpus snapshots retain their original bytes for provenance hashes.
+qg-corpus/**/projects/**/source/** -text
+rqg/graph/crates/** -text

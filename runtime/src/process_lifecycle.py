@@ -80,6 +80,7 @@ def terminate_process_tree(process: subprocess.Popen[bytes]) -> None:
             if process.poll() is None:
                 process.kill()
     else:
+        _terminate_linux_descendants(process.pid)
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError as error:
@@ -97,6 +98,38 @@ def terminate_process_tree(process: subprocess.Popen[bytes]) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+_OWNED_PROCESS_LOCK = threading.RLock()
+_OWNED_PROCESSES: dict[int, subprocess.Popen] = {}
+_OWNED_CHILD_PROCESSES: dict[int, subprocess.Popen] = {}
+
+
+def register_owned_child_process(process: subprocess.Popen) -> None:
+    """Register a non-isolated direct child for parent-death cleanup.
+
+    Args:
+        process: Direct child whose lifecycle is owned by the current worker.
+
+    Returns:
+        None; Windows parent-death cleanup can terminate its full process tree.
+    """
+    with _OWNED_PROCESS_LOCK:
+        _OWNED_CHILD_PROCESSES[process.pid] = process
+
+
+def unregister_owned_child_process(process: subprocess.Popen) -> None:
+    """Remove one direct child after its owner has completed normal cleanup.
+
+    Args:
+        process: The exact Popen object previously registered by its owner.
+
+    Returns:
+        None; an unrelated or already-unregistered process is left untouched.
+    """
+    with _OWNED_PROCESS_LOCK:
+        if _OWNED_CHILD_PROCESSES.get(process.pid) is process:
+            del _OWNED_CHILD_PROCESSES[process.pid]
 
 
 def _process_cpu_ticks(pid: int) -> int | None:
@@ -183,8 +216,9 @@ def wait_for_active_process(
         try:
             process.wait(timeout=heartbeat_interval)
         except subprocess.TimeoutExpired:
-            pass
-        if process.poll() is not None:
+            if process.poll() is not None:
+                break
+        else:
             break
         now = time.monotonic()
         cpu = _process_cpu_ticks(process.pid)
@@ -194,7 +228,7 @@ def wait_for_active_process(
                 stat = progress_file.stat()
                 log = (stat.st_size, stat.st_mtime_ns)
             except FileNotFoundError:
-                pass
+                log = None
         active = cpu is not None and previous_cpu is not None and cpu > previous_cpu
         active = active or (
             log is not None and previous_log is not None and log != previous_log
@@ -273,11 +307,13 @@ def run_bounded_command(
         start_new_session=os.name != "nt",
         creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
     )
-    started = last_progress = time.monotonic()
-    previous_cpu = _process_cpu_ticks(process.pid)
-    previous_bytes = 0
-    first_input = input_text
+    with _OWNED_PROCESS_LOCK:
+        _OWNED_PROCESSES[process.pid] = process
     try:
+        started = last_progress = time.monotonic()
+        previous_cpu = _process_cpu_ticks(process.pid)
+        previous_bytes = 0
+        first_input = input_text
         while True:
             now = time.monotonic()
             remaining = (timeout - (now - started)) if timeout is not None else None
@@ -320,38 +356,164 @@ def run_bounded_command(
                     raise RuntimeError(
                         f"外部命令 {Path(command[0]).name} 无可观测进展 "
                         f"{now - last_progress:.1f}s；已清理进程树"
-                    )
+                    ) from pending
+        if process.returncode != 0:
+            terminate_process_tree(process)
+        return subprocess.CompletedProcess(command, process.returncode, output, errors)
     except BaseException:
         terminate_process_tree(process)
         raise
-    if process.returncode != 0:
-        terminate_process_tree(process)
-    return subprocess.CompletedProcess(command, process.returncode, output, errors)
+    finally:
+        with _OWNED_PROCESS_LOCK:
+            del _OWNED_PROCESSES[process.pid]
+
+
+def _linux_process_stat(pid: int) -> tuple[str, int, int] | None:
+    """Return process state, parent PID and start time for one live PID."""
+    try:
+        fields = (
+            (Path("/proc") / str(pid) / "stat")
+            .read_text(encoding="ascii")
+            .rsplit(")", 1)[1]
+            .split()
+        )
+        return fields[0], int(fields[1]), int(fields[19])
+    except (FileNotFoundError, ProcessLookupError, OSError, IndexError, ValueError):
+        return None
+
+
+def process_identity(pid: int) -> tuple[str, int] | None:
+    """读取可复核的进程命名空间与启动身份，区分 PID 重用。
+
+    Args:
+        pid: 当前进程命名空间中可见的进程编号。
+
+    Returns:
+        Linux 启动周期、PID 命名空间组成的作用域与进程启动时钟值。
+        平台不支持、proc 视图不匹配或身份不可读时返回 None；
+        调用方不得据此认定进程已退出。
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    proc = Path("/proc")
+    try:
+        # proc 可能仍挂在祖先 PID namespace。必须同时确认 self 编号和视图
+        # PID 1 的命名空间与当前一致，才能把数字路径对应到系统调用的 pid。
+        visible_pid = int((proc / "self" / "stat").read_text(encoding="ascii").split()[0])
+        if visible_pid != os.getpid() or not (proc / "1" / "ns" / "pid").samefile(
+            proc / "self" / "ns" / "pid"
+        ):
+            return None
+        current = _linux_process_stat(pid)
+        if current is None:
+            return None
+        boot = (proc / "sys" / "kernel" / "random" / "boot_id").read_text(
+            encoding="ascii"
+        ).strip()
+        namespace = (proc / str(pid) / "ns" / "pid").stat().st_ino
+    except (OSError, IndexError, ValueError):
+        return None
+    return f"{boot}:{namespace}", current[2]
+
+
+def _terminate_linux_process(pid: int, start_time: int) -> None:
+    """Terminate one descendant without signalling a reused PID."""
+    current = _linux_process_stat(pid)
+    if current is None or current[2] != start_time or current[0] == "Z":
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        current = _linux_process_stat(pid)
+        if current is None or current[2] != start_time or current[0] == "Z":
+            return
+        time.sleep(0.02)
+    current = _linux_process_stat(pid)
+    if current is None or current[2] != start_time or current[0] == "Z":
+        return
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        current = _linux_process_stat(pid)
+        if current is None or current[2] != start_time or current[0] == "Z":
+            return
+        time.sleep(0.02)
+
+
+def _terminate_linux_descendants(root_pid: int) -> None:
+    """Stop private-session descendants leaf-first so their parents can reap them."""
+    if not sys.platform.startswith("linux"):
+        return
+    proc = Path("/proc")
+    for _ in range(3):
+        children: dict[int, list[tuple[int, int]]] = {}
+        try:
+            entries = tuple(proc.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            current = _linux_process_stat(int(entry.name))
+            if current is None or current[0] == "Z":
+                continue
+            _state, parent_pid, start_time = current
+            children.setdefault(parent_pid, []).append((int(entry.name), start_time))
+        ordered: list[tuple[int, int]] = []
+        pending: list[tuple[int, bool, int]] = [(root_pid, False, 0)]
+        while pending:
+            pid, expanded, start_time = pending.pop()
+            if expanded:
+                if pid != root_pid:
+                    ordered.append((pid, start_time))
+                continue
+            pending.append((pid, True, start_time))
+            pending.extend(
+                (child_pid, False, child_start)
+                for child_pid, child_start in children.get(pid, ())
+            )
+        if not ordered:
+            return
+        for pid, start_time in ordered:
+            _terminate_linux_process(pid, start_time)
 
 
 def terminate_isolated_process_tree() -> None:
-    """Stop the current isolated worker group after its supervising parent disappears.
+    """Stop owned descendants after parent death, then unwind worker cleanup.
 
-    This hard-stop path is intentionally not a graceful normal-exit mechanism.
-    It must never be called in a shared host process group.
+    This path is reserved for isolated workers and must never run in a shared
+    host process group. Linux descendants are terminated before ``SystemExit``
+    unwinds TemporaryDirectory and other owning context managers.
 
     Returns:
-        None if the platform cannot terminate; usually ends the worker tree."""
+        No normal return; the isolated worker exits with status 143 after cleanup.
+
+    Raises:
+        SystemExit: After all observable child processes have been terminated.
+    """
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with _OWNED_PROCESS_LOCK:
+        owned_processes = tuple(_OWNED_PROCESSES.values())
+        owned_children = tuple(_OWNED_CHILD_PROCESSES.values())
+    for process in owned_processes:
+        terminate_process_tree(process)
     if os.name == "nt":
-        try:
-            subprocess.Popen(
-                ["taskkill", "/PID", str(os.getpid()), "/T", "/F"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=0x00000008 | subprocess.CREATE_NEW_PROCESS_GROUP,
-                close_fds=True,
-            )
-        except OSError as caught:
-            _log(f"Windows 进程树终止请求失败: {caught}")
-        os._exit(143)
+        for process in owned_children:
+            terminate_process_tree(process)
+    if sys.platform.startswith("linux"):
+        if os.getpgrp() != os.getpid():
+            os._exit(143)
+        _terminate_linux_descendants(os.getpid())
+        raise SystemExit(143)
+    if os.name == "nt":
+        raise SystemExit(143)
     if os.getpgrp() != os.getpid():
-        # Never signal an ambient shell/pytest process group by mistake.
         os._exit(143)
     try:
         os.killpg(os.getpgrp(), signal.SIGKILL)
@@ -417,8 +579,6 @@ def _install_parent_death_guard(*, terminate_process_group: bool) -> int:
                 f"调用 RQG 的父进程 pid={parent_pid} 已退出；"
                 "正在终止本次审计并清理子进程，避免后台残留。"
             )
-            if terminate_process_group:
-                terminate_isolated_process_tree()
             try:
                 os.kill(os.getpid(), signal.SIGTERM)
             except OSError:

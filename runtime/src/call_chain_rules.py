@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from fnmatch import fnmatch
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
+from collections import defaultdict
 from pathlib import Path
 
 from .config import GuardConfig, is_test_path
 from .core_rule_contract import CoreQualityRule
 from .model import Finding
+from .local_material import FindingPartitions
 from .topology_facts import RepositoryTopology, SymbolFact, UsageEdge, UsageKind
 from .topology_policy import ephemeral_helper_candidate, symbol_usage_evidence
 
@@ -232,9 +234,77 @@ class SingleUseChainRule(CoreQualityRule[SingleUseChainContext]):
         """
         (config, topology, paths) = (context.config, context.topology, context.paths)
         eligible = _eligible_helpers(topology, config, paths)
+        ledger = FindingPartitions(
+            "helper-chain-rules",
+            (
+                "call_chain_rules",
+                "topology_policy",
+                "topology_facts",
+                "model",
+                "config",
+            ),
+            asdict(config),
+        )
+        groups = defaultdict(list)
+        symbols = {symbol.symbol_id: symbol for symbol in topology.symbols}
+        for symbol_id, (symbol, _) in eligible.items():
+            groups[symbol.owner_id].append(symbol_id)
+        findings = []
+        for owner, members in sorted(groups.items()):
+            inputs = []
+            for symbol_id in sorted(members):
+                symbol, evidence = eligible[symbol_id]
+                incoming = _incoming_direct_edges(topology, symbol_id)
+                outgoing = topology.outgoing(symbol_id, (UsageKind.DIRECT_CALL,))
+                inputs.append(
+                    (
+                        symbol_id,
+                        symbol.lines,
+                        symbol.qualname,
+                        symbol.name,
+                        symbol.path.as_posix(),
+                        symbol.line,
+                        evidence,
+                        [
+                            (
+                                edge.source_id,
+                                edge.source_id in eligible,
+                                (
+                                    symbols[edge.source_id].qualname
+                                    or symbols[edge.source_id].name
+                                )
+                                if edge.source_id in symbols
+                                else edge.source_id,
+                            )
+                            for edge in incoming
+                        ],
+                        [
+                            (
+                                edge.target_id,
+                                edge.confidence,
+                                edge.target_id in eligible,
+                                eligible[edge.target_id][0].owner_id
+                                if edge.target_id in eligible
+                                else None,
+                            )
+                            for edge in outgoing
+                        ],
+                    )
+                )
+            findings.extend(
+                ledger.evaluate(
+                    owner,
+                    inputs,
+                    lambda: self._evaluate_owner(members, eligible, topology, config),
+                )
+            )
+        return sorted(findings, key=lambda row: row.symbol)
+
+    def _evaluate_owner(self, members, eligible, topology, config):
+        """仅重新求解已失效 owner 的最大单次调用链。"""
         findings: list[Finding] = []
         emitted: set[tuple[str, ...]] = set()
-        for symbol_id in sorted(eligible):
+        for symbol_id in sorted(members):
             result = _maximal_chain(symbol_id, eligible, topology)
             if result is None:
                 continue

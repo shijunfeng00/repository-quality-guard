@@ -1,0 +1,4170 @@
+/* =========================================================================
+   聊天区样式（会话页 / 首页 / 侧栏）
+   设计语言：精炼靛紫 —— 白底、细腻描边、克制的品牌色与短促动效。
+   仅聊天路由加载，避免污染设置页等其它界面。
+   ========================================================================= */
+
+/* ---------------------------------- 布局 --------------------------------- */
+
+.neo-chat-root {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+}
+
+.neo-chat-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+/* 快照加载失败且没有缓存可展示时的兜底：给出原因与返回入口，
+   不再无限停在骨架屏上让用户以为一直在加载。 */
+.neo-chat-error {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+}
+
+.neo-chat-error button {
+  padding: 6px 14px;
+  border: 1px solid var(--neo-border-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--semi-color-text-0);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.neo-chat-error button:hover {
+  border-color: var(--neo-brand);
+  color: var(--neo-brand);
+}
+
+/* ------------------------------- 顶部信息栏 ------------------------------- */
+
+.neo-chat-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--neo-border, #ececf0);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(10px);
+  position: relative;
+  z-index: 2;
+}
+
+.neo-chat-topbar-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.neo-chat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(46vw, 420px);
+  margin-left: -8px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #111827;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.neo-chat-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-chat-title .semi-icon {
+  flex-shrink: 0;
+  color: #9ca3af;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.neo-chat-title:hover {
+  background: #f6f6fb;
+}
+
+.neo-chat-title:hover .semi-icon,
+.neo-chat-title:focus-visible .semi-icon {
+  opacity: 1;
+}
+
+.neo-chat-title:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+.neo-chat-title-input {
+  width: min(46vw, 420px);
+  padding: 5px 9px;
+  border: 1px solid #6366f1;
+  border-radius: 8px;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+  color: #111827;
+  font-size: 14.5px;
+  font-weight: 600;
+  font-family: inherit;
+}
+
+/* ------------------------------- 消息滚动区 ------------------------------- */
+
+.neo-chat-messages {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(1100px 460px at 50% -12%, #f7f7ff 0%, rgba(255, 255, 255, 0) 62%), #ffffff;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue {
+  height: 100%;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-list {
+  padding: 14px 0 18px;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #d7d7e3;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-list::-webkit-scrollbar-thumb:hover {
+  background: #bebed0;
+  background-clip: content-box;
+}
+
+/* 消息行：居中定宽、顶部对齐 */
+
+.neo-chat-messages .semi-ai-chat-dialogue-wrapper {
+  width: 100%;
+  max-width: 884px;
+  margin: 0 auto;
+  padding: 9px 28px;
+  align-items: flex-start;
+  column-gap: 12px;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-container,
+.neo-chat-messages .semi-ai-chat-dialogue-inner,
+.neo-chat-messages .semi-ai-chat-dialogue-content {
+  min-width: 0;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content {
+  color: #1f2937;
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-wrapper {
+  align-items: flex-start;
+}
+
+/* 最后一条消息进场：只在新增节点时触发一次 */
+
+.neo-chat-messages .semi-ai-chat-dialogue-list > .semi-ai-chat-dialogue-wrapper:last-child {
+  animation: neo-msg-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* --------------------------------- 头像 --------------------------------- */
+
+.neo-chat-messages .neo-dialogue-avatar.semi-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.22);
+}
+
+.neo-chat-messages .neo-dialogue-avatar.semi-avatar.is-user {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.24);
+  margin-top: 7px;
+}
+
+/* ------------------------------- 用户气泡 ------------------------------- */
+
+.neo-chat-messages .semi-ai-chat-dialogue-container-right .semi-ai-chat-dialogue-content {
+  max-width: min(100%, 680px);
+  margin-left: auto;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-userBubble,
+.neo-chat-messages .semi-ai-chat-dialogue-content-bubble {
+  padding: 10px 16px;
+  border-radius: 16px 16px 5px 16px;
+  background: linear-gradient(135deg, #4f46e5 0%, #6d5ce7 55%, #7c3aed 100%);
+  color: #ffffff;
+  box-shadow:
+    0 6px 18px rgba(79, 70, 229, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  font-size: 14px;
+  line-height: 1.7;
+  letter-spacing: 0.01em;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-userBubble *,
+.neo-chat-messages .semi-ai-chat-dialogue-content-bubble * {
+  color: inherit;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-userBubble a {
+  color: #e0e7ff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 用户消息中的图片：白底圆角缩略图，点击查看原图 */
+.neo-chat-messages .neo-user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.neo-chat-messages .neo-user-attachments:last-child {
+  margin-bottom: 0;
+}
+
+.neo-chat-messages .neo-user-attachment {
+  display: block;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08);
+  text-decoration: none;
+}
+
+.neo-chat-messages .neo-user-attachment img {
+  display: block;
+  width: auto;
+  max-width: 220px;
+  max-height: 220px;
+  min-width: 72px;
+  min-height: 72px;
+  object-fit: cover;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-userBubble code {
+  padding: 1px 5px;
+  border: none;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 0.88em;
+}
+
+/* ------------------------------- 助手内容 ------------------------------- */
+
+.neo-chat-messages .semi-ai-chat-dialogue-content-no-bubble.neo-chat-assistant {
+  width: 100%;
+  max-width: 100%;
+}
+
+.neo-chat-assistant {
+  padding-top: 2px;
+}
+
+.neo-chat-msg-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.neo-chat-msg-content .mrp-block,
+.neo-chat-msg-content .mrp-data-table,
+.neo-chat-msg-content .mrp-code-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ------------------------ 消息操作（仅保留官方复制） ------------------------ */
+
+.neo-chat-messages .semi-ai-chat-dialogue-action {
+  visibility: visible;
+  margin-top: 2px;
+  padding-left: 2px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-wrapper:hover .semi-ai-chat-dialogue-action,
+.neo-chat-messages .semi-ai-chat-dialogue-wrapper:focus-within .semi-ai-chat-dialogue-action {
+  opacity: 1;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-action-btn {
+  border-radius: 6px;
+  color: #9ca3af;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-action-btn:hover {
+  background: #f3f4f6;
+  color: #4f46e5;
+}
+
+@media (hover: none) {
+  .neo-chat-messages .semi-ai-chat-dialogue-action {
+    opacity: 1;
+  }
+}
+
+/* --------------------------- 内置回到底部按钮 --------------------------- */
+
+.neo-chat-messages .semi-ai-chat-dialogue-backBottom .semi-button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e5e7eb;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.96);
+  color: #4f46e5;
+  box-shadow: 0 6px 20px rgba(16, 24, 40, 0.12);
+  backdrop-filter: blur(6px);
+}
+
+.neo-chat-messages .semi-ai-chat-dialogue-backBottom .semi-button:hover {
+  border-color: #c7d2fe;
+  background: #ffffff;
+}
+
+/* ----------------------------- 更早消息入口 ----------------------------- */
+
+.neo-chat-earlier {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  transform: translateX(-50%);
+}
+
+.neo-chat-earlier .semi-button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #4f46e5;
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(16, 24, 40, 0.08);
+  backdrop-filter: blur(6px);
+}
+
+.neo-chat-earlier .semi-button:hover {
+  border-color: #c7d2fe;
+  background: #ffffff;
+}
+
+/* ------------------------------- 空态引导 ------------------------------- */
+
+.neo-chat-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  text-align: center;
+  animation: neo-rise 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.neo-chat-empty-avatar.semi-avatar {
+  width: 58px;
+  height: 58px;
+  margin-bottom: 18px;
+  border-radius: 18px;
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 700;
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #a855f7 100%);
+  box-shadow:
+    0 12px 28px rgba(79, 70, 229, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.neo-chat-empty-title {
+  margin-bottom: 8px;
+  color: #111827;
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.neo-chat-empty-desc {
+  max-width: 480px;
+  margin-bottom: 28px;
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.neo-chat-suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+}
+
+.neo-chat-suggestion {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid #e8e8f0;
+  border-radius: 12px;
+  background: #fbfbfd;
+  color: #374151;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  animation: neo-rise 0.34s cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition:
+    transform 0.16s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease;
+}
+
+.neo-chat-suggestion .semi-icon {
+  flex-shrink: 0;
+  color: #6366f1;
+}
+
+.neo-chat-suggestion span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-chat-suggestion:hover {
+  border-color: #c7d2fe;
+  background: #f6f6ff;
+  color: #4338ca;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.1);
+}
+
+.neo-chat-suggestion:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+.neo-chat-suggestion:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+
+/* -------------------------------- 通知条 -------------------------------- */
+
+.neo-chat-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: min(840px, calc(100% - 48px));
+  margin: 0 auto 6px;
+  padding: 8px 14px;
+  border: 1px solid rgba(0, 0, 0, 0.05);
+  border-radius: 10px;
+  background: #f0f9ff;
+  color: #0369a1;
+  font-size: 13px;
+  animation: neo-msg-in 0.2s ease both;
+}
+
+.neo-chat-notice[data-kind="warning"] {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.neo-chat-notice[data-kind="error"] {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.neo-chat-notice .semi-button {
+  flex-shrink: 0;
+  color: inherit;
+}
+
+.mrp-caret {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #6366f1 0%, #a855f7 100%);
+  animation: neo-caret 1s steps(1) infinite;
+}
+
+/* =========================== MRP 渲染器组件 =========================== */
+/* 思考轨迹 / 执行过程 / 卡片 / 图文 / 等待态。全部由 mrp-renderer-react 产出。 */
+
+/* 渲染器 token：宿主想换配色只覆盖这些变量，不用改渲染器包里的类名。
+   每个 fallback 都写成当前视觉的实际值，未定义变量时行为不变。 */
+.mrp-message {
+  --mrp-fg: #1f2937;
+  --mrp-fg-strong: #111827;
+  --mrp-muted: #6b7280;
+  --mrp-subtle: #9ca3af;
+  --mrp-border: #ececf3;
+  --mrp-border-strong: #e2e2ea;
+  --mrp-surface: #ffffff;
+  --mrp-surface-sunken: #fafbfc;
+  --mrp-brand: var(--neo-brand, #6366f1);
+  --mrp-brand-strong: var(--neo-brand-strong, #4f46e5);
+  --mrp-brand-soft: var(--neo-brand-soft, #eef2ff);
+  --mrp-radius: 12px;
+  --mrp-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* ------------------------------ 思考轨迹 ------------------------------ */
+
+.mrp-thinking {
+  margin: 4px 0 2px;
+  min-width: 0;
+}
+
+/* 所有过程行共用的视觉：思考 / 子智能体 / 执行过程 / 单个步骤。
+   同一套图标槽 + 标签 + 摘要 + 耗时的尺寸与间距，只有图标语义和状态色不同。 */
+.mrp-proc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.mrp-proc-head:disabled {
+  cursor: default;
+}
+
+.mrp-proc-head:not(:disabled):hover {
+  background: #f7f7fc;
+}
+
+.mrp-proc-head:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: -1px;
+}
+
+/* 图标槽：固定 16px，所有过程行的左边界因此对齐成一条竖线。
+   未运行时是静态灰；运行中转为品牌色 + 呼吸光晕，结束后自动回到静态。 */
+.mrp-proc-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: #9ca3af;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  transition: color 0.2s ease;
+}
+
+.mrp-proc-icon[data-status="running"],
+.mrp-proc-icon[data-status="pending"],
+.mrp-proc-icon[data-status="thinking"] {
+  color: var(--neo-brand);
+  animation: neo-live 1.4s ease-out infinite;
+  border-radius: 50%;
+}
+
+.mrp-proc-icon[data-status="completed"] {
+  color: #10b981;
+}
+
+.mrp-proc-icon[data-status="failed"] {
+  color: #dc2626;
+}
+
+.mrp-proc-icon[data-status="cancelled"],
+.mrp-proc-icon[data-status="incomplete"],
+.mrp-proc-icon[data-status="interrupted"],
+.mrp-proc-icon[data-status="awaiting"] {
+  color: #b45309;
+}
+
+/* 语义图标（思考 / 子智能体 / 执行过程）在完成后回到静态灰：
+   绿色的脑图与机器人不传递额外信息，还会和内部步骤的 ✓ 抢注意力。
+   失败 / 中断 / 等待仍保留状态色——那是用户需要立刻看到的。 */
+.mrp-proc-icon[data-kind="semantic"][data-status="completed"] {
+  color: #9ca3af;
+}
+
+.mrp-proc-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid #c7d2fe;
+  border-top-color: #4f46e5;
+  border-radius: 50%;
+  animation: mrp-spin 0.8s linear infinite;
+}
+
+.mrp-proc-label {
+  flex-shrink: 0;
+  color: #3f4152;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mrp-proc-count {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 10.5px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mrp-proc-status {
+  flex-shrink: 0;
+  color: #a3a4b4;
+  font-size: 10.5px;
+}
+
+.mrp-proc-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #8a8c9e;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 扫描光只属于「还在进行」：运行中把摘要染成流动的品牌色。
+   结束后 data-running 消失，自动回到上面的静态灰，不需要额外规则。 */
+.mrp-proc-head[data-running="true"] .mrp-proc-summary {
+  background: linear-gradient(90deg, #9294a5 0%, #4f46e5 45%, #9294a5 90%);
+  background-size: 220% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: mrp-shimmer 1.8s linear infinite;
+}
+
+.mrp-proc-time {
+  flex-shrink: 0;
+  color: #a3a4b4;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mrp-thinking-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mrp-thinking[data-open="true"] .mrp-thinking-panel {
+  grid-template-rows: 1fr;
+}
+
+.mrp-thinking-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mrp-thinking-text {
+  max-height: 320px;
+  margin: 4px 0 6px 7px;
+  padding: 2px 0 2px 13px;
+  overflow-y: auto;
+  border-left: 2px solid #eceaf8;
+  color: #707284;
+  font-size: 13px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+/* ------------------------------ 执行过程 ------------------------------ */
+
+/* 执行过程：不再是独立卡片，与思考块共用同一行样式。
+   层级靠内部步骤列表的左竖线表达，避免「一大坨带边框的框」切断消息流。 */
+.mrp-exec {
+  margin: 2px 0 2px;
+}
+
+.mrp-exec-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mrp-exec[data-open="true"] .mrp-exec-panel {
+  grid-template-rows: 1fr;
+}
+
+.mrp-exec-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mrp-exec-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mrp-exec[data-open="true"] .mrp-exec-panel {
+  grid-template-rows: 1fr;
+}
+
+.mrp-exec-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 展开后的步骤列表：用左竖线表达「这些属于上面那一段」，
+   不再给每个步骤画圆圈 + 连接线（与思考行是同一套行样式）。 */
+.mrp-exec-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 4px 7px;
+  padding: 2px 0 2px 13px;
+  list-style: none;
+  border-left: 2px solid #eceaf8;
+}
+
+.mrp-exec-step {
+  min-width: 0;
+  animation: neo-step-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mrp-exec-step-body {
+  min-width: 0;
+}
+
+/* 时间与状态在嵌套层级里靠右，与顶层过程行一致 */
+.mrp-exec-step .mrp-proc-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #4b5563;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mrp-exec-step[data-status="failed"] .mrp-proc-label {
+  color: #b91c1c;
+}
+
+.mrp-exec-step[data-status="cancelled"] .mrp-proc-label,
+.mrp-exec-step[data-status="incomplete"] .mrp-proc-label,
+.mrp-exec-step[data-status="interrupted"] .mrp-proc-label {
+  color: #92400e;
+}
+
+.mrp-exec-step .mrp-proc-time {
+  margin-left: auto;
+}
+
+/* 普通步骤的嵌套明细（子智能体走 mrp-subagent-* 专用样式）。 */
+.mrp-exec-substeps {
+  margin: 2px 0 0;
+  padding: 2px 0 2px 13px;
+  list-style: none;
+  border-left: 2px solid #eceaf8;
+}
+
+.mrp-exec-substeps .mrp-proc-label {
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* 子智能体步骤：头部完全复用 .mrp-proc-*，这里只保留展开后的明细样式。 */
+.mrp-subagent-head {
+  width: 100%;
+}
+
+.mrp-subagent-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mrp-subagent-head[data-open="true"] + .mrp-subagent-panel {
+  grid-template-rows: 1fr;
+}
+
+.mrp-subagent-panel-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 子智能体展开后的成员流水：与普通步骤列表同一套层级节奏。 */
+.mrp-subagent-steps {
+  margin: 2px 0 4px 7px;
+  padding: 2px 0 2px 13px;
+  list-style: none;
+  border-left: 2px solid #eceaf8;
+}
+
+.mrp-subagent-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  color: #707284;
+  font-size: 12px;
+  line-height: 1.72;
+}
+
+.mrp-subagent-step-title {
+  flex-shrink: 0;
+}
+
+.mrp-subagent-step-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: #9a9cad;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mrp-subagent-text {
+  max-height: 320px;
+  margin: 4px 0 6px 7px;
+  padding: 2px 0 2px 13px;
+  overflow-y: auto;
+  border-left: 2px solid #e6e6f4;
+  color: #707284;
+  font-size: 13px;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.mrp-exec-detail {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mrp-exec-detail[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.mrp-exec-detail-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mrp-exec-detail-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 5px 0 3px;
+  padding: 8px 10px;
+  border: 1px solid #ececf3;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.mrp-exec-detail-section {
+  min-width: 0;
+}
+
+.mrp-exec-detail-label {
+  margin-bottom: 4px;
+  color: #9ca3af;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.mrp-exec-detail-note {
+  margin-bottom: 4px;
+  color: #dc2626;
+  font-size: 11.5px;
+}
+
+.mrp-exec-pre {
+  max-height: 220px;
+  margin: 0;
+  padding: 7px 9px;
+  overflow: auto;
+  border: 1px solid #ececf3;
+  border-radius: 6px;
+  background: #fafbfc;
+  color: #4b5563;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.mrp-exec-step[data-status="failed"] .mrp-exec-pre {
+  border-color: #fecaca;
+  background: #fffafa;
+  color: #b91c1c;
+}
+
+.mrp-exec-foot {
+  padding: 2px 0 6px 24px;
+  color: #b0b1c0;
+  font-size: 10.5px;
+}
+
+/* ------------------------------ 折叠箭头 ------------------------------ */
+
+.mrp-chevron {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  margin: 0 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.5;
+  transform: rotate(45deg);
+  transition: transform 0.2s ease;
+}
+
+.mrp-proc-head[data-open="true"] .mrp-chevron {
+  transform: rotate(225deg);
+}
+
+/* ------------------------------ 等待 / 终态 ------------------------------ */
+
+.mrp-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 0;
+  color: #8b8d9e;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+
+.mrp-waiting-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mrp-waiting-dots > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #818cf8;
+  animation: mrp-waiting 1.2s ease-in-out infinite;
+}
+
+.mrp-waiting-dots > span:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.mrp-waiting-dots > span:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+.mrp-empty,
+.mrp-terminal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin-top: 4px;
+  padding: 3px 9px;
+  border: 1px solid #e4e4ec;
+  border-radius: 999px;
+  background: #f8f8fb;
+  color: #6b7280;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mrp-empty.is-failed,
+.mrp-terminal.is-failed {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.mrp-empty.is-cancelled,
+.mrp-terminal.is-cancelled {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+/* 生成中指示器：宿主注入 Semi Spin 时这里只是个空壳；缺省时用内置圆点。 */
+.mrp-generating {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  margin-top: 2px;
+}
+
+.mrp-generating-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mrp-brand);
+  animation: mrp-generating-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mrp-generating-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 内容块容器：块自身负责外边距，容器只补首尾归零，避免消息首行多出空隙。 */
+.mrp-block,
+.mrp-rich {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mrp-block > *:first-child,
+.mrp-rich > *:first-child {
+  margin-top: 0;
+}
+
+.mrp-block > *:last-child,
+.mrp-rich > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ------------------------------ 待答问题（ask_user_question） ------------------------------ */
+
+.mrp-question {
+  margin: 10px 0 12px;
+  padding: 14px 16px;
+  border: 1px solid #e0e3f5;
+  border-left: 3px solid var(--neo-brand, #4f46e5);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #fbfbff 0%, #ffffff 60%);
+}
+
+.mrp-question[data-status="answered"] {
+  border-left-color: #22c55e;
+  background: #fbfefc;
+}
+
+.mrp-question-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.mrp-question-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.mrp-question-prompt {
+  color: #111827;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.mrp-question-detail {
+  margin: 8px 0 0;
+  color: #6b7280;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 一行一个选项：选项文案长度不可控，横向排布只会被挤成多行不齐的碎块 */
+.mrp-question-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mrp-question-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.mrp-question-option:hover:not(:disabled) {
+  border-color: #c7d2fe;
+  background: #f8f9ff;
+}
+
+.mrp-question-option.is-selected {
+  border-color: #6366f1;
+  background: #eef2ff;
+}
+
+.mrp-question-option:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.mrp-question-option-label {
+  color: #1f2937;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mrp-question-option-desc {
+  color: #9ca3af;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.mrp-question-input {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #fff;
+  color: #111827;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.mrp-question-input:focus {
+  border-color: #a5b4fc;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.14);
+}
+
+.mrp-question-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.mrp-question-submit {
+  padding: 6px 16px;
+  border: 1px solid #4f46e5;
+  border-radius: 8px;
+  background: #4f46e5;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mrp-question-submit:disabled {
+  border-color: #e5e7eb;
+  background: #f3f4f6;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.mrp-question-tip {
+  color: #9ca3af;
+  font-size: 11.5px;
+}
+
+.mrp-question-answer {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 10px;
+  color: #15803d;
+  font-size: 13px;
+}
+
+.mrp-question-answer-label {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ------------------------------ 指标网格 ------------------------------ */
+
+.mrp-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.mrp-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--mrp-border);
+  border-radius: 10px;
+  background: var(--mrp-surface);
+}
+
+.mrp-metric-label {
+  overflow: hidden;
+  color: var(--mrp-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mrp-metric-value {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  color: var(--mrp-fg-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.mrp-metric-number {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+}
+
+.mrp-metric-unit {
+  flex-shrink: 0;
+  color: var(--mrp-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* trend 只表达方向：颜色不是「好坏」判断，业务含义由正文解释。 */
+.mrp-metric-trend {
+  flex-shrink: 0;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.mrp-metric-trend[data-trend="up"] {
+  color: #16a34a;
+}
+
+.mrp-metric-trend[data-trend="down"] {
+  color: #dc2626;
+}
+
+.mrp-metric-trend[data-trend="flat"] {
+  color: var(--mrp-subtle);
+}
+
+.mrp-metric-detail {
+  overflow: hidden;
+  color: var(--mrp-subtle);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ------------------------------ 键值规格 ------------------------------ */
+
+/* 标签在上、取值在下的堆叠，不加边框也不画分隔线；
+   参考稿里这块就是纯文本段落，靠字重与色调区分层级，加框反而显得笨重。 */
+.mrp-specs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+
+.mrp-spec {
+  margin: 0;
+}
+
+.mrp-spec-label {
+  color: var(--mrp-fg-strong);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.mrp-spec-value {
+  margin: 1px 0 0;
+  color: var(--mrp-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------ 行内图标 ------------------------------ */
+
+/* 图标与文字基线对齐，尺寸固定 16px；未登记的图标名不渲染（只留 label）。 */
+.mrp-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mrp-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  vertical-align: -2px;
+}
+
+.mrp-icon-glyph {
+  flex-shrink: 0;
+}
+
+.mrp-icon[data-tone="success"] {
+  color: #059669;
+}
+
+.mrp-icon[data-tone="warning"] {
+  color: #b45309;
+}
+
+.mrp-icon[data-tone="danger"] {
+  color: #dc2626;
+}
+
+.mrp-icon[data-tone="brand"] {
+  color: var(--mrp-brand);
+}
+
+.mrp-icon-label {
+  color: var(--mrp-fg);
+}
+
+/* ------------------------------ 引用来源 ------------------------------ */
+
+/* 贴着答案末尾的一行：左侧「N 个来源」，右侧 favicon 头像组。
+   头像之间靠 AvatarGroup 的负边距重叠，这里只给整体留出与正文的间距。 */
+.neo-sources {
+  /* 图标尺寸与重叠量成对定义：只改这里就能整体缩放头像组。
+     24px 与同行 12px 的标签、14.5px 的正文是同级的辅助信息，不是主角。 */
+  --neo-source-size: 24px;
+  --neo-source-overlap: 10px;
+
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0 4px;
+}
+
+.neo-sources-label {
+  flex-shrink: 0;
+  color: var(--mrp-subtle);
+  font-size: 12px;
+}
+
+/* 头像本体：白底 + 白圈，保证浅色 favicon 在白底上仍有轮廓。
+   AvatarGroup 的重叠挂在它的直接子元素上，而我们的子元素是包了一层的 <a>，
+   所以按 Semi 对小号头像的取值手动补齐。
+   尺寸要压过 Semi 的 .semi-avatar-small（32px），因此带上 .neo-sources 提权。 */
+.neo-source-avatar {
+  position: relative;
+  display: inline-flex;
+  margin-left: calc(-1 * var(--neo-source-overlap));
+  border-radius: 50%;
+  outline: 2px solid #ffffff;
+  text-decoration: none;
+}
+
+.neo-source-avatar:first-child {
+  margin-left: 0;
+}
+
+.neo-sources .neo-source-avatar .semi-avatar {
+  width: var(--neo-source-size);
+  height: var(--neo-source-size);
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px #e8e8f0;
+}
+
+.neo-source-avatar .semi-avatar img {
+  border-radius: 50%;
+}
+
+.neo-source-avatar:focus-visible {
+  outline: 2px solid var(--mrp-brand);
+  outline-offset: 1px;
+}
+
+/* +N 头像在 AvatarGroup 里是直接子元素，Semi 会按 small 档给它 -12px 负边距；
+   这里一并覆盖成与 favicon 相同的尺寸与重叠量，否则两个「档位」会错开。 */
+.neo-sources .semi-avatar-group .neo-source-avatar-more {
+  width: var(--neo-source-size);
+  height: var(--neo-source-size);
+  margin-left: calc(-1 * var(--neo-source-overlap));
+  background: #f3f4f8 !important;
+  color: var(--mrp-muted) !important;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: var(--neo-source-size);
+  box-shadow: inset 0 0 0 1px #e8e8f0;
+  cursor: pointer;
+}
+
+/* 悬停提示：标题两行、摘要三行，都省略，避免长文把浮层撑开。
+   Semi Tooltip 默认是深色底（grey-7）配浅色文字，所以这里不能写死深色，
+   字体颜色一律走纯白 / 半透明白，跟随浮层自身的主题。
+   宽度不在这里定：Tooltip 的 style 已经把浮层限到 320px。 */
+.neo-source-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: inherit;
+}
+
+.neo-source-tip-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.neo-source-tip-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.neo-source-tip-site {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+}
+
+/* 全部来源浮层：列表可滚动，条目为「图标 + 标题/站点」两行。 */
+.neo-source-popover {
+  width: 360px;
+  max-height: 320px;
+  padding: 6px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.neo-source-popover-head {
+  padding: 4px 8px 8px;
+  color: #9ca3af;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.neo-source-popover-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.neo-source-popover-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.neo-source-popover-item:hover {
+  background: #f6f7fb;
+}
+
+.neo-source-popover-icon {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.neo-source-popover-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.neo-source-popover-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 12.5px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.neo-source-popover-site {
+  margin-top: 1px;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+/* 渲染器内置的 source_list 兜底视图（宿主未覆盖 registry 时使用）。 */
+.mrp-sources {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+
+.mrp-sources-label {
+  flex-shrink: 0;
+  color: var(--mrp-subtle);
+}
+
+.mrp-source-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mrp-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 2px;
+  border: 1px solid var(--mrp-border);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--mrp-muted);
+  text-decoration: none;
+}
+
+.mrp-source-link:hover {
+  border-color: #c7d2fe;
+}
+
+.mrp-source-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--mrp-brand-soft);
+  color: var(--mrp-brand-strong);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+/* ------------------------------ 数据表格 ------------------------------ */
+
+/* 极简表格：不画外框与竖线，只用横向分隔线。
+   参考稿就是这个观感——竖线会把表格切成一格格的抽屉，
+   而横向线足以表达行边界，读起来更接近正文。 */
+.mrp-table-wrap {
+  margin: 10px 0 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.mrp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.mrp-table th {
+  padding: 7px 12px 7px 0;
+  border-bottom: 1px solid #e8e8f0;
+  background: transparent;
+  color: var(--mrp-muted);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mrp-table td {
+  padding: 9px 12px 9px 0;
+  border-bottom: 1px solid #f1f1f6;
+  color: var(--mrp-fg-strong);
+  vertical-align: top;
+}
+
+.mrp-table th:last-child,
+.mrp-table td:last-child {
+  padding-right: 0;
+}
+
+.mrp-table tr:last-child td {
+  border-bottom: none;
+}
+
+.mrp-table tbody tr:hover td {
+  background: #fafaff;
+}
+
+.mrp-table-note {
+  margin-top: 5px;
+  color: var(--mrp-subtle);
+  font-size: 11.5px;
+}
+
+/* ------------------------------ 独立图片 ------------------------------ */
+
+.mrp-figure {
+  margin: 10px 0 12px;
+  max-width: 100%;
+}
+
+/* 固定宽度的框：宽度按档位取，高度由比例算出。
+   portrait 窄、landscape 宽、square 居中，三种都能一眼分出主次。 */
+.mrp-figure[data-aspect="landscape"] {
+  width: min(100%, 420px);
+}
+
+.mrp-figure[data-aspect="portrait"] {
+  width: min(100%, 260px);
+}
+
+.mrp-figure[data-aspect="square"] {
+  width: min(100%, 300px);
+}
+
+.mrp-image-link {
+  display: block;
+  width: 100%;
+}
+
+.mrp-image {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--mrp-aspect, 16 / 9);
+  border: 1px solid var(--mrp-border);
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+/* 占位块跟着框走，不再写死尺寸——否则 portrait 框里会溢出一个横向占位。 */
+.mrp-image.is-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--mrp-aspect, 16 / 9);
+  background: linear-gradient(135deg, #eef2ff 0%, #faf5ff 100%);
+  color: var(--mrp-brand);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.mrp-image-blocked {
+  margin: 8px 0;
+  color: var(--mrp-subtle);
+  font-size: 12px;
+}
+
+.mrp-figure-caption {
+  margin-top: 6px;
+  color: var(--mrp-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ------------------------------ 文件 ------------------------------ */
+
+.mrp-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+  padding: 9px 12px;
+  border: 1px solid var(--mrp-border);
+  border-radius: 10px;
+  background: var(--mrp-surface);
+  color: inherit;
+  text-decoration: none;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+a.mrp-file:hover {
+  border-color: #c7d2fe;
+  background: #fcfcff;
+}
+
+.mrp-file-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--mrp-brand-soft);
+  color: var(--mrp-brand-strong);
+}
+
+.mrp-file-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mrp-file-name {
+  overflow: hidden;
+  color: var(--mrp-fg);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mrp-file-meta {
+  margin-top: 1px;
+  color: var(--mrp-subtle);
+  font-size: 11.5px;
+}
+
+.mrp-file-action {
+  flex-shrink: 0;
+  color: var(--mrp-brand-strong);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* ------------------------------ 状态行 ------------------------------ */
+
+.mrp-status {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.mrp-status-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mrp-status-label {
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.mrp-status-detail {
+  min-width: 0;
+  color: var(--mrp-muted);
+}
+
+.mrp-status[data-status="pending"] {
+  color: var(--mrp-subtle);
+}
+
+.mrp-status[data-status="working"] {
+  color: var(--mrp-brand);
+}
+
+.mrp-status[data-status="completed"] {
+  color: #059669;
+}
+
+.mrp-status[data-status="failed"] {
+  color: #dc2626;
+}
+
+.mrp-status[data-status="cancelled"] {
+  color: #b45309;
+}
+
+/* ------------------------------ 动作按钮 ------------------------------ */
+
+.mrp-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.mrp-action-button {
+  padding: 6px 16px;
+  border: 1px solid var(--mrp-border-strong);
+  border-radius: 8px;
+  background: var(--mrp-surface);
+  color: var(--mrp-fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.mrp-action-button[data-style="primary"] {
+  border-color: var(--mrp-brand-strong);
+  background: var(--mrp-brand-strong);
+  color: #fff;
+}
+
+.mrp-action-button[data-style="danger"] {
+  border-color: #dc2626;
+  background: #dc2626;
+  color: #fff;
+}
+
+.mrp-action-button:disabled {
+  border-color: var(--mrp-border);
+  background: #f7f8fa;
+  color: var(--mrp-subtle);
+  cursor: not-allowed;
+}
+
+.mrp-action-desc {
+  color: var(--mrp-subtle);
+  font-size: 12px;
+}
+
+/* ------------------------------ 未知块 ------------------------------ */
+
+.mrp-unknown {
+  margin: 8px 0;
+  color: var(--mrp-subtle);
+  font-size: 12px;
+}
+
+.mrp-unknown-summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.mrp-unknown-summary::-webkit-details-marker {
+  display: none;
+}
+
+.mrp-unknown-raw {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--mrp-border);
+  border-radius: 8px;
+  background: var(--mrp-surface-sunken);
+  color: var(--mrp-muted);
+  font-family: var(--mrp-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ------------------------------ 代码卡片 ------------------------------ */
+
+.mrp-code-card {
+  margin: 10px 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--mrp-border);
+  border-radius: 10px;
+  background: var(--mrp-surface);
+}
+
+.mrp-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--mrp-border);
+  background: #f7f8fb;
+}
+
+.mrp-code-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mrp-code-filename {
+  overflow: hidden;
+  color: #374151;
+  font-family: var(--mrp-mono);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mrp-code-lang {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--mrp-brand-soft);
+  color: var(--mrp-brand-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+}
+
+.mrp-code-copy {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mrp-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.mrp-code-copy:hover {
+  background: #eef0f5;
+  color: var(--mrp-fg);
+}
+
+.mrp-code-copy[data-copied="true"] {
+  color: #059669;
+}
+
+/* 提高一级选择器：Semi 的 `.semi-ai-chat-dialogue-content pre` 会把背景刷成透明。 */
+.mrp-code-card .mrp-code-pre {
+  max-height: 480px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  background: var(--mrp-surface-sunken);
+  color: #374151;
+  font-family: var(--mrp-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+/* markdown 里的代码卡片自带 <pre>，避免双层内边距 */
+.mrp-code-card .mrp-code-pre code {
+  font-family: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+
+/* ------------------------------ 卡片网格 ------------------------------ */
+
+.mrp-cards {
+  display: grid;
+  grid-template-columns: repeat(var(--mrp-card-cols, 3), minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+
+.mrp-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--mrp-border);
+  border-radius: var(--mrp-radius);
+  background: var(--mrp-surface);
+  color: inherit;
+  text-decoration: none;
+  transition:
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+a.mrp-card.is-link:hover {
+  border-color: #c7d2fe;
+  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.1);
+  transform: translateY(-2px);
+}
+
+.mrp-card-media {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, #eef2ff 0%, #faf5ff 100%);
+}
+
+.mrp-card-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+a.mrp-card:hover .mrp-card-image {
+  transform: scale(1.035);
+}
+
+.mrp-card-image.is-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mrp-brand);
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.mrp-card-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 7px;
+  border: 1px solid rgba(199, 210, 254, 0.9);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--mrp-brand-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  backdrop-filter: blur(4px);
+}
+
+/* 无配图卡片的徽标：进入正文流，不再悬浮在占位图上。 */
+.mrp-card-badge.is-inline {
+  position: static;
+  align-self: flex-start;
+  margin-bottom: 6px;
+  border-color: #e0e7ff;
+  background: var(--mrp-brand-soft);
+  backdrop-filter: none;
+}
+
+/* 无图卡片的正文占满整卡高度，避免出现「下半张空」 */
+.mrp-card[data-media="false"] .mrp-card-body {
+  justify-content: center;
+  padding: 14px;
+}
+
+.mrp-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding: 10px 12px 12px;
+}
+
+.mrp-card-title {
+  color: var(--mrp-fg);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.mrp-card-desc {
+  display: -webkit-box;
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--mrp-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.mrp-card-link {
+  margin-top: auto;
+  padding-top: 8px;
+  color: var(--mrp-brand-strong);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mrp-card-link::after {
+  content: " →";
+}
+
+/* ------------------------------ 图文列表 ------------------------------ */
+
+.mrp-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.mrp-gallery-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--mrp-border);
+  border-radius: var(--mrp-radius);
+  background: var(--mrp-surface);
+  color: inherit;
+  text-decoration: none;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+a.mrp-gallery-item.is-link:hover {
+  border-color: #c7d2fe;
+  background: #fcfcff;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.07);
+}
+
+/* 图片框的比例由 data-aspect 决定，不看图片自然尺寸。
+   三个档位是模型可选的唯一变量（landscape / portrait / square）。 */
+.mrp-gallery-media,
+.mrp-figure {
+  --mrp-aspect: 16 / 9;
+}
+
+.mrp-gallery-media[data-aspect="portrait"],
+.mrp-figure[data-aspect="portrait"] {
+  --mrp-aspect: 3 / 4;
+}
+
+.mrp-gallery-media[data-aspect="square"],
+.mrp-figure[data-aspect="square"] {
+  --mrp-aspect: 1 / 1;
+}
+
+.mrp-gallery-media {
+  display: block;
+  flex-shrink: 0;
+}
+
+.mrp-gallery-image {
+  display: block;
+  width: 96px;
+  height: 72px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: linear-gradient(135deg, #eef2ff 0%, #faf5ff 100%);
+}
+
+.mrp-gallery-image.is-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mrp-brand);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.mrp-gallery-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mrp-gallery-title {
+  color: var(--mrp-fg);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.mrp-gallery-desc {
+  display: -webkit-box;
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--mrp-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.mrp-gallery-arrow {
+  flex-shrink: 0;
+  padding-right: 4px;
+  color: #b6b7c6;
+  font-size: 14px;
+  transition:
+    color 0.18s ease,
+    transform 0.18s ease;
+}
+
+a.mrp-gallery-item:hover .mrp-gallery-arrow {
+  color: var(--mrp-brand-strong);
+  transform: translate(1px, -1px);
+}
+
+.mrp-gallery[data-layout="grid"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.mrp-gallery[data-layout="grid"] .mrp-gallery-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 8px 10px;
+}
+
+.mrp-gallery[data-layout="grid"] .mrp-gallery-media {
+  width: 100%;
+}
+
+/* grid 下框宽随列宽，高度严格按档位比例——多张图并排时高度一致，行不会跳。 */
+.mrp-gallery[data-layout="grid"] .mrp-gallery-image {
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--mrp-aspect, 16 / 9);
+}
+
+.mrp-gallery[data-layout="grid"] .mrp-gallery-body {
+  flex: initial;
+  padding: 0 4px 2px;
+}
+
+.mrp-gallery[data-layout="grid"] .mrp-gallery-arrow {
+  display: none;
+}
+
+@keyframes mrp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mrp-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+@keyframes mrp-waiting {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* 中间宽度：3 列会把卡片挤到 150px 以下，描述退化成每行两三个字。 */
+@media (max-width: 900px) {
+  .mrp-cards[data-columns="3"],
+  .mrp-cards[data-columns="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .mrp-cards,
+  .mrp-cards[data-columns="3"],
+  .mrp-cards[data-columns="4"] {
+    grid-template-columns: 1fr;
+  }
+
+  .mrp-gallery[data-layout="grid"] {
+    grid-template-columns: 1fr;
+  }
+
+  .mrp-proc-summary {
+    display: none;
+  }
+
+  .mrp-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* 窄屏浮层：360px 定宽会顶出屏幕，改为跟随视口。 */
+  .neo-source-popover {
+    width: min(360px, calc(100vw - 48px));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mrp-thinking-panel,
+  .mrp-exec-panel,
+  .mrp-chevron,
+  .mrp-card,
+  .mrp-gallery-item {
+    transition: none;
+  }
+
+  .mrp-proc-head[data-running="true"] .mrp-proc-summary,
+  .mrp-proc-icon[data-status="running"],
+  .mrp-proc-icon[data-status="pending"],
+  .mrp-proc-icon[data-status="thinking"],
+  .mrp-waiting-dots > span,
+  .mrp-proc-spinner,
+  .mrp-generating-dot {
+    animation: none;
+  }
+
+  .mrp-generating-dot {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------ MRP Markdown ------------------------------ */
+
+.mrp-markdown {
+  color: #1f2937;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  font-size: 14.5px;
+  line-height: 1.78;
+  word-break: break-word;
+}
+
+.mrp-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.mrp-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.mrp-markdown p {
+  margin: 0.7em 0;
+}
+
+.mrp-markdown h1,
+.mrp-markdown h2,
+.mrp-markdown h3,
+.mrp-markdown h4,
+.mrp-markdown h5,
+.mrp-markdown h6 {
+  margin: 1.3em 0 0.5em;
+  color: #111827;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.mrp-markdown h1 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid #ececf3;
+  font-size: 1.5em;
+}
+
+.mrp-markdown h2 {
+  font-size: 1.3em;
+}
+
+.mrp-markdown h3 {
+  font-size: 1.15em;
+}
+
+.mrp-markdown h4 {
+  font-size: 1.05em;
+}
+
+.mrp-markdown ul,
+.mrp-markdown ol {
+  margin: 0.6em 0;
+  padding-left: 1.6em;
+}
+
+.mrp-markdown li {
+  margin: 0.35em 0;
+}
+
+.mrp-markdown li::marker {
+  color: #a5b4fc;
+}
+
+.mrp-markdown li > p {
+  margin: 0.2em 0;
+}
+
+.mrp-markdown blockquote {
+  margin: 0.8em 0;
+  padding: 8px 16px;
+  border-left: 3.5px solid var(--neo-brand, #6366f1);
+  border-radius: 0 8px 8px 0;
+  background: #f8fafc;
+  color: #4b5563;
+  font-size: 14px;
+}
+
+.mrp-markdown blockquote > *:first-child {
+  margin-top: 0;
+}
+
+.mrp-markdown blockquote > *:last-child {
+  margin-bottom: 0;
+}
+
+.mrp-markdown code:not(pre code) {
+  padding: 2px 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  background: #f4f5fb;
+  color: #4f46e5;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+/* Markdown 表格：与 <neo-table> 同一套无框样式。
+   两条路径必须长得一样——模型有时仍会写 Markdown 表格，
+   若这里保留旧的线框样式，同一条回答里两种表格会明显不一致。 */
+.mrp-markdown table {
+  width: 100%;
+  margin: 10px 0 12px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.mrp-markdown th {
+  padding: 7px 12px 7px 0;
+  border-bottom: 1px solid #e8e8f0;
+  background: transparent;
+  color: #6b7280;
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mrp-markdown td {
+  padding: 9px 12px 9px 0;
+  border-bottom: 1px solid #f1f1f6;
+  color: #111827;
+  vertical-align: top;
+}
+
+.mrp-markdown th:last-child,
+.mrp-markdown td:last-child {
+  padding-right: 0;
+}
+
+.mrp-markdown tr:last-child td {
+  border-bottom: none;
+}
+
+.mrp-markdown tbody tr:hover td {
+  background: #fafaff;
+}
+
+.mrp-markdown a {
+  color: var(--neo-brand, #6366f1);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.mrp-markdown a:hover {
+  color: var(--neo-brand-strong, #4f46e5);
+  text-decoration: underline;
+}
+
+.mrp-markdown hr {
+  margin: 1.5em 0;
+  border: none;
+  border-top: 1px solid #ececf3;
+}
+
+.mrp-markdown img {
+  max-width: 100%;
+  border-radius: 10px;
+}
+
+/* --------------------------------- 输入区 --------------------------------- */
+
+.neo-chat-composer {
+  padding: 6px 24px 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #ffffff 32%);
+}
+
+/* ------------------------------ 提问态输入区（取代常规输入框） ------------------------------ */
+
+.neo-ask-card {
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid #dfe3fb;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #fbfbff 0%, #ffffff 55%);
+  box-shadow:
+    0 8px 28px rgba(30, 27, 75, 0.07),
+    0 1px 2px rgba(16, 24, 40, 0.04);
+
+  /* 卡片内的 Semi 单/多选跟随品牌靛紫，而不是默认蓝 */
+  --semi-color-primary: #6366f1;
+  --semi-color-primary-hover: #4f46e5;
+  --semi-color-primary-active: #4338ca;
+  --semi-color-primary-light-default: #eef2ff;
+  --semi-color-primary-light-active: #e0e7ff;
+  --semi-color-primary-disabled: #c7d2fe;
+}
+
+.neo-ask-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.neo-ask-card-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 11px;
+  line-height: 19px;
+  font-weight: 600;
+}
+
+.neo-ask-card-prompt {
+  color: #111827;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.neo-ask-card-detail {
+  margin: 8px 0 0;
+  color: #6b7280;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 选项用 Semi 的卡片型分组：一行一个，描述作为第二行 */
+.neo-ask-card-options {
+  margin-top: 12px;
+}
+
+.neo-ask-card .neo-ask-card-group {
+  display: flex;
+  flex-direction: column;
+  row-gap: 8px;
+  width: 100%;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio,
+.neo-ask-card .neo-ask-card-group .semi-checkbox {
+  align-items: flex-start;
+  width: 100%;
+  padding: 9px 13px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio:hover:not(.semi-radio-disabled),
+.neo-ask-card .neo-ask-card-group .semi-checkbox:hover:not(.semi-checkbox-disabled) {
+  border-color: #c7d2fe;
+  background: #f8f9ff;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio.semi-radio-cardRadioGroup_checked,
+.neo-ask-card .neo-ask-card-group .semi-checkbox.semi-checkbox-cardType_checked {
+  border-color: #6366f1;
+  background: #eef2ff;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio.semi-radio-cardRadioGroup_checked:hover,
+.neo-ask-card .neo-ask-card-group .semi-checkbox.semi-checkbox-cardType_checked:hover {
+  border-color: #4f46e5;
+  background: #eef2ff;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio .semi-radio-addon,
+.neo-ask-card .neo-ask-card-group .semi-checkbox .semi-checkbox-addon {
+  color: #1f2937;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.neo-ask-card .neo-ask-card-group .semi-radio .semi-radio-extra,
+.neo-ask-card .neo-ask-card-group .semi-checkbox .semi-checkbox-extra {
+  color: #9ca3af;
+  font-size: 11.5px;
+  font-weight: normal;
+  line-height: 1.45;
+}
+
+.neo-ask-card-input {
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fff;
+  color: #111827;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.neo-ask-card-input:focus {
+  border-color: #a5b4fc;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.14);
+}
+
+.neo-ask-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.neo-ask-card-submit {
+  padding: 7px 18px;
+  border: 1px solid #4f46e5;
+  border-radius: 9px;
+  background: #4f46e5;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.neo-ask-card-submit:hover:not(:disabled) {
+  background: #4338ca;
+}
+
+.neo-ask-card-submit:disabled {
+  border-color: #e5e7eb;
+  background: #f3f4f6;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
+.neo-ask-card-tip {
+  color: #9ca3af;
+  font-size: 11.5px;
+}
+
+.neo-ask-card-skip {
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.neo-ask-card-skip:hover {
+  color: #4f46e5;
+}
+
+.neo-composer {
+  width: 100%;
+  max-width: 840px;
+  margin: 0 auto;
+  animation: neo-rise 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.neo-smart-input {
+  /* 不能用 overflow:hidden：`/` 能力面板是绝对定位的子元素、向上溢出输入框，
+     父级裁切会让面板看似"没反应"。圆角由内部元素各自处理。 */
+  overflow: visible;
+  border: 1px solid #e3e3ec;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow:
+    0 8px 28px rgba(30, 27, 75, 0.07),
+    0 1px 2px rgba(16, 24, 40, 0.04);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+
+.neo-smart-input:focus-within {
+  border-color: #a5b4fc;
+  box-shadow:
+    0 10px 32px rgba(79, 70, 229, 0.12),
+    0 0 0 3px rgba(99, 102, 241, 0.1);
+}
+
+/* 去掉 Semi 自带的第二层描边，只保留外层卡片 */
+
+.neo-smart-input .semi-aiChatInput {
+  padding: 12px 14px 10px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.neo-smart-input .semi-aiChatInput-editor-content {
+  margin-top: 0;
+  padding-top: 0;
+}
+
+.neo-smart-input .tiptap,
+.neo-smart-input .ProseMirror {
+  min-height: 46px;
+  max-height: 220px;
+  overflow-y: auto;
+  outline: none;
+  color: #111827;
+  font-size: 14.5px;
+  line-height: 1.62;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.neo-smart-input .tiptap p,
+.neo-smart-input .ProseMirror p {
+  margin: 0;
+}
+
+.neo-smart-input .tiptap p.is-editor-empty:first-child::before,
+.neo-smart-input .ProseMirror p.is-editor-empty:first-child::before {
+  color: #a1a1b5;
+}
+
+.neo-smart-input .semi-aiChatInput-footer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #f3f3f8;
+}
+
+.neo-smart-input .semi-aiChatInput-footer-configure {
+  align-items: center;
+  gap: 6px;
+}
+
+.neo-composer-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.neo-composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #e8e8f0;
+  border-radius: 7px;
+  background: #fafafc;
+  color: #4b5563;
+  font-size: 12px;
+  font-weight: 500;
+  user-select: none;
+}
+
+.neo-composer-pill .semi-icon {
+  color: #6b7280;
+}
+
+.neo-composer-pill.is-expert {
+  border-color: #dfe3fb;
+  background: #f3f4ff;
+  color: #4f46e5;
+}
+
+.neo-composer-pill.is-expert .semi-icon {
+  color: #6366f1;
+}
+
+/* 通过 `/` 选中的技能与连接器：用不同色系区分类型 */
+.neo-composer-pill.is-skill {
+  border-color: #ece0fd;
+  background: #f8f3ff;
+  color: #7c3aed;
+}
+
+.neo-composer-pill.is-skill .semi-icon {
+  color: #8b5cf6;
+}
+
+.neo-composer-pill.is-connector {
+  border-color: #d6ecfb;
+  background: #f0f9ff;
+  color: #0284c7;
+}
+
+.neo-composer-pill.is-connector .semi-icon {
+  color: #0ea5e9;
+}
+
+.neo-composer-pill.is-skill,
+.neo-composer-pill.is-connector {
+  padding-right: 4px;
+}
+
+.neo-composer-pill-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+.neo-composer-pill-remove:hover {
+  background: rgba(0, 0, 0, 0.06);
+  opacity: 1;
+}
+
+/* ===== `/` 能力面板（分组 + 搜索） ===== */
+.neo-smart-input {
+  position: relative;
+}
+
+.neo-slash-menu {
+  position: absolute;
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12);
+}
+
+/* 默认向上展开（贴住输入框上沿）；上方空间不足时由组件切成向下 */
+.neo-slash-menu[data-direction="up"] {
+  bottom: calc(100% + 8px);
+}
+
+.neo-slash-menu[data-direction="down"] {
+  top: calc(100% + 8px);
+}
+
+/* 过滤词回显：词本身在输入框里，这里只做只读提示，说明当前按什么在筛 */
+.neo-slash-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #f3f4f6;
+  color: #6b7280;
+  font-size: 12px;
+  font-family: var(--neo-font-mono, monospace);
+}
+
+.neo-slash-filter .semi-icon {
+  color: #9ca3af;
+}
+
+.neo-slash-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+
+.neo-slash-group + .neo-slash-group {
+  margin-top: 4px;
+  border-top: 1px solid #f7f7fa;
+  padding-top: 4px;
+}
+
+.neo-slash-group-title {
+  padding: 6px 14px 4px;
+  color: #9ca3af;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.neo-slash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 14px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.neo-slash-item.is-active {
+  background: #f5f6ff;
+}
+
+.neo-slash-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+  border-radius: 7px;
+}
+
+.neo-slash-item[data-kind="expert"] .neo-slash-item-icon {
+  background: #eef2ff;
+  color: #6366f1;
+}
+
+.neo-slash-item[data-kind="skill"] .neo-slash-item-icon {
+  background: #faf5ff;
+  color: #8b5cf6;
+}
+
+.neo-slash-item[data-kind="connector"] .neo-slash-item-icon {
+  background: #f0f9ff;
+  color: #0ea5e9;
+}
+
+.neo-slash-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.neo-slash-item-name {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-slash-item-detail {
+  overflow: hidden;
+  color: #9ca3af;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-slash-empty {
+  padding: 22px 14px;
+  color: #9ca3af;
+  font-size: 12px;
+  text-align: center;
+}
+
+.neo-slash-foot {
+  display: flex;
+  gap: 14px;
+  padding: 7px 12px;
+  border-top: 1px solid #f3f4f6;
+  background: #fafbfc;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.neo-composer-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #6b7280;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.neo-composer-add:hover,
+.neo-composer-add[data-active="true"] {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
+.neo-composer-add:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+/* 联网搜索开关：比图标按钮多一个文字标签，让「开/关」一眼可辨。
+   关闭态与普通按钮一致；开启态整块染品牌色，避免用户忘记它开着。 */
+.neo-composer-web {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px 0 7px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #6b7280;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.neo-composer-web:hover:not(:disabled) {
+  border-color: #c7d2fe;
+  background: #f8f9ff;
+  color: #4f46e5;
+}
+
+.neo-composer-web[data-active="true"] {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-weight: 500;
+}
+
+.neo-composer-web:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.neo-composer-web:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+.neo-composer-web-label {
+  letter-spacing: 0.01em;
+}
+
+.neo-composer-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.neo-composer-configure {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ------------------------------ 待发送图片 ------------------------------ */
+
+.neo-composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid #e8e8f2;
+  border-radius: 14px;
+  background: #fbfbfe;
+}
+
+.neo-composer-attachment {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #f1f1f7;
+  border: 1px solid #e6e6f0;
+  flex-shrink: 0;
+}
+
+.neo-composer-attachment.is-error {
+  border-color: #f5b5b5;
+}
+
+.neo-composer-attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.neo-composer-attachment-mask {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 2px 0;
+  background: rgba(17, 24, 39, 0.65);
+  color: #ffffff;
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: center;
+  letter-spacing: 0.02em;
+}
+
+.neo-composer-attachment-mask.is-error {
+  background: rgba(185, 28, 28, 0.82);
+}
+
+.neo-composer-attachment-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(17, 24, 39, 0.62);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.neo-composer-attachment-remove:hover {
+  background: rgba(17, 24, 39, 0.85);
+}
+
+.neo-composer-attachments-warning {
+  color: #b45309;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* 全页拖放提示 */
+.neo-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(79, 70, 229, 0.08);
+  backdrop-filter: blur(1px);
+  pointer-events: none;
+}
+
+.neo-drop-overlay-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 44px;
+  border: 2px dashed #818cf8;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 20px 50px rgba(49, 46, 129, 0.18);
+  color: #4f46e5;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.neo-drop-overlay-inner small {
+  color: #8b8b9e;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.neo-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 仅约束图标类按钮；模型/推理切换器要展示文字标签，不能被压成 30px 方钮。 */
+.neo-composer-actions
+  > button:not(.neo-model-switcher-trigger):not(.neo-reasoning-switcher-trigger) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.neo-composer-context {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #8b8b9e;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.neo-composer-context:hover {
+  background: #f5f5fb;
+  color: #4f46e5;
+}
+
+.neo-composer-context:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+.neo-composer-actions .semi-aiChatInput-footer-action-send {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(79, 70, 229, 0.32);
+  transition:
+    filter 0.15s ease,
+    transform 0.15s ease;
+}
+
+.neo-composer-actions
+  .semi-aiChatInput-footer-action-send:hover:not(.semi-aiChatInput-footer-action-send-disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.neo-composer-actions .semi-aiChatInput-footer-action-stop {
+  background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(79, 70, 229, 0.32);
+}
+
+.neo-composer-actions .semi-aiChatInput-footer-action-send-disabled {
+  background: #ececf3;
+  color: #a1a1b5;
+  box-shadow: none;
+}
+
+.neo-composer-actions .semi-aiChatInput-footer-action-button .semi-icon {
+  font-size: 16px;
+}
+
+.neo-composer-hint {
+  margin-top: 7px;
+  color: #a1a1b5;
+  font-size: 11px;
+  text-align: center;
+  letter-spacing: 0.01em;
+}
+
+/* --------------------------------- 侧栏 --------------------------------- */
+
+.neo-sidebar-shell {
+  flex: 0 0 272px;
+  width: 272px;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--neo-border, #ececf0);
+  background: #fbfbfd;
+  transition:
+    width 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    flex-basis 0.24s cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 0.24s ease;
+}
+
+.neo-sidebar-shell[data-collapsed="true"] {
+  width: 0;
+  flex-basis: 0;
+  border-right-color: transparent;
+}
+
+.neo-sidebar {
+  width: 272px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.neo-sidebar-top {
+  padding: 14px 14px 10px;
+}
+
+.neo-sidebar-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.26);
+  transition:
+    filter 0.15s ease,
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.neo-sidebar-new:hover {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.3);
+}
+
+.neo-sidebar-new:active {
+  transform: translateY(0);
+}
+
+.neo-sidebar-new:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 2px;
+}
+
+.neo-sidebar-search {
+  padding: 0 14px 10px;
+}
+
+/* 搜索框与相邻元素同一档：上方「新建对话」38px、下方会话条目 36px。
+   Semi 的 size="small" 只有 24px 高，夹在中间像一条细缝；字号也回到与按钮、
+   条目一致的 13px（默认 14px 比列表标题还大）。 */
+.neo-sidebar-search .semi-input-wrapper {
+  height: 34px;
+  border: 1px solid #e8e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+  font-size: 13px;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.neo-sidebar-search .semi-input-wrapper .semi-input {
+  height: 32px;
+  font-size: 13px;
+  line-height: 32px;
+}
+
+/* 图标按 1em 渲染，字号降下来它才会跟着变小；14px 与 13px 正文相称。 */
+.neo-sidebar-search .semi-input-prefix {
+  font-size: 14px;
+}
+
+.neo-sidebar-search .semi-input-wrapper:hover {
+  border-color: #d9dcf6;
+}
+
+/* 必须压过上面的 :hover（0,3,0）：鼠标点进输入框时两者同时命中，
+   否则聚焦态显示的还是悬停色。 */
+.neo-sidebar-search .semi-input-wrapper.semi-input-wrapper-focus,
+.neo-sidebar-search .semi-input-wrapper.semi-input-wrapper-focus:hover {
+  border-color: #a5b4fc;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.08);
+}
+
+.neo-sidebar-search .semi-input::placeholder {
+  color: #a3a4b4;
+}
+
+.neo-sidebar-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 10px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: #d7d7e3 transparent;
+}
+
+.neo-sidebar-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.neo-sidebar-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #d7d7e3;
+}
+
+.neo-sidebar-group {
+  margin-bottom: 14px;
+}
+
+.neo-sidebar-group-label {
+  padding: 6px 8px 4px;
+  color: #a1a1b5;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.neo-sidebar-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  margin-bottom: 2px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: #4b5563;
+  font-size: 13px;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.neo-sidebar-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: #6366f1;
+  opacity: 0;
+  transform: scaleY(0.4);
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+.neo-sidebar-item:hover {
+  background: #f3f3f8;
+}
+
+.neo-sidebar-item:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: -1px;
+}
+
+.neo-sidebar-item[data-active="true"] {
+  background: #eef2ff;
+  color: #4f46e5;
+  font-weight: 600;
+}
+
+.neo-sidebar-item[data-active="true"]::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
+.neo-sidebar-item-icon {
+  flex-shrink: 0;
+  color: #9ca3af;
+  transition: color 0.15s ease;
+}
+
+.neo-sidebar-item[data-active="true"] .neo-sidebar-item-icon {
+  color: #6366f1;
+}
+
+.neo-sidebar-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-sidebar-item-more {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b7280;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.neo-sidebar-item:hover .neo-sidebar-item-more,
+.neo-sidebar-item:focus-within .neo-sidebar-item-more,
+.neo-sidebar-item[data-active="true"] .neo-sidebar-item-more {
+  opacity: 1;
+}
+
+.neo-sidebar-item-menu {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.neo-sidebar-item-more:hover {
+  background: #e7e7f0;
+}
+
+.neo-sidebar-item-more:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 1px;
+}
+
+.neo-sidebar-empty {
+  padding: 48px 16px;
+  color: #a1a1b5;
+  font-size: 13px;
+  text-align: center;
+}
+
+.neo-sidebar-empty .semi-icon {
+  display: block;
+  margin: 0 auto 8px;
+  color: #c4c4d4;
+}
+
+.neo-sidebar-more {
+  padding: 8px 0;
+  text-align: center;
+}
+
+.neo-sidebar-more .semi-button {
+  color: #8b8b9e;
+  font-size: 12px;
+}
+
+.neo-sidebar-backdrop {
+  display: none;
+}
+
+/* -------------------------------- 首页 -------------------------------- */
+
+.neo-home-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.neo-home-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.neo-home-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  /* 极浅的暖白 → 淡紫底：比纯白多一点空气感，让输入框的靛紫火焰不至于
+     衬在死白上显得突兀。亮度仍在 0.97 以上，不影响正文对比度。 */
+  background:
+    radial-gradient(
+      900px 420px at 50% -10%,
+      rgba(99, 102, 241, 0.09) 0%,
+      rgba(255, 255, 255, 0) 66%
+    ),
+    radial-gradient(
+      720px 420px at 88% 12%,
+      rgba(168, 85, 247, 0.06) 0%,
+      rgba(255, 255, 255, 0) 70%
+    ),
+    linear-gradient(152deg, #fffdfb 0%, #fdf7f4 44%, #f9f6fc 100%);
+}
+
+.neo-home-inner {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 72px 28px 56px;
+}
+
+.neo-home-greeting {
+  margin-bottom: 34px;
+  text-align: center;
+  animation: neo-rise 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.neo-home-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 14px;
+  padding: 3px 10px;
+  border: 1px solid #e4e6fb;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  color: #6366f1;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  backdrop-filter: blur(6px);
+}
+
+.neo-home-eyebrow::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #6366f1, #a855f7);
+}
+
+.neo-home-greeting-title {
+  margin: 0;
+  color: #111827;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.neo-home-greeting-sub {
+  margin-top: 10px;
+  color: #8b8b9e;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.neo-home-composer {
+  /* 顶部留白给 FlameWrap 向上喷出的火焰；左右/底部由画布自身外扩覆盖，
+     这里只需要保证火焰不与问候语重叠。 */
+  margin-top: 26px;
+  margin-bottom: 34px;
+  animation: neo-rise 0.42s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
+}
+
+/*
+ * FlameWrap 的内容容器默认是 `overflow: auto`（上游按固定高度容器设计）。
+ * 首页把它用在自适应高度的输入框上，容器实际只有 117px 高——
+ * `/` 能力面板是 absolute 定位、向上或向下都要 380px 以上，
+ * 于是被裁成一条，溢出的部分还把这个 117px 的容器撑出垂直滚动条。
+ *
+ * 只对首页这个包裹层放开溢出：内容高度自适应、本身没有需要滚动的场景。
+ * 用子选择器限定在 .neo-home-composer 的直接子层，避免影响
+ * FlameWrap 在别处的用法。
+ */
+.neo-home-composer .neo-smart-input {
+  overflow: visible;
+}
+
+.neo-home-composer > div > div {
+  overflow: visible !important;
+}
+
+/* 首页输入框下方的快捷键提示（放在 FlameWrap 之外，避免火焰框底部多出一行） */
+.neo-home-composer-hint {
+  margin-top: 10px;
+  color: #a1a1b5;
+  font-size: 11px;
+  text-align: center;
+  letter-spacing: 0.01em;
+}
+
+.neo-home-inspirations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.neo-inspiration {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid #e8e8f0;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #1f2937;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(16, 24, 40, 0.03);
+  backdrop-filter: blur(6px);
+  animation: neo-rise 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+  transition:
+    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.neo-inspiration:hover {
+  border-color: #c7d2fe;
+  background: #ffffff;
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(99, 102, 241, 0.1);
+}
+
+.neo-inspiration:focus-visible {
+  outline: 2px solid #c7d2fe;
+  outline-offset: 2px;
+}
+
+.neo-inspiration:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+
+.neo-inspiration-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #f0f0f7;
+  border-radius: 9px;
+  background: #fafafc;
+  flex-shrink: 0;
+}
+
+.neo-inspiration-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.neo-inspiration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.neo-inspiration-title {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neo-inspiration-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.neo-inspiration-desc {
+  display: block;
+  overflow: hidden;
+  color: #8b8b9e;
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* -------------------------------- 骨架屏 -------------------------------- */
+
+.neo-skeleton {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px 28px 24px;
+  background: #ffffff;
+}
+
+.neo-skeleton-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 6px 0 18px;
+  border-bottom: 1px solid #f1f1f6;
+}
+
+.neo-skeleton-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.neo-skeleton-messages {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  width: 100%;
+  max-width: 884px;
+  margin: 0 auto;
+  padding: 32px 0;
+}
+
+.neo-skeleton-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.neo-skeleton-row.is-user {
+  flex-direction: row-reverse;
+}
+
+.neo-skeleton-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-width: 620px;
+}
+
+.neo-skeleton-row.is-user .neo-skeleton-lines {
+  align-items: flex-end;
+}
+
+.neo-skeleton-composer {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 840px;
+  height: 96px;
+  margin: 0 auto;
+  padding: 0 18px;
+  border: 1px solid #f0f0f5;
+  border-radius: 16px;
+}
+
+/* -------------------------------- 动效 -------------------------------- */
+
+@keyframes neo-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes neo-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes neo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes neo-live {
+  0% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.4);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(99, 102, 241, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
+  }
+}
+
+@keyframes neo-caret {
+  0%,
+  45% {
+    opacity: 1;
+  }
+  55%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes neo-text-shimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+/* -------------------------------- 响应式 -------------------------------- */
+
+@media (max-width: 900px) {
+  .neo-sidebar-shell {
+    position: fixed;
+    top: 56px;
+    left: 0;
+    bottom: 0;
+    z-index: 40;
+    width: 280px;
+    flex-basis: 280px;
+    border-right: 1px solid var(--neo-border, #ececf0);
+    box-shadow: 18px 0 40px rgba(15, 23, 42, 0.12);
+    transform: translateX(0);
+    transition: transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .neo-sidebar-shell[data-collapsed="true"] {
+    width: 280px;
+    flex-basis: 280px;
+    border-right-color: var(--neo-border, #ececf0);
+    transform: translateX(-105%);
+    box-shadow: none;
+  }
+
+  .neo-sidebar {
+    width: 280px;
+  }
+
+  .neo-sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 56px 0 0;
+    z-index: 39;
+    border: none;
+    padding: 0;
+    background: rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(2px);
+    animation: neo-msg-in 0.18s ease both;
+  }
+
+  .neo-chat-topbar {
+    padding: 8px 14px;
+  }
+
+  .neo-chat-messages .semi-ai-chat-dialogue-wrapper {
+    padding: 8px 16px;
+  }
+
+  .neo-chat-composer {
+    padding: 6px 12px 10px;
+  }
+
+  .neo-chat-empty {
+    padding: 24px 16px;
+  }
+
+  .neo-home-inner {
+    padding: 48px 20px 40px;
+  }
+}
+
+@media (max-width: 640px) {
+  .neo-chat-title {
+    max-width: 40vw;
+  }
+
+  .neo-chat-suggestions {
+    grid-template-columns: 1fr;
+  }
+
+  .neo-chat-empty-title {
+    font-size: 20px;
+  }
+
+  .neo-home-inner {
+    padding: 36px 16px 32px;
+  }
+
+  .neo-home-greeting-title {
+    font-size: 24px;
+  }
+
+  .neo-home-inspirations {
+    grid-template-columns: 1fr;
+  }
+
+  .neo-composer-pills {
+    gap: 4px;
+  }
+
+  .neo-chat-messages .semi-ai-chat-dialogue-wrapper {
+    padding: 8px 12px;
+    column-gap: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neo-chat-root *,
+  .neo-chat-root *::before,
+  .neo-chat-root *::after,
+  .neo-home-root *,
+  .neo-home-root *::before,
+  .neo-home-root *::after,
+  .neo-sidebar-shell *,
+  .neo-sidebar-shell *::before,
+  .neo-sidebar-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 提问步骤的只读展示：不提供任何输入控件，作答在底部 AskCard 完成 */
+.mrp-exec-question-option[data-readonly="true"] {
+  cursor: default;
+  opacity: 0.9;
+}
+
+.mrp-exec-question-option[data-readonly="true"]:hover {
+  border-color: #e5e7eb;
+  background: #fff;
+}
+
+.mrp-exec-question-pending {
+  color: var(--semi-color-text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}

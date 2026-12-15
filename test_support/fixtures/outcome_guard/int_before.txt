@@ -1,0 +1,688 @@
+# -*- coding: utf-8 -*-
+"""
+knowledge_graph_query.py
+
+Knowledge Graph 相关能力封装：
+- KG 索引命名与存在性缓存
+- KG 增量维护：ingest / delete
+- KG 查询原语：mentions / triples
+- graph 候选生成：seed(flat) -> mentions -> multi-hop triples -> 回表 chunks
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union, Callable
+
+import requests
+
+from .utils import (
+    HttpClient,
+    Json,
+    bulk_index_docs,
+    hash_short_sha1,
+)
+
+
+@dataclass
+class GraphQueryPlan:
+    """graph 查询的参数计划（内部使用，用于统一参数取值和边界裁剪）。"""
+
+    hops: int
+    seed_flat_topk: int
+    seed_kg_docs_topk: int
+    edge_topk_per_hop: int
+    graph_max_evidence_pairs: int
+    chunk_fetch_cap: int
+
+
+class KnowledgeGraphQuery:
+    """
+    Knowledge Graph 查询与维护封装。
+
+    约束：
+    - 本类只承载 KG 相关逻辑；不负责 rerank 与多路 RRF 汇总（由 OpenSearchEngine 统一处理）。
+    - graph 候选生成依赖外部提供 seed_func（flat 检索），避免模块间循环依赖。
+    """
+
+    def __init__(
+        self,
+        cfg: Any,
+        http: HttpClient,
+        dsl: Any,
+        logger: Optional[logging.Logger] = None,
+        kg: Optional[Any] = None,
+        kg_lock: Optional[Any] = None,
+    ) -> None:
+        self.cfg = cfg
+        self.http = http
+        self._dsl = dsl
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+
+        self.kg = kg
+        self._kg_lock = kg_lock
+
+        # KG 索引存在性缓存：避免每次 query 都发 HEAD 探测
+        self._kg_exists_cache: Optional[bool] = None
+        self._kg_exists_checked_at: float = 0.0
+
+    @property
+    def kg_index(self) -> str:
+        """KG 索引名：{base_index}{kg_index_suffix}。"""
+        return f"{self.cfg.index}{self.cfg.kg_index_suffix}"
+
+    # ------------------------- availability -------------------------
+
+    def _index_exists(self, index_name: str) -> bool:
+        """
+        判断索引是否存在：
+        - 404: 不存在
+        - 200/3xx: 存在
+        - 其他 >=400: 抛异常（认证/权限/网关问题需要显式暴露）
+        """
+        index_name = str(index_name or "").strip()
+        if not index_name:
+            return False
+        r = self.http.head_raw(index_name, timeout=int(self.cfg.request_timeout))
+        if r.status_code == 404:
+            return False
+        if r.status_code >= 400:
+            url = self.http.url(index_name)
+            msg = (
+                f"[OpenSearch 索引存在性检查失败] HEAD {url} -> {r.status_code}\n"
+                f"响应内容(截断):\n{(r.text or '')[:2000]}"
+            )
+            raise requests.HTTPError(msg, response=r)
+        return True
+
+    def available(self, force_refresh: bool = False) -> bool:
+        """
+        KG 是否可用（配置允许 + kg 实例存在 + KG 索引存在）。
+
+        Args:
+            force_refresh: True 时忽略缓存并重新探测索引。
+
+        Returns:
+            bool
+        """
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return False
+
+        now = time.time()
+        ttl = max(1, int(getattr(self.cfg, "kg_exists_cache_ttl_s", 30)))
+        if (not force_refresh) and (self._kg_exists_cache is not None) and ((now - self._kg_exists_checked_at) < ttl):
+            return bool(self._kg_exists_cache)
+
+        exists = self._index_exists(self.kg_index)
+
+        self._kg_exists_cache = bool(exists)
+        self._kg_exists_checked_at = now
+        return bool(exists)
+
+    # ------------------------- maintenance: delete / ingest -------------------------
+
+    def delete_doc_ids(self, doc_ids: List[str]) -> None:
+        """
+        删除指定 doc_ids 对应的 KG 数据（mentions + triples）。
+
+        行为说明：
+        - 若 KG 功能未启用或 kg 实例为空：直接返回
+        - 若 KG 索引不存在：记录 warning 并跳过
+        - 若 delete_by_query 返回 404：将缓存标记为不存在并返回
+        """
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return
+        doc_ids = [str(x).strip() for x in (doc_ids or []) if str(x).strip()]
+        if not doc_ids:
+            return
+
+        if not self.available():
+            self._log.warning("KG index 不存在，跳过 KG 删除 index=%s", self.kg_index)
+            return
+
+        body = {"query": {"terms": {"doc_id": doc_ids}}}
+        try:
+            self.http.post(f"{self.kg_index}/_delete_by_query", body, timeout=int(self.cfg.request_timeout) * 4)
+        except requests.HTTPError as e:
+            sc = getattr(getattr(e, "response", None), "status_code", None)
+            if sc == 404:
+                self._log.warning("KG 删除遇到 404（索引不存在），跳过 index=%s", self.kg_index)
+                self._kg_exists_cache = False
+                self._kg_exists_checked_at = time.time()
+                return
+            raise
+
+    def ingest_from_bulk_ndjson(
+        self,
+        bulk_ndjson_path: Union[str, Path],
+        doc_id: str,
+        file_name: str,
+        source_path: str,
+    ) -> None:
+        """
+        从 chunks 的 NDJSON（bulk 格式）抽取 mentions/triples 并写入 KG 索引。
+
+        Args:
+            bulk_ndjson_path: chunks NDJSON 路径（包含 chunk 内容与元信息）
+            doc_id: 文档 doc_id
+            file_name: 原文件名
+            source_path: 原文件路径
+
+        行为说明：
+        - KG 索引不存在时跳过（不会抛出异常）
+        - 采用批量 bulk 写入 KG 索引
+        - KG 抽取可能较重（LLM/模型/CPU），可通过 kg_lock 串行化避免资源竞争
+        """
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return
+        if not self.available():
+            self._log.warning("KG index 不存在，跳过 KG ingest index=%s doc_id=%s", self.kg_index, doc_id)
+            return
+
+        t0 = time.perf_counter()
+        bulk_ndjson_path = Path(bulk_ndjson_path)
+
+        if self._kg_lock is None:
+            parsed = self.kg.forward(str(bulk_ndjson_path))
+        else:
+            with self._kg_lock:
+                parsed = self.kg.forward(str(bulk_ndjson_path))
+
+        mentions = parsed.get("mentions", []) or []
+        triples = parsed.get("triples", []) or []
+
+        docs: List[Tuple[str, Json]] = []
+
+        for m in mentions:
+            try:
+                chunk_id = int(m.get("chunk_id", -1))
+            except Exception:
+                chunk_id = -1
+
+            text = str(m.get("text", "") or "")
+            ent_type = str(m.get("type", "") or "")
+            canonical_id = str(m.get("canonical_id", "") or "")
+            start = int(m.get("start", -1)) if isinstance(m.get("start", -1), int) else -1
+            end = int(m.get("end", -1)) if isinstance(m.get("end", -1), int) else -1
+            conf = float(m.get("confidence", 0.0) or 0.0)
+
+            _id = f"{doc_id}:M:{chunk_id}:{ent_type}:{start}:{end}:{hash_short_sha1(canonical_id + '|' + text)}"
+            src = {
+                "doc_type": "mention",
+                "doc_id": doc_id,
+                "file_name": file_name,
+                "source_path": source_path,
+                "chunk_id": chunk_id,
+                "entity_type": ent_type,
+                "text": text,
+                "canonical_id": canonical_id,
+                "start": start,
+                "end": end,
+                "confidence": conf,
+            }
+            docs.append((_id, src))
+
+        for t in triples:
+            head = str(t.get("head", "") or "")
+            rel = str(t.get("rel", "") or "")
+            tail = str(t.get("tail", "") or "")
+            weight = float(t.get("weight", 0.0) or 0.0)
+            ev = t.get("evidence") or {}
+            try:
+                ev_chunk = int(ev.get("chunk_id", -1))
+            except Exception:
+                ev_chunk = -1
+            ev_text = str(ev.get("text", "") or "")
+            if len(ev_text) > 240:
+                ev_text = ev_text[:240] + "..."
+
+            _id = f"{doc_id}:T:{ev_chunk}:{hash_short_sha1(head+'|'+rel+'|'+tail+'|'+ev_text)}"
+            src = {
+                "doc_type": "triple",
+                "doc_id": doc_id,
+                "file_name": file_name,
+                "source_path": source_path,
+                "chunk_id": ev_chunk,
+                "head": head,
+                "rel": rel,
+                "tail": tail,
+                "weight": weight,
+                "evidence_text": ev_text,
+            }
+            docs.append((_id, src))
+
+        max_lines = max(1000, int(self.cfg.bulk_max_lines))
+        batch: List[Tuple[str, Json]] = []
+        for d in docs:
+            batch.append(d)
+            if len(batch) >= max_lines:
+                bulk_index_docs(self.http, self.kg_index, batch)
+                batch = []
+        if batch:
+            bulk_index_docs(self.http, self.kg_index, batch)
+
+        try:
+            self.http.post(f"{self.kg_index}/_refresh", {})
+        except requests.HTTPError as e:
+            sc = getattr(getattr(e, "response", None), "status_code", None)
+            if sc == 404:
+                self._log.warning("KG refresh 404（索引不存在），跳过 index=%s", self.kg_index)
+                self._kg_exists_cache = False
+                self._kg_exists_checked_at = time.time()
+            else:
+                raise
+        except Exception:
+            pass
+
+        t1 = time.perf_counter()
+        self._log.info(
+            "KG ingest 完成 doc_id=%s mentions=%d triples=%d cost=%.2fms",
+            doc_id, len(mentions), len(triples), (t1 - t0) * 1000.0
+        )
+
+    # ------------------------- query primitives -------------------------
+
+    def search_mentions_for_chunks(self, doc_id: str, chunk_ids: List[int], size: int) -> List[Json]:
+        """
+        查询某 doc_id 的指定 chunk_id 集合内提取到的实体 mentions。
+    
+        重要语义（用于 graph seed -> frontier）：
+        - graph 遍历使用的是“节点 canonical_id”，不是“mention 出现次数”；
+          因此这里对 canonical_id 做 collapse（去重），并按 confidence 取 TopK，
+          等价于“从 seed chunks 中选置信度最高的 K 个节点作为 frontier”。
+    
+        Returns:
+            KG hits.hits 列表（doc_type=mention），按 confidence desc 排序（且 canonical_id 去重）。
+        """
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return []
+    
+        did = str(doc_id or "").strip()
+        if not did:
+            return []
+    
+        if not isinstance(chunk_ids, list) or not chunk_ids:
+            return []
+    
+        # 明确校验/转换 chunk_ids：不吞异常
+        cids: List[int] = []
+        for i, x in enumerate(chunk_ids):
+            try:
+                cids.append(int(x))
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"search_mentions_for_chunks: invalid chunk_ids[{i}]={x!r}") from e
+        cids = sorted(set(c for c in cids if c >= 0))
+        if not cids:
+            return []
+    
+        k = int(size)
+        if k <= 0:
+            return []
+    
+        if not self.available():
+            return []
+    
+        body = {
+            "size": k,
+            "track_total_hits": False,
+            "_source": ["doc_id", "chunk_id", "doc_type", "canonical_id", "entity_type", "text", "confidence"],
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_type": "mention"}},
+                        {"term": {"doc_id": did}},
+                        {"terms": {"chunk_id": cids}},
+                    ]
+                }
+            },
+            # 去重：每个 canonical_id 只保留一条（配合 sort，将保留 confidence 最大者）
+            "collapse": {"field": "canonical_id"},
+            # 关键：明确 TopK 依据，避免 filter-only 导致 _score=0 时的“随机 N 条命中”
+            "sort": [
+                {"confidence": {"order": "desc", "missing": "_last", "unmapped_type": "float"}},
+                {"_id": "asc"},
+            ],
+        }
+    
+        resp = self.http.post(f"{self.kg_index}/_search", body)
+        return ((resp.get("hits", {}) or {}).get("hits", []) or [])
+
+    def search_triples_by_nodes(self, node_ids: List[str], size: int, allowed_doc_ids: Optional[List[str]] = None) -> List[Json]:
+        """
+        以 node_id 集合为种子，查询与之相连的 triples（head/tail 命中任意 node_id）。
+    
+        Returns:
+            KG hits.hits 列表（doc_type=triple），按 weight desc 排序（TopK 边）。
+        """
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return []
+        if not self.available():
+            return []
+    
+        node_ids = [str(x).strip() for x in (node_ids or []) if str(x).strip()]
+        if not node_ids:
+            return []
+    
+        k = int(size)
+        if k <= 0:
+            return []
+    
+        filters: List[Dict[str, Any]] = [{"term": {"doc_type": "triple"}}]
+        if allowed_doc_ids is not None:
+            dids = [str(x).strip() for x in allowed_doc_ids if str(x).strip()]
+            if not dids:
+                return []
+            filters.append({"terms": {"doc_id": dids}})
+    
+        body = {
+            "size": k,
+            "track_total_hits": False,
+            "_source": ["doc_id", "chunk_id", "doc_type", "head", "rel", "tail", "weight", "evidence_text"],
+            "query": {
+                "bool": {
+                    "filter": filters,
+                    "should": [
+                        {"terms": {"head": node_ids}},
+                        {"terms": {"tail": node_ids}},
+                    ],
+                    "minimum_should_match": 1,
+                }
+            },
+            # 关键：让 edge_topk_per_hop 真正变成“按边权 TopK”
+            "sort": [
+                {"weight": {"order": "desc", "missing": "_last", "unmapped_type": "float"}},
+                {"_id": "asc"},
+            ],
+        }
+    
+        resp = self.http.post(f"{self.kg_index}/_search", body)
+        return ((resp.get("hits", {}) or {}).get("hits", []) or [])
+
+    def fetch_chunks_by_pairs(
+        self,
+        pairs: List[Tuple[str, int]],
+        cap: int,
+        source_fields: List[str],
+        filter_dsl: Optional[Dict[str, Any]] = None,
+        allowed_doc_ids: Optional[List[str]] = None,
+    ) -> List[Json]:
+        """
+        按 (doc_id, chunk_id) 回表查询 chunks 索引。
+
+        Args:
+            pairs: [(doc_id, chunk_id)]
+            cap: 返回最多 cap 条
+            source_fields: chunks 索引 _source 字段白名单
+            filter_dsl: 额外过滤条件（metadata 等）
+            allowed_doc_ids: doc_id 白名单（可选）
+
+        Returns:
+            chunks hits.hits 列表
+        """
+        if not pairs:
+            return []
+        cap = int(cap)
+        if cap <= 0:
+            cap = 1
+
+        allow_set = None
+        if allowed_doc_ids is not None:
+            allow_set = set(str(x).strip() for x in allowed_doc_ids if str(x).strip())
+            if not allow_set:
+                return []
+
+        by_doc: Dict[str, List[int]] = {}
+        for did, cid in pairs:
+            did = str(did).strip()
+            if not did:
+                continue
+            if allow_set is not None and did not in allow_set:
+                continue
+            by_doc.setdefault(did, []).append(int(cid))
+
+        out: List[Json] = []
+        for did, cids in by_doc.items():
+            cids_uniq = sorted(set(int(x) for x in cids))[: cap]
+            filters = [
+                {"term": {"doc_id": did}},
+                {"terms": {"chunk_id": cids_uniq}},
+            ]
+            if filter_dsl is not None:
+                filters.append(filter_dsl)
+
+            body = {
+                "size": min(len(cids_uniq), cap),
+                "_source": source_fields,
+                "query": {"bool": {"filter": filters}},
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            }
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            hits = (resp.get("hits", {}) or {}).get("hits", []) or []
+            out.extend(hits)
+            if len(out) >= cap:
+                break
+
+        return out[:cap]
+
+    # ------------------------- graph candidates -------------------------
+
+    def build_graph_plan(
+        self,
+        graph_hops: Optional[int],
+        seed_flat_topk: Optional[int],
+        seed_kg_docs_topk: Optional[int],
+        edge_topk_per_hop: Optional[int],
+        graph_max_evidence_pairs: Optional[int],
+        chunk_fetch_cap: Optional[int],
+    ) -> GraphQueryPlan:
+        """将外部可选参数与配置默认值合并，并裁剪到合理范围。"""
+        hops = max(0, int(self.cfg.graph_hops if graph_hops is None else graph_hops))
+
+        seed_flat = max(1, int(self.cfg.graph_seed_flat_topk if seed_flat_topk is None else seed_flat_topk))
+        seed_kg = max(10, int(self.cfg.graph_seed_kg_docs_topk if seed_kg_docs_topk is None else seed_kg_docs_topk))
+        edge_topk = max(50, int(self.cfg.graph_edge_topk_per_hop if edge_topk_per_hop is None else edge_topk_per_hop))
+
+        mp = max(50, int(self.cfg.graph_max_evidence_pairs if graph_max_evidence_pairs is None else graph_max_evidence_pairs))
+        cap = max(50, int(self.cfg.graph_chunk_fetch_cap if chunk_fetch_cap is None else chunk_fetch_cap))
+
+        return GraphQueryPlan(
+            hops=hops,
+            seed_flat_topk=seed_flat,
+            seed_kg_docs_topk=seed_kg,
+            edge_topk_per_hop=edge_topk,
+            graph_max_evidence_pairs=mp,
+            chunk_fetch_cap=cap,
+        )
+
+    def graph_candidates(
+        self,
+        query_text: str,
+        source_fields: List[str],
+        seed_func: Callable[..., List[Json]],
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        graph_hops: Optional[int] = None,
+        seed_flat_topk: Optional[int] = None,
+        seed_kg_docs_topk: Optional[int] = None,
+        edge_topk_per_hop: Optional[int] = None,
+        graph_max_evidence_pairs: Optional[int] = None,
+        chunk_fetch_cap: Optional[int] = None,
+        trace_id: Optional[str] = None,
+    ) -> List[Json]:
+        """
+        生成 graph 模式候选 chunks（返回 chunks hits.hits 列表）。
+
+        输出字段约定：
+        - 为每条候选写入 graph_score
+        - 同时将 graph_score 写到 _score/score，便于后续融合与阈值过滤
+
+        注意：
+        - 本函数只负责候选生成，不做 rerank；精排由外层统一处理。
+        """
+        q = str(query_text or "").strip()
+        if not q:
+            return []
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return []
+        if not self.available():
+            return []
+
+        trace_id = trace_id or hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+        plan = self.build_graph_plan(graph_hops, seed_flat_topk, seed_kg_docs_topk, edge_topk_per_hop, graph_max_evidence_pairs, chunk_fetch_cap)
+
+        filter_dsl = self._dsl.parse(metadata_filter)
+
+        allowed_doc_ids = None
+        allow_set = None
+        if doc_id_set is not None:
+            allowed_doc_ids = [str(x).strip() for x in doc_id_set if str(x).strip()]
+            if not allowed_doc_ids:
+                return []
+            allow_set = set(allowed_doc_ids)
+
+        self._log.info(
+            "[检索][trace=%s] mode=graph q=%s (hops=%d seed_flat=%d edge/hop=%d graph_max_evidence_pairs=%d cap=%d)",
+            trace_id, q, plan.hops, plan.seed_flat_topk, plan.edge_topk_per_hop, plan.graph_max_evidence_pairs, plan.chunk_fetch_cap
+        )
+
+        # 1) seed：先用 flat 检索拿少量高置信候选作为图遍历起点
+        seed_hits = seed_func(
+            query_text=q,
+            bm25_topk=min(100, int(self.cfg.bm25_topk)),
+            dense_topk=min(100, int(self.cfg.dense_topk)),
+            sparse_topk=min(100, int(self.cfg.sparse_topk)),
+            rrf_topk=min(120, int(self.cfg.rrf_topk)),
+            rerank_topk=0,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            trace_id=trace_id + "g0",
+        )[: plan.seed_flat_topk]
+
+        if not seed_hits:
+            return []
+
+        # 2) 将 seed chunks 映射到 KG mentions，得到初始节点集合（canonical_id）
+        frontier: List[str] = []
+        seen_nodes: set = set()
+        seed_pairs: List[Tuple[str, int]] = []
+
+        for h in seed_hits:
+            src = h.get("_source", {}) or {}
+            did = str(src.get("doc_id") or "").strip()
+            try:
+                cid = int(src.get("chunk_id", -1))
+            except Exception:
+                cid = -1
+            if did and cid >= 0:
+                seed_pairs.append((did, cid))
+
+        # evidence_weight: (doc_id, chunk_id) -> weight
+        # seed 候选作为高权重证据保留，避免图遍历失败时无结果可回退
+        evidence_weight: Dict[Tuple[str, int], float] = {}
+        for did, cid in seed_pairs:
+            evidence_weight[(did, cid)] = max(evidence_weight.get((did, cid), 0.0), 0.65)
+
+        by_doc: Dict[str, List[int]] = {}
+        for did, cid in seed_pairs:
+            by_doc.setdefault(did, []).append(cid)
+
+        for did, cids in by_doc.items():
+            kg_hits = self.search_mentions_for_chunks(
+                doc_id=did,
+                chunk_ids=sorted(set(cids)),
+                size=int(plan.seed_kg_docs_topk),
+            )
+            for kh in kg_hits:
+                ks = kh.get("_source", {}) or {}
+                nid = str(ks.get("canonical_id") or "").strip()
+                if not nid:
+                    continue
+                if nid in seen_nodes:
+                    continue
+                seen_nodes.add(nid)
+                frontier.append(nid)
+
+        # 若没有实体可扩展或 hop=0，则退化为 seed_hits 输出
+        if not frontier or plan.hops <= 0:
+            for h in seed_hits:
+                h["graph_score"] = float(h.get("_score", 0.0) or 0.0)
+                h["score"] = h["graph_score"]
+                h["_score"] = h["graph_score"]
+            seed_hits.sort(key=lambda x: float(x.get("graph_score", 0.0)), reverse=True)
+            return seed_hits
+
+        # 3) 多跳扩展：沿 triples 扩展 frontier，并累计证据 chunk 权重
+        cur = list(frontier)
+        for hop in range(1, plan.hops + 1):
+            triples_hits = self.search_triples_by_nodes(cur, size=int(plan.edge_topk_per_hop), allowed_doc_ids=allowed_doc_ids)
+            if not triples_hits:
+                break
+
+            next_nodes: List[str] = []
+            for th in triples_hits:
+                ts = th.get("_source", {}) or {}
+                head = str(ts.get("head") or "").strip()
+                tail = str(ts.get("tail") or "").strip()
+                did = str(ts.get("doc_id") or "").strip()
+                try:
+                    cid = int(ts.get("chunk_id", -1))
+                except Exception:
+                    cid = -1
+                w = float(ts.get("weight", 0.0) or 0.0)
+
+                # hop 衰减：距离越远，证据权重越低
+                hop_factor = 1.0 / float(hop + 0.5)
+                score = max(0.05, min(1.0, w * hop_factor))
+
+                if did and cid >= 0:
+                    if allow_set is None or did in allow_set:
+                        k = (did, cid)
+                        old = evidence_weight.get(k, 0.0)
+                        if score > old:
+                            evidence_weight[k] = score
+
+                for nid in (head, tail):
+                    if not nid:
+                        continue
+                    if nid in seen_nodes:
+                        continue
+                    seen_nodes.add(nid)
+                    next_nodes.append(nid)
+
+            if not next_nodes:
+                break
+            cur = next_nodes
+
+            if len(evidence_weight) >= int(plan.graph_max_evidence_pairs):
+                break
+
+        # 4) 回表拿证据 chunks（可叠加 metadata_filter/doc_id_set 约束）
+        pairs_sorted = sorted(evidence_weight.items(), key=lambda x: x[1], reverse=True)
+        pairs = [p for (p, _) in pairs_sorted][: min(int(plan.graph_max_evidence_pairs), int(plan.chunk_fetch_cap))]
+
+        hits = self.fetch_chunks_by_pairs(
+            pairs=pairs,
+            cap=int(plan.chunk_fetch_cap),
+            source_fields=source_fields,
+            filter_dsl=filter_dsl,
+            allowed_doc_ids=allowed_doc_ids,
+        )
+
+        weight_map = {p: w for (p, w) in evidence_weight.items()}
+        for h in hits:
+            src = h.get("_source", {}) or {}
+            did = str(src.get("doc_id") or "").strip()
+            try:
+                cid = int(src.get("chunk_id", -1))
+            except Exception:
+                cid = -1
+            gs = float(weight_map.get((did, cid), 0.0))
+            h["graph_score"] = gs
+            h["_score"] = gs
+            h["score"] = gs
+
+        hits.sort(key=lambda x: float(x.get("graph_score", 0.0)), reverse=True)
+        return hits

@@ -64,7 +64,7 @@ RQG currently supports **Python, JavaScript, TypeScript, CSS, HTML, and C/C++**.
 | **JavaScript / TypeScript** | Code structure, complexity, duplicate definitions, and parts of call/ownership analysis |
 | **CSS** | Syntax and structural issues such as duplicate declaration blocks |
 | **HTML** | Basic structural problems such as duplicate `id` values |
-| **C / C++** | Uses Clang to analyze changed functions, branches, nesting, and complexity deltas |
+| **C / C++** | Compares complexity with Tree-sitter and checks simple C++ call chains with Bifrost. Ordinary audits require no Clang installation. Compiler coverage is reported separately. |
 
 Even in mixed-language repositories, RQG can still manage the overall change scope, `修改说明.md`, project policy, and the final Git delivery gate. If a required parser is missing, RQG does not silently degrade and pretend the change passed.
 
@@ -191,36 +191,9 @@ RQG is not “another Agent that reviews the first Agent.” It separates the wo
 
 # Quick start
 
-### Official Skills CLI
+Ask your Coding Agent: **“Install and enable [Repository Quality Guard](https://github.com/shijunfeng00/repository-quality-guard) as a Skill for this project, and set up the Git quality gate.”** Then request development or code review as usual. The Agent uses RQG to find existing capabilities, review changes, resolve findings, complete `修改说明.md`, and run final verification.
 
-Install the RQG Skill from the public repository in your **target project** (Node.js and npm required):
-
-```bash
-cd my-project
-npx skills add shijunfeng00/repository-quality-guard
-```
-
-Follow the CLI prompts to select your Coding Agent and project installation scope. For a global Skill installation, add `-g`. This is the standard Agent Skills installer; it **does not** run RQG's release-integrity check, locked dependency setup, or project Profile binding.
-
-### RQG complete runtime installation
-
-For the full audit runtime, download and extract the `.skill.zip` from [Releases](https://github.com/shijunfeng00/repository-quality-guard/releases), then run (replace both paths with your own):
-
-```bash
-python repository-quality-guard/runtime/deploy.py repository-quality-guard my-project/.agents/skills/repository-quality-guard
-```
-
-`deploy.py` verifies the release, installs locked dependencies and `rqgtest`, and binds the target project's Profile (`--profile NAME` selects one explicitly; otherwise exact repository-name match or generic policy). It deploys to the fixed `.agents/skills/repository-quality-guard/` path; a plain file copy or `npx skills add` alone is not equivalent to this **complete runtime** installation.
-
-### Git pre-push quality gate
-
-The hook is **not enabled by either installation command**. After the complete runtime installation, run:
-
-```bash
-python my-project/.agents/skills/repository-quality-guard/scripts/git_hook_install.py my-project
-```
-
-The target must be a Git repository. Commit the deployed Skill to the host repository; each fresh clone must install its own Git hook. Installation complete: ask your Coding Agent to develop or audit with RQG. Agent-only CLI commands and evidence searches are documented in [SKILL.md](SKILL.md) and its references.
+For example: **“Use RQG to audit my latest code changes, fix the quality issues, and give me the complete verification result.”**
 
 ### Three audit modes
 
@@ -232,7 +205,7 @@ The target must be a Git repository. Commit the deployed Skill to the host repos
 
 The Agent uses `normal` by default; you can select either of the other modes for a focused review. See the [QG rule reference](references/RULES.md) for details.
 
-The Agent uses static call relationships and API discovery as specified in [SKILL.md](SKILL.md).
+Before changing code, the Agent can inspect static callers, callees, variable provenance, and reusable APIs. See [architecture evidence](SKILL.md).
 
 ---
 
@@ -250,6 +223,8 @@ RQG does not guarantee quality by saying “please review the code carefully.”
 | **Change-necessity review** | Asks once more before delivery: did we change too much, and can anything be deleted, merged, or reused? | Small requests expanding into giant diffs, over-design, and unnecessary compatibility code |
 | **Final `verify`** | Recomputes the final state from the latest code, latest report, and latest evidence; later changes immediately invalidate the old result | Reusing stale reports or stale test results to claim current code already passed |
 | **Git delivery gate** | Protects RQG's own quality infrastructure from opportunistic edits and re-checks the repository before `git push` | Letting the Agent change “the referee” or bypass a `REJECT` during normal delivery |
+
+Test quality follows executable contracts and independent observations. Ordinary pytest assertions, shared fixtures, Callable factories, and project-owned test runners are supported. Authenticated rqgtest Cases retain checks for invalid interfaces, non-callable entrypoints, always-true oracles, empty inputs, and proven early execution; dynamic return values carry an explicit uncertainty reason.
 
 **QG is not an AI “vibe score.”** Each QG has a stable identifier and represents a programmatically checkable quality fact or delivery condition. For example:
 
@@ -269,6 +244,10 @@ The complete QG definitions live in **[`references/RULES.md`](references/RULES.m
 # `修改说明.md`: the delivery answer sheet an Agent cannot skip
 
 `修改说明.md` is one of RQG's core delivery artifacts. It is not a normal “what I changed” status note. It is a **mandatory audit answer sheet**. RQG first writes facts such as which files, interfaces, call relationships, and tests changed and which QG findings were produced. The Agent must then answer the semantic question: “why was this change necessary?” Finally, `verify` checks whether the report is complete and still matches the current code.
+
+Unresolved mapping mutations and field projections retain their findings and receive specific semantic questions. Their structure alone does not establish a quality regression; confirmed contract violations still block delivery. An unanswered semantic review keeps the report unverified.
+
+Use `evidence --rule QG012` to read the rule's quality purpose, required relationships, and legitimate boundaries. Each card separates the current contract and verified version changes from historical observations and planned analysis capabilities.
 
 At minimum, it should answer:
 
@@ -348,9 +327,7 @@ For example:
       "QG203": "BLOCKER",
       "QG205": "SEMANTIC"
     },
-    "disable": [
-      "QG187"
-    ],
+    "disable": [],
     "scoped_disable": [
       {"code": "QG060", "path": "src/processor.py"},
       {"code": "QG060", "path": "src/models.py", "symbol": "Parser"},
@@ -379,6 +356,8 @@ This configuration says:
 - `nonblocking_paths`: these paths are still checked, but findings there do not directly block normal delivery;
 - `commit_policy`: optional QG984 commit-message policy for this repository. Without it, Core only requires a non-placeholder executable `git commit -m` command; the Profile may define its own subject regex, example, and body requirements.
 
+QG203 and QG205 are optional project policies. The explicit `rules.levels` entries above enable stable-path and release-identity review for this Profile; the generic audit does not flag dependency versions, digests, or versioned deployment filenames on their own. Existing Profile declarations retain their configured severity. See the [policy migration record](maintainer/development/RELEASE-POLICY-MIGRATION.md).
+
 To see which `QGxxx` rules can be configured, read the **[complete QG rules](references/RULES.md)**. Do not disable a rule merely because the current patch cannot pass it; the Profile itself is protected quality configuration.
 
 ### When adding a new QG rule, document the repair direction too
@@ -391,7 +370,7 @@ A Profile answers **how strongly this repository treats a rule**; `references/RU
 - which common “fixes” merely hide or relocate the same problem;
 - what evidence is enough to close the finding.
 
-Each QG has exactly one independent index row describing the problem, proper repair and prohibited shortcuts. No grouping by rule family and no development log.
+This does **not** mean writing an essay for every rule. Closely related rules can share one remediation card. The goal is to stop a Coding Agent from optimizing for “make the QG number disappear” instead of correcting the contract or ownership problem that produced it.
 
 Project-only constraints still belong in the project Profile. If a rule is general enough to enter RQG Core, its remediation intent should be understandable from `RULES.md` without requiring private project knowledge.
 
@@ -462,3 +441,61 @@ A complete executable example is included in the repository. It demonstrates JSO
 **➡️ [View the complete Profile example: `profiles/qg-example-profile/`](profiles/qg-example-profile/)**
 
 ---
+
+### Development preview: install a prebuilt Graph CLI
+
+The bootstrap accepts either local build assets or an HTTPS release asset directory.
+It still requires a sealed source bundle; Rust and Cargo are not used by this installation path.
+
+```bash
+npx --package=. rqg-bootstrap --bundle /path/to/sealed-bundle \
+  --destination /path/to/project/.agents/skills/repository-quality-guard \
+  --release-url https://github.com/OWNER/REPO/releases/download/TAG \
+  --manifest-sha256 TRUSTED_TARGET_MANIFEST_SHA256
+```
+
+`OWNER/REPO`, `TAG` and the manifest digest must come from the actual release being installed.
+This example does not assert that a release or a supported platform asset has been published.
+Assets are named `rqg-graph-<target>.json` and `rqg-graph-<target>[.exe]`.
+The manifest is checked against the supplied trusted digest before its binary digest is used.
+The existing Python installer then verifies the release version, original build commit and tree,
+Graph source inputs, Bifrost source tree and provenance, Cargo.lock, `flow` feature, host target,
+glibc requirement and binary bytes before activating the installation. Python-only commits
+may reuse a binary when its native inputs are unchanged; the original build record is retained.
+
+For local assets, replace `--release-url` with `--asset-root /assets --manifest /build.json`.
+The executable must be `/assets/<target>/rqg-graph[.exe]`. Add `--python /path/to/python`
+or `--profile NAME` when needed. Local and remote asset options cannot be combined.
+Downloads are temporary and cleaned on success or failure. The installed binary and original
+build manifest are sealed together under `runtime/bin`; source tests, Bifrost sources and
+build caches are not copied into the installed runtime. The npm package remains private
+until the real platform/release acceptance is complete.
+
+Run the command from the repository root. Installers resolve locked dependencies. Prebuilt Graph assets require a matching platform, build manifest and trusted digest. See the [source build guide](references/RUST-INCREMENTAL-BUILD.md).
+
+## Install from source for development
+
+From the checkout, activate a Python 3.11+ virtual environment with pip. Install Node/npm, Rust 1.99.1, Cargo and a native C/C++ toolchain. Run only in a trusted workspace.
+
+```sh
+python scripts/install_source.py
+rqg-graph --help
+python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --direction both
+python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
+```
+
+The installer reuses compatible tools. For missing rqgtest it looks for packages/rqgtest, ../rqgtest, then ../rqgtest-0.3.2-docs.bundle before fetching a pinned Git commit. It builds a temporary wheel. Use --rqgtest-source to select trusted sources. Missing Graph is built with Cargo debug and flow. Use --rebuild-graph after source changes and update RQG_GRAPH_CLI if set. Production deployment still requires trusted platform manifests. Trace defaults to five hops per direction. Use --depth 3 for three and --full for proofs.
+
+The development ZIP provides the Python SDK build sources in a sibling rqgtest/ directory. Keep both trusted directories together and run the installer from repository-quality-guard/. For a standalone Git clone, provide the sibling SDK or ensure access to its independent repository. No maintainer cache is required. Initial installation uses PyPI, npm, crates.io and the official Tree-sitter language pack GitHub release. Verified grammars stay in the user cache.
+
+In the same active virtual environment, run this from a trusted checkout to invoke the installer through npx. It uses local Python and Cargo. For deployment into another project use the separate `--bundle` mode above.
+
+```sh
+npx --yes --package=. rqg-bootstrap --source .
+```
+
+From the target project root, set S to the absolute path of the trusted RQG checkout. Keep the adjacent rqgtest sources and activate a dedicated virtual environment. When Graph is missing, Git fetches a pinned Bifrost commit from GitHub. The installer selects, patches and verifies sources in a temporary directory before invoking Cargo. Allow network access and temporary disk space for the first build. The project stays untouched.
+
+```sh
+npx --yes --package="$S" rqg-bootstrap --source "$S"
+```

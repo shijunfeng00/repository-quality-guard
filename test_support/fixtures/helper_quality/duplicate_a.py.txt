@@ -1,0 +1,9 @@
+from target_a import actual as target
+
+def repeat(number):
+    a = target(number)
+    b = a + 1
+    c = b + 2
+    d = c + 3
+    e = d + 4
+    return e

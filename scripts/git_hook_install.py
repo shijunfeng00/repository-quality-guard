@@ -47,6 +47,8 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 
+  python "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$local_sha" "$remote_sha" || exit 1
+
   if [ "$RQG_PREPUSH_AUDIT_MODE" = "ignore-diff" ]; then
     if ! grep -Fxq 'audit_mode: ignore-diff # 忽略diff模式' "$repo_root/修改说明.md"; then
       echo "pre-push: 已请求 ignore-diff，但报告不是同一审计模式，拒绝 push" >&2

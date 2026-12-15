@@ -1,0 +1,47 @@
+[
+  {
+    "label": "int_before",
+    "repository": "rag-replay",
+    "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+    "path": "engine/knowledge_graph_query.py",
+    "artifact": "int_before.txt",
+    "git_blob": "98f3ba9175d175087160e780652b9c2baea01c7a",
+    "sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861"
+  },
+  {
+    "label": "int_after",
+    "repository": "rag-replay",
+    "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+    "path": "engine/knowledge_graph_query.py",
+    "artifact": "int_after.txt",
+    "git_blob": "3e77d4fb1cb23cdfc11da1f3b91d4cac4a4cd560",
+    "sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887"
+  },
+  {
+    "label": "hy_before",
+    "repository": "hy-algorithm",
+    "commit": "bcce7828a209f1b5edfc158cbda9a63808f11573",
+    "path": "3rd_party/nvx/src/ComputerVision/Draw/vdcreatetextimage.hpp",
+    "artifact": "hy_before.txt",
+    "git_blob": "73901422a4b27f3b6e824a7f6b530d0d9ccb9aa3",
+    "sha256": "57663ba920184b6160adc7b8be742b4067582b55eab8ee50b2a57394a23519f0"
+  },
+  {
+    "label": "hy_after",
+    "repository": "hy-algorithm",
+    "commit": "83ae7d639dc35f462e583974e35441cda36866d2",
+    "path": "3rd_party/nvx/src/ComputerVision/Draw/vdcreatetextimage.hpp",
+    "artifact": "hy_after.txt",
+    "git_blob": "1328f4c1596fd630dc5bba0430c298aa078b1a86",
+    "sha256": "ff40ab8723dd6d286f6840cced74a75e08ea79927882af3871b49d172d1530b0"
+  },
+  {
+    "label": "plate_notebook",
+    "repository": "plate-recognition",
+    "commit": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+    "path": "tensorflow转onnx模型.ipynb",
+    "artifact": "plate_notebook.txt",
+    "git_blob": "3bb6d6fd720aca63defb466a1e130a4ed8605943",
+    "sha256": "a8b4619fdb487137401a07ddbf9cd5c91ba14efb18309de5a95d876ae420342b"
+  }
+]

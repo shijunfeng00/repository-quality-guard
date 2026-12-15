@@ -1,0 +1,20 @@
+[
+  {
+    "label": "before",
+    "repository": "rag-replay",
+    "commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+    "path": "engine/knowledge_graph.py",
+    "git_blob": "0c441944346bdf4ca46edca4130a94b6a9e41d01",
+    "sha256": "70f9561cac00ca0958e0d368767d5c6007de0a40848c86afa5727451b6f76103",
+    "artifact": "before.txt"
+  },
+  {
+    "label": "after",
+    "repository": "rag-replay",
+    "commit": "9574a5f556063609b5e024573c4d3f624c23e756",
+    "path": "engine/knowledge_graph.py",
+    "git_blob": "84992a03bbe888b33694f745a2e9c4bd4716442d",
+    "sha256": "5ad07aeb1dcdc2d48522aec5f30918e68c2973d809830800a71d8322c792e987",
+    "artifact": "after.txt"
+  }
+]

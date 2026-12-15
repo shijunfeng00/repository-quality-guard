@@ -18,6 +18,7 @@ class InterfaceGrowthContext:
 
     added: tuple[InterfaceChange, ...]
     removed: tuple[InterfaceChange, ...]
+    requires_approval: bool = False
 
 
 class InterfaceChangeReviewRule(CoreQualityRule[InterfaceChange]):
@@ -150,12 +151,17 @@ class InterfaceDefinitionGrowthRule(CoreQualityRule[InterfaceGrowthContext]):
                 column=1,
                 symbol="repository.interface_definition_balance",
                 message=(
-                    "生产函数/方法/类净增加，触发接口膨胀人工复核："
+                    "生产函数/方法/类净增加，触发接口必要性审判："
                     f"新增 {len(added)}，删除 {len(removed)}，净额 +{interface_net}。"
                 ),
                 suggestion=(
-                    "优先继续删除、内联、合并或复用；确需保留时必须逐项完成必要性审判，"
-                    "并由用户人工确认后再决定是否提交。删除项无需解释删除理由。"
+                    "优先继续删除、内联、合并或复用；确需保留时必须逐项完成必要性审判。"
+                    + (
+                        "当前 Profile 要求人工审批。"
+                        if context.requires_approval
+                        else "根据真实源码完成 ADD 答卷并执行 Verify。"
+                    )
+                    + "删除项无需解释删除理由。"
                 ),
                 evidence={
                     "added": [
@@ -167,6 +173,7 @@ class InterfaceDefinitionGrowthRule(CoreQualityRule[InterfaceGrowthContext]):
                     "added_count": len(added),
                     "removed_count": len(removed),
                     "net": interface_net,
+                    "requires_approval": context.requires_approval,
                     "qg179_exempt": True,
                 },
             )

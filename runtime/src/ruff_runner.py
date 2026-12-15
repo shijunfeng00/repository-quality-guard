@@ -1,16 +1,26 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 import urllib.error
 import urllib.request
+from dataclasses import asdict
+from operator import attrgetter
+from pathlib import Path
 
+import tomllib
+
+from .analysis_snapshot import RepositoryAnalysisSnapshot, store_content_bytes
+from .config import private_cache_directory
+from .local_material import unpack_findings
 from .model import Finding
 from .process_lifecycle import run_bounded_command
+from .worktree_content import WorktreeReader
 
 
 class RuffRunner:
@@ -25,6 +35,7 @@ class RuffRunner:
         root: Path,
         cache_root: Path,
         environment: dict[str, str],
+        exclude: tuple[str, ...] = (),
     ) -> None:
         """
         初始化 Ruff 执行器。
@@ -33,11 +44,16 @@ class RuffRunner:
             root: 目标仓库根目录。
             cache_root: uvx/ruff 可写缓存根目录。
             environment: 子进程基础环境变量。
+            exclude: 生效的扫描排除模式。
 
         Returns:
             None。
         """
         self.root = root
+        self.excludes = tuple(
+            pattern.removesuffix("/**")
+            for pattern in dict.fromkeys((".agents", ".git", *exclude))
+        )
         self._install_error = ""
         self.subprocess_env = dict(environment)
         self.subprocess_env["UV_CACHE_DIR"] = str(cache_root / "uv-cache")
@@ -47,12 +63,18 @@ class RuffRunner:
         self.subprocess_env["XDG_CONFIG_HOME"] = str(cache_root / "xdg-config")
         self.subprocess_env["XDG_DATA_HOME"] = str(cache_root / "xdg-data")
 
-    def run(self, check_format: bool = False) -> list[Finding]:
+    def run(
+        self,
+        check_format: bool = False,
+        *,
+        worktree: RepositoryAnalysisSnapshot | None = None,
+    ) -> list[Finding]:
         """
         运行 Ruff lint，并按需检查代码格式。
 
         Args:
             check_format: 是否同时执行 Ruff formatter 检查。
+            worktree: Git WORKTREE 的完整路径清单，用于安全复用 Ruff 诊断。
 
         Returns:
             Ruff 产生的统一发现列表。
@@ -60,19 +82,257 @@ class RuffRunner:
         command = self._resolve_ruff_command()
         if isinstance(command, Finding):
             raise RuntimeError(command.message)
-        findings = self._run_linter(command)
-        failed = [finding for finding in findings if finding.code == "QG901"]
-        if failed:
-            raise RuntimeError(failed[0].message)
+        if worktree is not None and worktree.label == "WORKTREE" and len(command) == 1:
+            incremental = self._run_worktree(command, check_format, worktree)
+            if incremental is not None:
+                return incremental
+        return self._run_checked(command, check_format)
+
+    def _run_checked(
+        self,
+        command: list[str],
+        check_format: bool,
+    ) -> list[Finding]:
+        """Run full-scope lint and the requested formatting check."""
+        findings = self._require_success(self._run_linter(command), "QG901")
         if check_format:
-            formatter_findings = self._run_formatter(command)
-            failed = [
-                finding for finding in formatter_findings if finding.code == "QG902"
-            ]
-            if failed:
-                raise RuntimeError(failed[0].message)
-            findings.extend(formatter_findings)
+            findings.extend(
+                self._require_success(self._run_formatter(command), "QG902")
+            )
         return findings
+
+    @staticmethod
+    def _require_success(findings: list[Finding], code: str) -> list[Finding]:
+        """Return completed diagnostics or surface a Ruff execution failure."""
+        failure = next((item for item in findings if item.code == code), None)
+        if failure is not None:
+            raise RuntimeError(failure.message)
+        return findings
+
+    def _ruff_files(
+        self, command: list[str], *, formatter: bool
+    ) -> tuple[str, ...] | None:
+        """Use Ruff's own resolver, preserving lint and format exclude flags."""
+        result = run_bounded_command(
+            [
+                *command,
+                "check",
+                ".",
+                "--show-files",
+                "--no-cache",
+                "--exclude" if formatter else "--extend-exclude",
+                ",".join(self.excludes),
+            ],
+            cwd=self.root,
+            env=self.subprocess_env,
+            stall_timeout=60,
+            heartbeat_interval=10,
+        )
+        if result.returncode != 0:
+            return None
+        root = self.root.resolve()
+        paths = []
+        for line in result.stdout.splitlines():
+            path = Path(line)
+            if (
+                not path.is_absolute()
+                or not path.is_relative_to(root)
+                or not path.is_file()
+            ):
+                return None
+            paths.append(path.relative_to(root).as_posix())
+        if len(set(paths)) != len(paths):
+            return None
+        return tuple(sorted(paths))
+
+    def _config_digest(
+        self,
+        command: list[str],
+        paths: set[str],
+        worktree: RepositoryAnalysisSnapshot,
+    ) -> str:
+        """Bind diagnostics to source namespaces, Ruff, and reachable configuration."""
+        root = self.root.resolve()
+        executable = Path(command[0]).resolve(strict=True)
+        info = executable.stat()
+        digest = hashlib.sha256(
+            repr(
+                (
+                    str(executable),
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_size,
+                    info.st_ctime_ns,
+                    info.st_mtime_ns,
+                    self.excludes,
+                )
+            ).encode()
+        )
+        directories = {root, *root.parents}
+        for relative in paths:
+            directories.update((root / relative).parents)
+        config_names = (".ruff.toml", "ruff.toml", "pyproject.toml")
+        pending = sorted(
+            folder / name for folder in directories for name in config_names
+        )
+        pending.append(
+            Path(self.subprocess_env["XDG_CONFIG_HOME"]) / "ruff" / "ruff.toml"
+        )
+        seen = set()
+        for relative, item in sorted(worktree.inputs.items()):
+            if item.role != "missing":
+                digest.update(os.fsencode(relative) + b"\0")
+        while pending:
+            path = pending.pop().resolve()
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            raw = path.read_bytes()
+            digest.update(os.fsencode(path) + b"\0" + hashlib.sha256(raw).digest())
+            config = tomllib.loads(raw.decode("utf-8"))
+            if path.name == "pyproject.toml":
+                config = config.get("tool", {}).get("ruff", {})
+            extend = config.get("extend")
+            if extend and not isinstance(extend, str):
+                raise ValueError("Ruff extend 必须为配置文件路径。")
+            if extend:
+                pending.append(
+                    path.parent / os.path.expandvars(os.path.expanduser(extend))
+                )
+        return digest.hexdigest()
+
+    def _source_digests(self, paths: set[str]) -> dict[str, str] | None:
+        """Capture current digests for the file set selected by Ruff."""
+        with WorktreeReader(self.root) as reader:
+            sources = {}
+            for relative in sorted(paths):
+                status = reader.inspect(relative)
+                if status is None or not status.regular:
+                    return None
+                sources[relative], _ = reader.read(relative, status)
+        return sources
+
+    def _run_worktree(
+        self,
+        command: list[str],
+        check_format: bool,
+        worktree: RepositoryAnalysisSnapshot,
+    ) -> list[Finding] | None:
+        """Replace only dirty per-file diagnostics and retain clean partitions."""
+        try:
+            lint_paths = self._ruff_files(command, formatter=False)
+            format_paths = (
+                self._ruff_files(command, formatter=True) if check_format else ()
+            )
+            if lint_paths is None or format_paths is None:
+                return None
+            paths = set(lint_paths) | set(format_paths)
+            config = self._config_digest(command, paths, worktree)
+            sources = self._source_digests(paths)
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.TimeoutExpired,
+        ):
+            return None
+        if sources is None:
+            return None
+        name = hashlib.sha256(os.fsencode(self.root.resolve())).hexdigest() + ".json"
+        receipt = private_cache_directory("ruff-worktree-v1") / name
+        prior = self._load_receipt(receipt, config, lint_paths, format_paths)
+        if prior is None:
+            dirty_lint = dirty_format = None
+        else:
+            dirty = {path for path in paths if sources[path] != prior["sources"][path]}
+            dirty_lint = tuple(path for path in lint_paths if path in dirty)
+            dirty_format = tuple(path for path in format_paths if path in dirty)
+            if any(
+                sum(len(os.fsencode(path)) + 1 for path in dirty_paths) > 12_000
+                for dirty_paths in (dirty_lint, dirty_format)
+            ):
+                prior = None
+                dirty_lint = dirty_format = None
+        lint = self._require_success(self._run_linter(command, dirty_lint), "QG901")
+        fmt = (
+            self._require_success(self._run_formatter(command, dirty_format), "QG902")
+            if check_format
+            else []
+        )
+        # Some Ruff releases can return a directory-level formatter diagnostic.
+        # Such a diagnostic has no reusable per-file partition.
+        if any(Path(item.path).as_posix() not in paths for item in [*lint, *fmt]):
+            return (
+                self._run_checked(command, check_format)
+                if prior is not None
+                else lint + fmt
+            )
+        if prior is not None:
+            lint += [
+                Finding(**row)
+                for row in prior["lint"]
+                if Path(row["path"]).as_posix() not in dirty_lint
+            ]
+            fmt += [
+                Finding(**row)
+                for row in prior["format"]
+                if Path(row["path"]).as_posix() not in dirty_format
+            ]
+        if self._source_digests(paths) != sources:
+            raise RuntimeError("Ruff 源码在校验期间发生变化，请重新审计。")
+        if self._config_digest(command, paths, worktree) != config:
+            raise RuntimeError("Ruff 配置在校验期间发生变化，请重新审计。")
+
+        location = attrgetter("path", "line", "column", "code")
+        lint.sort(key=location)
+        fmt.sort(key=location)
+        payload = {
+            "config": config,
+            "sources": sources,
+            "lint_paths": list(lint_paths),
+            "format_paths": list(format_paths),
+            "lint": [asdict(item) for item in lint],
+            "format": [asdict(item) for item in fmt],
+        }
+        if prior != payload:
+            store_content_bytes(
+                receipt, json.dumps(payload, ensure_ascii=True).encode()
+            )
+        return lint + fmt
+
+    @staticmethod
+    def _load_receipt(
+        path: Path,
+        config: str,
+        lint: tuple[str, ...],
+        formatter: tuple[str, ...],
+    ) -> dict | None:
+        """Verify the stored Ruff diagnostics and their exact input scope."""
+        try:
+            data = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        sources = data.get("sources")
+        if (
+            data.get("config") != config
+            or data.get("lint_paths") != list(lint)
+            or data.get("format_paths") != list(formatter)
+            or not isinstance(sources, dict)
+            or set(sources) != set(lint) | set(formatter)
+            or unpack_findings(data.get("lint")) is None
+            or unpack_findings(data.get("format")) is None
+        ):
+            return None
+        return data
+
+    @staticmethod
+    def _path_arguments(paths: tuple[str, ...] | None) -> list[str]:
+        """Select Ruff's full-tree entry or explicit files with exclusions applied."""
+        if paths is None:
+            return ["."]
+        return ["--force-exclude", "--", *paths]
 
     def _resolve_ruff_command(self) -> list[str] | Finding:
         """
@@ -85,7 +345,8 @@ class RuffRunner:
         if executable is not None:
             return [executable]
         if importlib.util.find_spec("ruff") is not None:
-            return [sys.executable, "-m", "ruff"]
+            # 被审仓库是工具输入；同名包不参与 Python 工具的启动导入。
+            return [sys.executable, "-P", "-m", "ruff"]
         directory = Path(__file__).resolve().parents[2] / "offline" / "wheelhouse"
         wheelhouse = (
             directory
@@ -95,14 +356,14 @@ class RuffRunner:
         if wheelhouse is not None and self._install_ruff(
             ["--no-index", "--find-links", str(wheelhouse)]
         ):
-            return [sys.executable, "-m", "ruff"]
+            return [sys.executable, "-P", "-m", "ruff"]
         # The local installation is authoritative first. A missing/incompatible
         # local Wheel may be resolved online, but never with pip's default
         # multi-minute retry/connection waits.
         if self._online_registry_reachable() and self._install_ruff(
             ["--retries", "0", "--timeout", "3"]
         ):
-            return [sys.executable, "-m", "ruff"]
+            return [sys.executable, "-P", "-m", "ruff"]
         return Finding(
             code="QG900",
             severity="error",
@@ -153,6 +414,7 @@ class RuffRunner:
             result = run_bounded_command(
                 [
                     sys.executable,
+                    "-P",
                     "-m",
                     "pip",
                     "install",
@@ -175,7 +437,7 @@ class RuffRunner:
             return False
         try:
             probe = run_bounded_command(
-                [sys.executable, "-c", "import ruff"],
+                [sys.executable, "-P", "-c", "import ruff"],
                 env=self.subprocess_env,
                 timeout=5,
             )
@@ -188,29 +450,34 @@ class RuffRunner:
             )
         return probe.returncode == 0
 
-    def _run_linter(self, command: list[str]) -> list[Finding]:
+    def _run_linter(
+        self,
+        command: list[str],
+        paths: tuple[str, ...] | None = None,
+    ) -> list[Finding]:
         """
         执行 Ruff lint 并转换 JSON 诊断。
 
         Args:
             command: Ruff 命令前缀。
+            paths: 显式脏文件范围，None 使用既有整树入口。
 
         Returns:
             Ruff lint 诊断转换后的发现列表。
         """
+        if paths == ():
+            return []
         try:
             result = run_bounded_command(
                 [
                     *command,
                     "check",
-                    ".",
                     "--extend-exclude",
-                    ".agents",
-                    "--extend-exclude",
-                    ".git",
+                    ",".join(self.excludes),
                     "--output-format",
                     "json",
                     "--no-cache",
+                    *self._path_arguments(paths),
                 ],
                 cwd=self.root,
                 env=self.subprocess_env,
@@ -252,28 +519,33 @@ class RuffRunner:
             )
         return findings
 
-    def _run_formatter(self, command: list[str]) -> list[Finding]:
+    def _run_formatter(
+        self,
+        command: list[str],
+        paths: tuple[str, ...] | None = None,
+    ) -> list[Finding]:
         """
         执行 Ruff formatter 检查并生成格式问题。
 
         Args:
             command: Ruff 命令前缀。
+            paths: 显式脏文件范围，None 使用既有整树入口。
 
         Returns:
             格式检查问题列表。
         """
+        if paths == ():
+            return []
         try:
             result = run_bounded_command(
                 [
                     *command,
                     "format",
                     "--check",
-                    ".",
                     "--exclude",
-                    ".agents",
-                    "--exclude",
-                    ".git",
+                    ",".join(self.excludes),
                     "--no-cache",
+                    *self._path_arguments(paths),
                 ],
                 cwd=self.root,
                 env=self.subprocess_env,

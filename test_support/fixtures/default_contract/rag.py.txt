@@ -1,0 +1,495 @@
+"""HTTP route for interactive document parsing and SSE progress."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import uuid
+from contextvars import copy_context
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from starlette.datastructures import UploadFile as StarletteUploadFile
+
+from core.http_contracts import PARSE_SSE_RESPONSE
+from core.tracing import query_trace_scope, trace_span
+from llm.model_route import MODEL_ROUTE_HEADER, model_route_scope
+
+
+class _InfraParseCancelled(RuntimeError):
+    """Signal cancellation of an interactive parse request."""
+
+
+@dataclass(frozen=True)
+class InfraParseRouteContext:
+    """Dependencies owned by the server and consumed by the parse route.
+
+    The context binds the application, parser engine, worker lifecycle and
+    HTTP helpers at the route-registration boundary. The route does not
+    reach into private members of ``OpenSearchServer`` after registration.
+    """
+
+    app: FastAPI
+    engine: Any
+    parse_pool: Any
+    shutdown_event: threading.Event
+    logger: logging.Logger
+    cancel_queued_file_job: Callable[[Dict[str, Any], Any], bool]
+    is_terminal_status: Callable[[str], bool]
+    sse_payload: Callable[[str, Any], str]
+    boolish: Callable[..., bool]
+    loads_json_maybe: Callable[..., Any]
+    safe_filename: Callable[..., str]
+
+
+def mount_infra_parse_route(context: InfraParseRouteContext) -> None:
+    """Register the interactive document parse HTTP/SSE route.
+
+    Args:
+        context: The server-owned parser, worker pool, lifecycle and HTTP helpers.
+
+    Returns:
+        None: Registers ``POST /infra/parse`` on the supplied FastAPI application.
+    """
+    app = context.app
+    engine = context.engine
+    parse_pool = context.parse_pool
+    shutdown_event = context.shutdown_event
+    logger = context.logger
+    cancel_queued_file_job = context.cancel_queued_file_job
+    is_terminal_status = context.is_terminal_status
+    sse_payload = context.sse_payload
+    boolish = context.boolish
+    loads_json_maybe = context.loads_json_maybe
+    safe_filename = context.safe_filename
+
+    @app.post(
+        "/infra/parse",
+        tags=["文档解析"],
+        response_class=StreamingResponse,
+        responses=PARSE_SSE_RESPONSE,
+    )
+    async def infra_parse(
+        request: Request,
+        files: list[UploadFile] = File(
+            default_factory=list, description="要解析的一个或多个文件"
+        ),
+        output_format: str = Form(
+            "markdown", description="输出格式：markdown、md、html 或 json"
+        ),
+        enhance: str | None = Form(
+            None, description="是否启用 VLM OCR 增强，默认 false"
+        ),
+        chunker: str | None = Form(None, description="是否附带知识库切片，默认 false"),
+        filenames: str | None = Form(
+            None,
+            alias="file_names",
+            description="与文件数相同的 JSON 字符串数组，元素可为 null",
+            examples=['["安全规范.pdf"]'],
+        ),
+    ) -> StreamingResponse:
+        """解析上传文件并以 SSE 返回完整正文，不写入知识库。
+
+        Args:
+            request: 当前 HTTP 请求，用于校验 multipart/form-data。
+            files: 待解析文件列表。
+            output_format: 输出格式，支持 markdown、html、json。
+            enhance: 是否启用 VLM OCR 增强。
+            chunker: 是否附带知识库切片。
+            filenames: 与 files 对应的 file_names JSON 数组字符串。
+
+        Returns:
+            StreamingResponse: progress、data、error、end 事件流。
+
+        `data` 事件包含正文 `content`；`json` 返回 Docling 原生结构。
+        """
+        ctype = (request.headers.get("content-type") or "").lower()
+        identity = request.state.identity
+        model_route_ciphertext = request.headers.get(MODEL_ROUTE_HEADER)
+        if "multipart/form-data" not in ctype:
+            raise ValueError(
+                "parse 接口要求使用 multipart/form-data，并提供 files 字段"
+            )
+
+        output_format = str(output_format or "markdown").strip().lower()
+        enhance = boolish(enhance, default=False)
+        chunker = boolish(chunker, default=False)
+        if output_format in {"md", "markdown"}:
+            output_format = "markdown"
+        elif output_format not in {"html", "json"}:
+            raise ValueError(
+                "/infra/parse 当前仅支持 output_format=markdown、html 或 json"
+            )
+
+        if not files:
+            form = await request.form()
+            files = [
+                v for _, v in form.multi_items() if isinstance(v, StarletteUploadFile)
+            ]
+        if not files:
+            raise ValueError("parse: 缺少 files 文件字段")
+
+        parsed_filenames = loads_json_maybe(
+            filenames, default=None, field_name="file_names"
+        )
+        if parsed_filenames is not None:
+            if not isinstance(parsed_filenames, list):
+                raise ValueError("file_names 必须为 null 或 JSON 数组")
+            if len(parsed_filenames) != len(files):
+                raise ValueError(
+                    f"file_names 长度必须与 files 一致，收到 files={len(files)} file_names={len(parsed_filenames)}"
+                )
+            for idx, name in enumerate(parsed_filenames):
+                if name is not None and not isinstance(name, str):
+                    raise ValueError(f"file_names[{idx}] 必须是字符串或 null")
+        else:
+            parsed_filenames = [None] * len(files)
+
+        parse_tmp_dir = Path("/tmp/storage/infra_parse").resolve()
+        parse_tmp_dir.mkdir(parents=True, exist_ok=True)
+
+        tasks: List[Dict[str, Any]] = []
+        task_lock = threading.Lock()
+        cancel_event = threading.Event()
+        futures = []
+
+        for idx, uf in enumerate(files):
+            uploaded_filename = safe_filename(uf.filename or f"file_{idx}")
+            custom_filename = parsed_filenames[idx]
+            if custom_filename is None:
+                final_filename = uploaded_filename
+            else:
+                final_filename = safe_filename(custom_filename)
+                if final_filename == "unknown":
+                    raise ValueError(f"file_names[{idx}] 不是合法文件名")
+
+            ext = "".join(
+                Path(uploaded_filename).suffixes or Path(final_filename).suffixes
+            )
+            task_id = str(uuid.uuid4())
+            tmp_path = (parse_tmp_dir / f"{task_id}{ext}").resolve()
+            with tmp_path.open("wb") as f:
+                while True:
+                    chunk = await uf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+
+            tasks.append(
+                {
+                    "id": task_id,
+                    "filename": final_filename,
+                    "tmp_path": str(tmp_path),
+                    "status": "queued",
+                    "progress": 0,
+                    "message": "等待解析",
+                    "format": output_format,
+                    "content": None,
+                    "chunks": None,
+                    "error": None,
+                }
+            )
+
+        def snapshot(include_content: bool = False) -> List[Dict[str, Any]]:
+            """生成解析任务进度状态快照。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Args:
+                include_content: 是否把成功解析的正文与 chunks 一起返回。
+
+            Returns:
+                List[Dict[str, Any]]: 当前 tasks 的快照副本。
+            """
+            with task_lock:
+                out: List[Dict[str, Any]] = []
+                for task in tasks:
+                    item = {
+                        "id": task["id"],
+                        "filename": task["filename"],
+                        "status": task["status"],
+                        "progress": task["progress"],
+                        "message": task["message"],
+                        "format": task["format"],
+                        "error": task["error"],
+                    }
+                    if include_content:
+                        item["content"] = task["content"]
+                        if task["chunks"] is not None:
+                            item["chunks"] = task["chunks"]
+                    out.append(item)
+                return out
+
+        def update_task(
+            index: int,
+            status: Optional[str] = None,
+            progress: Optional[int] = None,
+            message: Optional[str] = None,
+            content: Optional[str] = None,
+            chunks: Optional[List[Dict[str, Any]]] = None,
+            error: Optional[str] = None,
+        ) -> None:
+            """在任务锁保护下更新解析任务状态。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Args:
+                index: 待更新的任务下标。
+                status: 可选新状态。
+                progress: 可选百分比进度，保持单调不下降。
+                message: 可选任务描述。
+                content: 可选解析正文。
+                chunks: 可选切分结果。
+                error: 可选失败详情。
+
+            Returns:
+                None: 更新索引对应的内部任务记录。
+            """
+            with task_lock:
+                task = tasks[index]
+                if status is not None:
+                    task["status"] = status
+                if progress is not None:
+                    next_progress = max(0, min(100, int(progress)))
+                    task["progress"] = max(int(task["progress"]), next_progress)
+                if message is not None:
+                    task["message"] = str(message)
+                if content is not None:
+                    task["content"] = content
+                if chunks is not None:
+                    task["chunks"] = chunks
+                if error is not None:
+                    task["error"] = str(error)
+
+        def cancel_all_running_tasks(message: str) -> None:
+            """取消同一个 SSE 请求关联的未完成解析任务。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Args:
+                message: 写入所有取消任务的诊断原因。
+
+            Returns:
+                None: 触发取消事件并标记剩余任务为 cancelled。
+            """
+            cancel_event.set()
+            for task, future in zip(tasks, futures, strict=True):
+                cancel_queued_file_job(task, future)
+            with task_lock:
+                for task in tasks:
+                    if not is_terminal_status(str(task["status"])):
+                        task["status"] = "cancelled"
+                        task["message"] = message
+                        task["error"] = message
+
+        def raise_if_cancelled() -> None:
+            """在解析生命周期的安全取消点检查中止状态。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Returns:
+                None: 请求与服务仍然存活时直接返回。
+
+            Raises:
+                _InfraParseCancelled: 服务退出或 SSE 请求取消。
+            """
+            if shutdown_event.is_set():
+                raise _InfraParseCancelled("服务关闭，/infra/parse 任务已取消")
+            if cancel_event.is_set():
+                raise _InfraParseCancelled(
+                    "/infra/parse SSE 连接已断开，解析任务已取消"
+                )
+
+        def run_parse(index: int) -> None:
+            """执行指定文件的解析并维护任务结果和临时文件生命周期。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Args:
+                index: 正在处理的解析任务下标。
+
+            Returns:
+                None: 结果和失败状态记录到 tasks。
+            """
+            task = tasks[index]
+            tmp_path = Path(str(task["tmp_path"]))
+            filename = str(task["filename"])
+
+            def parse_progress(payload: Dict[str, Any]) -> None:
+                """将 DocParser 的 progress 回调映射到当前 SSE 任务。
+
+                This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+                Args:
+                    payload: 包含 overall_progress 的解析进度事件。
+
+                Returns:
+                    None: 更新已保存的任务百分比与提示文本。
+                """
+                raise_if_cancelled()
+                try:
+                    ratio = float(payload["overall_progress"])
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "/infra/parse 收到缺失 overall_progress 的解析进度事件"
+                    ) from exc
+                ratio = max(0.0, min(1.0, ratio))
+                progress = int(1 + ratio * 94)
+                update_task(
+                    index,
+                    status="running",
+                    progress=progress,
+                    message=str(payload.get("message", "解析中")),
+                )
+
+            try:
+                raise_if_cancelled()
+                update_task(
+                    index,
+                    status="running",
+                    progress=1,
+                    message=f"开始解析 {filename}，enhance={enhance}，chunker={chunker}",
+                )
+                logger.info(
+                    "/infra/parse 解析策略: file=%s requested_enhance=%s "
+                    "upload_default_enhance=%s priority=interactive",
+                    filename,
+                    enhance,
+                    engine.parser_enhance,
+                )
+                with query_trace_scope(
+                    request.headers, doc_id=task_id, capability="parser"
+                ):
+                    with model_route_scope(model_route_ciphertext, identity):
+                        with trace_span("parse.parser_http"):
+                            parse_result = engine.parser_client.parse(
+                                tmp_path,
+                                filename=filename,
+                                source_path=filename,
+                                doc_id=None,
+                                metadata={},
+                                enhance=enhance,
+                                chunker=chunker,
+                                output_format=output_format,
+                                priority="interactive",
+                                progress_callback=parse_progress,
+                                cancel_check=raise_if_cancelled,
+                            )
+                raise_if_cancelled()
+                update_task(
+                    index,
+                    status="running",
+                    progress=98,
+                    message=f"{filename}：解析结果整理完成",
+                )
+                content = (
+                    json.dumps(parse_result.content, ensure_ascii=False)
+                    if output_format == "json"
+                    else str(parse_result.content)
+                )
+                parsed_chunks = (
+                    [
+                        record.model_dump(mode="json", by_alias=True)
+                        for record in parse_result.records
+                    ]
+                    if chunker
+                    else None
+                )
+                update_task(
+                    index,
+                    status="done",
+                    progress=100,
+                    message="解析完成",
+                    content=content,
+                    chunks=parsed_chunks,
+                )
+            except _InfraParseCancelled as exc:
+                update_task(
+                    index,
+                    status="cancelled",
+                    message="解析取消",
+                    error=str(exc),
+                )
+            except Exception as exc:
+                logger.exception(
+                    "/infra/parse 任务失败 filename=%s: %s", filename, repr(exc)
+                )
+                update_task(
+                    index,
+                    status="failed",
+                    message="解析失败",
+                    error=str(exc),
+                )
+                return
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning(
+                        "/infra/parse 临时文件清理失败 path=%s: %s",
+                        tmp_path,
+                        repr(exc),
+                    )
+                    raise
+
+        for idx in range(len(tasks)):
+            futures.append(parse_pool.submit(copy_context().run, run_parse, idx))
+
+        async def event_stream():
+            """持续发送任务进度 SSE 事件并处理取消或完成。
+
+            This function shares its owning request/task lifecycle; it does not create a separate worker.
+
+            Yields:
+                str: 通过 SSE 编码的 progress、data、error 或 end 事件。
+            """
+            yielded_errors: set[str] = set()
+            disconnected_count = 0
+            disconnect_message = "/infra/parse SSE 连接连续断开，解析任务已取消"
+            try:
+                yield sse_payload("progress", snapshot(include_content=False))
+                while True:
+                    if await request.is_disconnected():
+                        disconnected_count += 1
+                        if disconnected_count >= 5:
+                            cancel_all_running_tasks(disconnect_message)
+                            break
+                    else:
+                        disconnected_count = 0
+
+                    current = snapshot(include_content=False)
+                    yield sse_payload("progress", current)
+
+                    for item in current:
+                        if (
+                            item["status"] == "failed"
+                            and item["id"] not in yielded_errors
+                        ):
+                            yielded_errors.add(str(item["id"]))
+                            yield sse_payload("error", item)
+
+                    if all(is_terminal_status(str(item["status"])) for item in current):
+                        data = [
+                            item
+                            for item in snapshot(include_content=True)
+                            if item["status"] == "done"
+                        ]
+                        if len(data) > 0:
+                            yield sse_payload("data", data)
+                        yield sse_payload("end", snapshot(include_content=False))
+                        break
+                    await asyncio.sleep(0.8)
+            except asyncio.CancelledError:
+                cancel_all_running_tasks("/infra/parse SSE 连接已关闭，解析任务已取消")
+                raise
+            finally:
+                if cancel_event.is_set():
+                    for task, future in zip(tasks, futures, strict=True):
+                        cancel_queued_file_job(task, future)
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")

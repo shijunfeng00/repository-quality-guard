@@ -9,6 +9,35 @@ from __future__ import annotations
 import ast
 
 
+def outer_definition_expressions(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda,
+) -> tuple[ast.expr, ...]:
+    """取定义头部属于外层求值范围的表达式，保留嵌套函数体的词法边界。
+
+    Args:
+        node: 正在外层语句中建立的函数、lambda 或类定义。
+
+    Returns:
+        默认值、装饰器、类基及可能在外层求值的注解。延迟注解中的绑定
+        只使身份保持保守，不据此证明运行时写入；函数或类正文不包含在内。
+    """
+    if isinstance(node, ast.ClassDef):
+        return (*node.decorator_list, *node.bases, *(item.value for item in node.keywords))
+    decorators = () if isinstance(node, ast.Lambda) else tuple(node.decorator_list)
+    annotations = tuple(
+        argument.annotation
+        for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                         node.args.vararg, node.args.kwarg)
+        if argument is not None and argument.annotation is not None
+    )
+    returns = () if isinstance(node, ast.Lambda) or node.returns is None else (node.returns,)
+    return (
+        *decorators, *node.args.defaults,
+        *(value for value in node.args.kw_defaults if value is not None),
+        *annotations, *returns,
+    )
+
+
 def bound_names(body: list[ast.stmt], skip_nested: bool) -> set[str]:
     """Collect binding names in the immediate syntactic scope.
 
@@ -30,8 +59,10 @@ def bound_names(body: list[ast.stmt], skip_nested: bool) -> set[str]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 names.add(node.name)
                 if skip_nested:
+                    pending.extend(outer_definition_expressions(node))
                     continue
             if isinstance(node, ast.Lambda) and skip_nested:
+                pending.extend(outer_definition_expressions(node))
                 continue
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 names.add(node.id)

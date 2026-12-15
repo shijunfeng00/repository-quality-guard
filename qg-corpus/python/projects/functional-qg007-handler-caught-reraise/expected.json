@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-caught-reraise",
+  "present": [],
+  "absent": [
+    "QG007"
+  ]
+}

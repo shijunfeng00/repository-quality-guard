@@ -1,0 +1,86 @@
+"""独立的异常消费需求对照。"""
+
+import logging
+import queue
+
+
+def _fallback(producer):
+    try:
+        return producer()
+    except Exception:
+        logging.exception("producer failed")
+        return None
+
+
+def discard(producer):
+    _fallback(producer)
+
+
+def forward(producer):
+    return _fallback(producer)
+
+
+def assign(producer):
+    result = _fallback(producer)
+    return result
+
+
+def condition(producer):
+    if _fallback(producer):
+        return True
+    return False
+
+
+def _swallow(producer):
+    try:
+        producer()
+    except Exception:
+        pass
+    logging.info("producer finished")
+
+
+def run_swallow(producer):
+    _swallow(producer)
+
+
+def propagate(producer):
+    try:
+        return producer()
+    except Exception:
+        logging.exception("producer failed")
+        raise
+
+
+def explicit_failure(producer):
+    try:
+        return {"ok": True, "value": producer()}
+    except Exception:
+        logging.exception("producer failed")
+        return {"ok": False, "error": "producer failed"}
+
+
+def use_failure(producer):
+    result = explicit_failure(producer)
+    if not result["ok"]:
+        return result["error"]
+    return result["value"]
+
+
+def authorized_queue_full(target):
+    try:
+        target.put_nowait(1)
+    except queue.Full:
+        return False
+    return True
+
+
+def _logged_continue(producer):
+    try:
+        producer()
+    except Exception:
+        logging.exception("producer failed")
+    logging.info("producer finished")
+
+
+def run_logged_continue(producer):
+    _logged_continue(producer)

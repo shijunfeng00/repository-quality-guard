@@ -4,8 +4,10 @@ from .config import is_test_path
 from .model import Finding, ScanReport
 from .report_schema import BASELINE_GATE_EXEMPT_CODES, SEVERITY_RANK
 
+INTERFACE_APPROVAL_CAPABILITY = "interface-approval-required"
+
 _ABSOLUTE_BLOCKERS = frozenset(
-    {"QG149", "QG168", "QG179", "QG183", "QG186", "QG187", "QG189", "QG190"}
+    {"QG149", "QG168", "QG179", "QG183", "QG186", "QG189", "QG190"}
 )
 
 
@@ -37,8 +39,7 @@ def is_absolute_blocker_finding(
     evidence = finding.evidence
     if test_finding:
         return (
-            finding.code
-            in {"QG240", "QG241", "QG242", "QG243", "QG244", "QG245", "QG246"}
+            finding.code in {"QG241", "QG242", "QG243", "QG244", "QG245"}
             and evidence.get("absolute_blocker") is True
         )
     return evidence.get("absolute_blocker") is True or (
@@ -47,11 +48,12 @@ def is_absolute_blocker_finding(
     )
 
 
-def code_status(report: ScanReport) -> str:
+def code_status(report: ScanReport, *, additions_reviewed: bool = False) -> str:
     """按生产质量零回归和接口人工审查计算三态静态结论。
 
     Args:
         report: 包含当前发现、Git 质量基线和接口差分的扫描报告。
+        additions_reviewed: 仅由完整且源证绑定有效的 Verify 确认普通新增义务已完成。
 
     Returns:
         ``ACCEPT``、``REVIEW_REQUIRED`` 或 ``REJECT``。
@@ -71,6 +73,14 @@ def code_status(report: ScanReport) -> str:
         (report.baseline_error, absolute_test_contract, absolute_code, interface_errors)
     ):
         return "REJECT"
+    # 已审核的普通新增可以闭环；存量声明变化、权限提升、协议和实际
+    # Profile 审批约束仍独立保留。无 Git 质量基线时不能使用新增闭环。
+    allow_additions = (
+        additions_reviewed
+        and report.git_repository
+        and report.baseline is not None
+        and INTERFACE_APPROVAL_CAPABILITY not in report.profile_capabilities
+    )
     review_changes = ()
     protocol_review = False
     if interface_diff is not None:
@@ -79,9 +89,16 @@ def code_status(report: ScanReport) -> str:
             for change in interface_diff.changes
             if all(
                 (
-                    not is_test_path(change.path, report.project_name),
+                    not report.is_test_path(change.path),
                     change.change != "removed",
                     change.kind != "file",
+                    not (
+                        allow_additions
+                        and change.change == "added"
+                        and not change.details.get("interface_policy", {}).get(
+                            "visibility_promotion_from"
+                        )
+                    ),
                 )
             )
         )
@@ -89,7 +106,7 @@ def code_status(report: ScanReport) -> str:
             all(
                 (
                     finding.code == "QG182",
-                    not is_test_path(finding.path, report.project_name),
+                    not report.is_test_path(finding.path),
                 )
             )
             for finding in interface_diff.contract_findings

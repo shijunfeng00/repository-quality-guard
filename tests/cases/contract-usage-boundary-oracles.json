@@ -1,0 +1,615 @@
+{
+  "schema": "rqg.contract_usage_boundary_oracles.v1",
+  "architecture": "ARCH.md §1.3.1",
+  "cases": [
+    {
+      "case_id": "C07-17",
+      "purpose": "Producer 值仅通过普通函数实际参数传入 Consumer；没有字段读取或外部 Effect，仍应形成通用 Usage Witness",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    return None\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "witnesses": [],
+        "effects": [],
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "consumer": "sample.consume",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "CALL_ARGUMENT_BINDING",
+              "parameter": {
+                "name": "data"
+              }
+            }
+          }
+        ],
+        "coverage": {
+          "usage_observation": "SOURCE_BOUND_MAY"
+        },
+        "must_not_claim": [
+          "runtime_execution",
+          "durable_persistence",
+          "container_consumption",
+          "MUST"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "6cebb2ce26c63e65c915438511f75e3889fef1ba93960b725b06079cc4d5554b"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer_parameter"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 12,
+          "role": "call_site"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-18",
+      "purpose": "TypedDict 字段在 Consumer 中被读取并作为任意自定义调用的实参交付；FIELD_READ 是观察终点，不识别或依赖方法名/容器 Sink",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    if \"id\" not in data:\n        return\n    return handoff_opaque_17(data[\"id\"])\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "source_sha256": {
+        "sample.py": "4aee69fdebe06aaba8a71bcea1d2e49fdd9f35db5287d1f538dfb42dcc8adeea"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 11,
+          "role": "field_read_and_arbitrary_call"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 13,
+          "role": "dispatch"
+        }
+      ],
+      "oracle": {
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "schema": "sample.Payload",
+            "consumer": "sample.consume",
+            "field": "id",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "FIELD_READ",
+              "path": "sample.py",
+              "line": 11
+            }
+          }
+        ],
+        "must_not_claim": [
+          "runtime_execution",
+          "durable_persistence",
+          "container_consumption",
+          "MUST"
+        ]
+      }
+    },
+    {
+      "case_id": "C07-19",
+      "purpose": "Required TypedDict field with an exact dominating not-in guard must be reported GUARDED.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    if \"id\" not in data:\n        return\n    return handoff_opaque_17(data[\"id\"])\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "schema": "sample.Payload",
+            "consumer": "sample.consume",
+            "field": "id",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "FIELD_READ",
+              "path": "sample.py",
+              "line": 11
+            }
+          }
+        ],
+        "guard": "GUARDED",
+        "must_not_claim": [
+          "runtime_execution",
+          "durable_persistence",
+          "container_consumption",
+          "MUST"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "4aee69fdebe06aaba8a71bcea1d2e49fdd9f35db5287d1f538dfb42dcc8adeea"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 11,
+          "role": "field_read_and_arbitrary_call"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 13,
+          "role": "dispatch"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-20",
+      "purpose": "A required field guard with a feasible bypass path must not be reported GUARDED.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    if \"id\" not in data:\n        pass\n    return handoff_opaque_17(data[\"id\"])\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "schema": "sample.Payload",
+            "consumer": "sample.consume",
+            "field": "id",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "FIELD_READ",
+              "path": "sample.py",
+              "line": 11
+            }
+          }
+        ],
+        "guard": "PARTIAL_OR_UNGUARDED",
+        "violation": "GUARD_BYPASS_PATH",
+        "must_not_claim": [
+          "GUARDED",
+          "MUST",
+          "runtime_execution",
+          "durable_persistence"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "aae2d78f96712f48dfed099d8bcf073d85185121a9144475f87f867b42ffcccd"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 11,
+          "role": "field_read"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 13,
+          "role": "dispatch"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-21",
+      "purpose": "Rebinding the consumer formal after a guard breaks producer identity; no producer-bound FIELD_READ may be claimed.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    if \"id\" not in data:\n        return\n    data = {\"id\": 2}\n    return handoff_opaque_17(data[\"id\"])\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "consumer": "sample.consume",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "CALL_ARGUMENT_BINDING",
+              "parameter": {
+                "name": "data"
+              }
+            }
+          }
+        ],
+        "guard": "UNKNOWN",
+        "must_not_claim": [
+          "producer_bound_FIELD_READ",
+          "GUARDED",
+          "MUST",
+          "runtime_execution"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "a833d8e7de8acaa52d060eab9d57d5aaaeff7e239610228bf6c247acc6b5968e"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 12,
+          "role": "field_read_after_rebind"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 14,
+          "role": "dispatch"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-22",
+      "purpose": "A user-defined dynamic Mapping wrapper is not the same TypedDict artifact; its subscript must not be promoted to a schema FIELD_READ.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\nclass DynamicMapping:\n    def __init__(self, value):\n        self.value = value\n\n    def __getitem__(self, key):\n        return self.value[key]\n\ndef consume(data: Payload):\n    mapped = DynamicMapping(data)\n    return handoff_opaque_17(mapped[\"id\"])\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "usage_witnesses": [],
+        "field_read": "UNKNOWN",
+        "must_not_claim": [
+          "FIELD_READ",
+          "GUARDED",
+          "MUST",
+          "runtime_execution"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "b7245a7e88ae2a8bad50a1666bda7ae9422189ecdd7b767e6d88af75c5123059"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 15,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 17,
+          "role": "dynamic_mapping_subscript"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 19,
+          "role": "dispatch"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-23",
+      "purpose": "A producer passed as an actual argument remains a generic usage boundary even when the formal is rebound inside the callee.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload):\n    data = {\"id\": 2}\n    return None\n\ndef dispatch():\n    consume(payload)\n"
+      },
+      "oracle": {
+        "witnesses": [],
+        "effects": [],
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "consumer": "sample.consume",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "CALL_ARGUMENT_BINDING",
+              "parameter": {
+                "name": "data"
+              }
+            }
+          }
+        ],
+        "coverage": {
+          "usage_observation": "SOURCE_BOUND_MAY"
+        },
+        "must_not_claim": [
+          "runtime_execution",
+          "durable_persistence",
+          "container_consumption",
+          "MUST"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "417943024174e1c2220d0c31046f6eb9638d5aff91bfc5d423821e50f7275a46"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 8,
+          "role": "consumer_parameter"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 12,
+          "role": "call_site"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-24",
+      "purpose": "A TypedDict optional field read remains a FIELD_READ Usage Witness and must not require a presence Guard.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from typing import TypedDict\n\nclass Payload(TypedDict, total=False):\n    id: int\n\ndef make_payload() -> Payload:\n    return {\"id\": 1}\n\ndef consume(data: Payload):\n    return handoff_opaque_17(data[\"id\"])\n\ndef dispatch():\n    consume(make_payload())\n"
+      },
+      "oracle": {
+        "usage_witnesses": [
+          {
+            "producer": "sample.make_payload",
+            "schema": "sample.Payload",
+            "consumer": "sample.consume",
+            "field": "id",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "FIELD_READ",
+              "path": "sample.py",
+              "line": 10
+            }
+          }
+        ],
+        "guard": "NOT_REQUIRED",
+        "must_not_claim": [
+          "GUARDED",
+          "MUST",
+          "runtime_execution",
+          "durable_persistence",
+          "container_consumption"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "fea01d5ba49c57797f2cd6a87356ff3e5822d552712d63ef3c9666f9f4b81a2e"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 4,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.make_payload",
+          "line": 6,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 9,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 10,
+          "role": "optional_field_read"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 12,
+          "role": "call_site"
+        }
+      ]
+    },
+    {
+      "case_id": "C07-25",
+      "purpose": "A Queue-like API spelling does not create a Queue lifecycle Effect; generic actual-to-formal usage remains observable.",
+      "target": {
+        "path": "sample.py",
+        "qualified_name": "sample.consume"
+      },
+      "files": {
+        "sample.py": "from queue import Queue\nfrom typing import TypedDict\n\nclass Payload(TypedDict):\n    id: int\n\npayload: Payload = {\"id\": 1}\n\ndef consume(data: Payload, queue: Queue):\n    queue.put(data)\n    return None\n\ndef dispatch(queue: Queue):\n    consume(payload, queue)\n"
+      },
+      "oracle": {
+        "witnesses": [],
+        "effects": [],
+        "usage_witnesses": [
+          {
+            "producer": "sample.payload",
+            "consumer": "sample.consume",
+            "proof": "SOURCE_BOUND_MAY",
+            "boundary": {
+              "kind": "CALL_ARGUMENT_BINDING",
+              "parameter": {
+                "name": "data"
+              }
+            }
+          }
+        ],
+        "coverage": {
+          "usage_observation": "SOURCE_BOUND_MAY",
+          "sink_effects": "NOT_EVALUATED"
+        },
+        "must_not_claim": [
+          "ATTEMPT",
+          "COMMIT",
+          "FAILURE",
+          "CANCEL",
+          "container_consumption",
+          "MUST",
+          "runtime_execution"
+        ]
+      },
+      "source_sha256": {
+        "sample.py": "6a634aafecca69dc09c0cf33548cbbc78c6b48174a45ba67c0597f2f05114c01"
+      },
+      "source_anchors": [
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.Payload.id",
+          "line": 5,
+          "role": "schema_field"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.payload",
+          "line": 7,
+          "role": "producer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 9,
+          "role": "consumer"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.consume",
+          "line": 10,
+          "role": "queue_method_call"
+        },
+        {
+          "path": "sample.py",
+          "qualified_name": "sample.dispatch",
+          "line": 13,
+          "role": "call_site"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""从源码 docstring 与 type hint 生成可增量更新的 API 目录并提供 BM25 召回。"""
+"""从统一多语言源码事实生成可增量更新的 API 目录并提供 BM25 召回。"""
 
 from __future__ import annotations
 
@@ -7,18 +7,48 @@ import hashlib
 import json
 import math
 import re
-import subprocess
+import shutil
+import sys
 import time
-from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
-from fnmatch import fnmatch
+from collections import Counter, defaultdict, deque
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .config import GuardConfig, is_test_path
-from .project_profiles import ProjectProfile
+from tree_sitter import Node, Parser, Tree
 
-_API_SCHEMA = "repository-quality-guard/api-catalog-v2"
+from .analysis_snapshot import (
+    LanguageUnit,
+    RepositoryAnalysisSnapshot,
+    python_units,
+    store_content_bytes,
+)
+from .config import (
+    GuardConfig,
+    graph_runtime_identity,
+    is_test_path,
+    is_tool_generated_path,
+    private_cache_directory,
+)
+from .cpp_build_contract import load_compilation_database
+from .cpp_topology import cpp_topology
+from .evidence_lookup import (
+    graph_session,
+    native_source_bytes,
+    query_graph,
+)
+from .project_profiles import ProjectProfile
+from .source_inputs import (
+    audit_project_config,
+    native_project_config,
+    script_project_config,
+    source_language,
+    unsupported_source_language,
+)
+from .topology_facts import SymbolFact
+from .worktree_content import WorktreeReader, WorktreeReadStats, git_worktree_paths
+
+_API_SCHEMA = "repository-quality-guard/api-catalog-v3"
 _FIELD_WEIGHTS = {
     "symbol": 5.0,
     "signature": 3.0,
@@ -44,6 +74,21 @@ class _ApiRecord:
     docstring: str
     types: str
     visibility: str
+    language: str = "python"
+    provider: str = "python-ast"
+    binding: str = "SOURCE_OBSERVED"
+    provider_version: str = ""
+    toolchain_id: str = ""
+    invocation_digest: str = ""
+    unknown_reason: str = ""
+    symbol_id: str = ""
+    source_sha256: str = ""
+    source_snapshot_sha256: str = ""
+    source_start_byte: int = 0
+    source_end_byte: int = 0
+    source_end_line: int = 0
+    declaration_provider: str = "bifrost-native"
+    declaration_invocation_digest: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -184,44 +229,66 @@ def _record(
         docstring=ast.get_docstring(node, clean=True) or "",
         types=_type_text(node),
         visibility="private" if private else "public",
+        language="python",
+        provider="python-ast",
+        binding="SOURCE_OBSERVED",
     )
 
 
-def _discover_python_files(root: Path, config: GuardConfig) -> tuple[Path, ...]:
-    """发现用于能力复用检索的生产 Python 文件。"""
-    result = subprocess.run(
-        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        check=False,
-    )
-    candidates = (
-        [root / line for line in result.stdout.splitlines() if line.strip()]
-        if result.returncode == 0
-        else list(root.rglob("*.py"))
-    )
-    accepted: list[Path] = []
-    for path in candidates:
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
-        if is_test_path(relative, config.project_name):
-            continue
-        if any(fnmatch(relative, pattern) for pattern in config.exclude):
-            continue
-        accepted.append(path)
-    return tuple(sorted(set(accepted)))
+_CATALOG_LANGUAGES = {"python", "javascript", "typescript", "cpp", "html"}
 
 
-def _file_state(path: Path, digest: str | None = None) -> _FileState:
-    """计算源码文件内容摘要及廉价变更探针。"""
-    stat = path.stat()
-    content_digest = digest or hashlib.sha256(path.read_bytes()).hexdigest()
-    return _FileState(
-        digest=content_digest, size=stat.st_size, mtime_ns=stat.st_mtime_ns
+def _catalog_input_state(
+    root: Path, config: GuardConfig
+) -> tuple[tuple[Path, ...], dict[str, _FileState], str, WorktreeReadStats]:
+    """Capture catalog sources and their declaration dependencies."""
+    try:
+        paths, _ = git_worktree_paths(root)
+    except RuntimeError:
+        if (root / ".git").exists():
+            raise
+        paths = tuple(
+            sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
+        )
+    signatures = hashlib.sha256(
+        json.dumps(asdict(config), sort_keys=True).encode("utf-8")
+    )
+    files = {}
+    with WorktreeReader(root) as reader:
+        for relative in paths:
+            if is_tool_generated_path(relative):
+                continue
+            language = source_language(relative, config)
+            selected = language in _CATALOG_LANGUAGES and not is_test_path(
+                relative, config.project_name
+            )
+            # A file may affect native declarations even if the catalog does
+            # not report records for it, such as build config or a test module.
+            if not (
+                language
+                or unsupported_source_language(relative, config)
+                or audit_project_config(relative)
+                or native_project_config(relative, config)
+                or script_project_config(relative, config)
+                or Path(relative).name in {".gitignore", ".ignore", ".bifrostignore"}
+            ):
+                continue
+            status = reader.inspect(relative)
+            if status is None or not status.regular:
+                continue
+            digest, _ = reader.read(relative, status)
+            signatures.update(relative.encode("utf-8", errors="surrogateescape"))
+            signatures.update(b"\0")
+            signatures.update(digest.encode("ascii"))
+            if selected:
+                files[relative] = _FileState(
+                    digest, status.target.st_size, status.target.st_mtime_ns
+                )
+    return (
+        tuple(root / relative for relative in files),
+        files,
+        signatures.hexdigest(),
+        reader.stats,
     )
 
 
@@ -229,18 +296,17 @@ def _catalog_digest(states: dict[str, _FileState]) -> str:
     """从稳定的逐文件内容摘要计算整个接口目录摘要。"""
     digest = hashlib.sha256()
     for relative, state in sorted(states.items()):
-        digest.update(relative.encode("utf-8"))
+        digest.update(relative.encode("utf-8", errors="surrogateescape"))
         digest.update(b"\0")
         digest.update(state.digest.encode("ascii"))
         digest.update(b"\0")
     return digest.hexdigest()
 
 
-def _extract_path_records(root: Path, path: Path) -> list[_ApiRecord]:
-    """只解析一个生产 Python 文件中的 class/function/method。"""
-    relative = path.relative_to(root).as_posix()
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=relative, type_comments=True)
+def _extract_path_records(relative: str, tree: ast.Module | None) -> list[_ApiRecord]:
+    """Project one Python unit's existing AST into local declaration metadata."""
+    if tree is None:
+        return []
     module = ".".join(Path(relative).with_suffix("").parts).removesuffix(".__init__")
     records: list[_ApiRecord] = []
     for node in tree.body:
@@ -278,16 +344,358 @@ def _extract_path_records(root: Path, path: Path) -> list[_ApiRecord]:
     return records
 
 
-def _extract_api_records(root: Path, paths: tuple[Path, ...]) -> list[_ApiRecord]:
-    """从指定生产源码集合提取 API 记录。"""
-    records: list[_ApiRecord] = []
-    for path in paths:
-        try:
-            records.extend(_extract_path_records(root, path))
-        except (OSError, UnicodeDecodeError, SyntaxError):
+def _preceding_docstring(source: str, line: int) -> str:
+    """读取紧邻声明的 Doxygen 或 JSDoc 注释。"""
+    lines = source.splitlines()
+    cursor = line - 2
+    if cursor < 0 or cursor >= len(lines):
+        return ""
+    if lines[cursor].strip().endswith("*/"):
+        collected: list[str] = []
+        while cursor >= 0:
+            value = lines[cursor].strip()
+            collected.append(value)
+            if (
+                value.startswith("/**")
+                or value.startswith("/*! ")
+                or value.startswith("/*!")
+            ):
+                break
+            cursor -= 1
+        if collected and (
+            collected[-1].startswith("/**") or collected[-1].startswith("/*!")
+        ):
+            body = list(reversed(collected))
+            return "\n".join(
+                value.strip()
+                .removeprefix("/**")
+                .removeprefix("/*!")
+                .removesuffix("*/")
+                .strip(" *\t")
+                for value in body
+            ).strip()
+        return ""
+    collected = []
+    while cursor >= 0:
+        value = lines[cursor].strip()
+        if not (value.startswith("///") or value.startswith("//!")):
+            break
+        collected.append(value[3:].strip())
+        cursor -= 1
+    return "\n".join(reversed(collected)).strip()
+
+
+def _native_header(node: Node, data: bytes, start: int, end: int) -> str:
+    """仅从原生声明字节范围提取语法头，不枚举额外符号。"""
+    declaration = node.descendant_for_byte_range(start, end - 1)
+    while declaration.parent is not None and (
+        declaration.start_byte > start or declaration.end_byte < end
+    ):
+        declaration = declaration.parent
+    if declaration.start_byte != start or declaration.end_byte != end:
+        return ""
+    inner = declaration.child_by_field_name("declaration")
+    if inner is not None:
+        declaration = inner
+    body = declaration.child_by_field_name("body")
+    if body is None:
+        value = declaration.child_by_field_name("value")
+        if value is not None:
+            body = value.child_by_field_name("body")
+    stop = body.start_byte if body is not None else end
+    return " ".join(data[start:stop].decode("utf-8").strip().rstrip(";").split())
+
+
+def _enrich_cpp_records(
+    root: Path,
+    sources: dict[str, bytes],
+    records: list[_ApiRecord],
+    coverage: dict[str, dict[str, str]],
+) -> list[_ApiRecord]:
+    """原生声明为唯一身份；编译合同存在时补充经源码核验的语义证据。"""
+    units = {
+        path: LanguageUnit(path, "cpp", data.decode("utf-8"))
+        for path, data in sources.items()
+        if coverage[path]["language"] == "cpp"
+    }
+    if not units:
+        return records
+    snapshot = RepositoryAnalysisSnapshot(root, "DIRECTORY", {}, units)
+    specs = load_compilation_database(snapshot)
+    translation_units = sorted(path for path in units if path in specs)
+    if not translation_units:
+        return records
+    outcomes: list[dict[str, Any]] = []
+    partial: list[SymbolFact] = []
+    topology = cpp_topology(
+        snapshot,
+        translation_units,
+        shutil.which("clang++") or shutil.which("clang"),
+        unit_results=outcomes,
+        partial_symbols=partial,
+    )
+    for outcome in outcomes:
+        if outcome["status"] != "PASS":
+            path = outcome["path"]
+            coverage[path]["status"] = "partial"
+            coverage[path]["reason"] = str(outcome["status"])
+    by_location = defaultdict(list)
+    for symbol in (*topology.symbols, *partial):
+        if symbol.evidence is not None:
+            by_location[(symbol.path.as_posix(), symbol.line)].append(symbol)
+    enriched = []
+    for record in records:
+        if record.language != "cpp":
+            enriched.append(record)
             continue
-    records.sort(key=lambda item: (item.path, item.line, item.symbol))
-    return records
+        name = record.symbol.split("::", 1)[1].rsplit("@", 1)[0].replace("::", ".")
+        matches = [
+            symbol
+            for symbol in by_location[(record.path, record.line)]
+            if symbol.qualname.replace("::", ".") == name
+            and symbol.evidence is not None
+            and symbol.evidence.source_sha256 == record.source_sha256
+        ]
+        if len(matches) == 1:
+            symbol = matches[0]
+            evidence = symbol.evidence
+            if evidence is None:
+                raise ValueError("C++ 语义证据缺失")
+            signature = record.signature
+            match = re.fullmatch(
+                r"(?P<return>.+?)\s+\((?P<parameters>.*)\)", symbol.signature
+            )
+            if match is not None:
+                returned = match.group("return")
+                parameters = match.group("parameters")
+                signature = f"{returned} {symbol.qualname}({parameters})"
+            record = replace(
+                record,
+                symbol=f"cpp:{record.path}::{symbol.qualname}@{record.line}",
+                kind=symbol.kind,
+                signature=signature,
+                types=symbol.signature,
+                visibility=symbol.visibility.value,
+                provider=evidence.provider,
+                provider_version=evidence.provider_version,
+                toolchain_id=evidence.toolchain_id,
+                invocation_digest=evidence.invocation_digest,
+                binding=evidence.capability.value,
+                unknown_reason=evidence.unknown_reason,
+            )
+        elif coverage[record.path]["status"] != "complete":
+            record = replace(
+                record,
+                binding="UNKNOWN",
+                unknown_reason=coverage[record.path]["reason"],
+            )
+        enriched.append(record)
+    return enriched
+
+
+def _extract_api_records(
+    root: Path,
+    paths: tuple[Path, ...],
+    config: GuardConfig,
+    states: dict[str, _FileState],
+    prior_syntax: dict[str, list],
+) -> tuple[
+    list[_ApiRecord], dict[str, dict[str, str]], dict[str, list], dict[str, int]
+]:
+    """Reuse local syntax metadata when a native declaration's inputs match."""
+    from tree_sitter_language_pack import cache_dir, get_parser
+
+    selected = {path.relative_to(root).as_posix() for path in paths}
+    work = {
+        "native_declarations_queries": 0,
+        "enrichment_records_reused": 0,
+        "enrichment_records_updated": 0,
+        "python_enrichment_files": 0,
+        "tree_sitter_enrichment_files": 0,
+        "enrichment_worktree_reads": 0,
+        "enrichment_worktree_bytes": 0,
+        "enrichment_cache_reads": 0,
+    }
+    if not selected:
+        return [], {}, {}, work
+    with WorktreeReader(root) as reader:
+
+        def source_for(relative: str) -> bytes:
+            """Supply captured bytes only while the catalog input digest still matches."""
+            status = reader.inspect(relative)
+            if status is None or not status.regular:
+                raise ValueError(f"API Catalog 源码已删除: {relative}")
+            digest, content = reader.read(relative, status, include_body=True)
+            if content is None or digest != states[relative].digest:
+                raise ValueError(f"API Catalog 刷新期间源码发生变化: {relative}")
+            return content
+
+        with graph_session(root, timeout_seconds=120):
+            result = query_graph(root, "declarations", timeout_seconds=120)
+            sources = native_source_bytes(
+                root, result, selected, source_reader=source_for
+            )
+    work["native_declarations_queries"] = 2
+    work["enrichment_worktree_reads"] = reader.stats.content_files
+    work["enrichment_worktree_bytes"] = reader.stats.content_bytes
+    work["enrichment_cache_reads"] = reader.stats.cached_content_files
+    native_files = {row["path"]: row for row in result.coverage["files"]}
+    panics = bool(result.coverage["provider_panics"])
+    file_coverage = {}
+    for relative in selected:
+        language = source_language(relative, config)
+        status = (
+            native_files[relative]["status"] if relative in native_files else "omitted"
+        )
+        file_coverage[relative] = {
+            "language": language,
+            "status": "partial" if panics and status == "complete" else status,
+            "reason": "provider_panic"
+            if panics
+            else ("" if status == "complete" else f"native_{status}"),
+            "source_sha256": states[relative].digest if relative in sources else "",
+        }
+    python_metadata = {}
+    parsers: dict[str, Parser] = {}
+    trees: dict[str, Tree] = {}
+    syntax: dict[str, list] = {}
+    records = []
+    for row in result.records:
+        relative = row["source_path"]
+        if (
+            relative not in selected
+            or row["synthetic"]
+            or row["kind"] not in {"function", "class"}
+        ):
+            continue
+        if relative not in sources or row["source_range"] is None:
+            file_coverage[relative]["status"] = "partial"
+            file_coverage[relative]["reason"] = "source_range_unavailable"
+            continue
+        data = sources[relative]
+        span = row["source_range"]
+        start, end = span["start_byte"], span["end_byte"]
+        line = span["start_line"]
+        if not (0 <= start < end <= len(data)) or data[:start].count(b"\n") + 1 != line:
+            raise ValueError(f"Graph 声明源码范围无效: {relative}:{line}")
+        name = row["qualified_name"]
+        language = row["language"]
+        kind = row["kind"]
+        syntax_key = json.dumps(
+            [
+                relative,
+                states[relative].digest,
+                start,
+                end,
+                language,
+                kind,
+                name,
+                row["signature"],
+            ],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        metadata = prior_syntax.get(syntax_key)
+        if metadata is not None:
+            work["enrichment_records_reused"] += 1
+        else:
+            work["enrichment_records_updated"] += 1
+            signature = name + (row["signature"] or "")
+            docstring = ""
+            types = row["signature"] or ""
+            visibility = "unknown"
+            missing_header = False
+            if language == "python":
+                if relative not in python_metadata:
+                    try:
+                        source = (
+                            data.decode("utf-8")
+                            .replace("\r\n", "\n")
+                            .replace("\r", "\n")
+                        )
+                    except UnicodeDecodeError:
+                        python_metadata[relative] = {}
+                    else:
+                        unit = python_units({relative: source})[relative]
+                        python_metadata[relative] = {
+                            record.symbol: record
+                            for record in _extract_path_records(relative, unit.tree)
+                        }
+                old = python_metadata[relative].get(name)
+                if old is not None and line <= old.line <= span["end_line"]:
+                    signature, docstring, types, visibility, kind = (
+                        old.signature,
+                        old.docstring,
+                        old.types,
+                        old.visibility,
+                        old.kind,
+                    )
+            else:
+                docstring = _preceding_docstring(data.decode("utf-8"), line)
+                if relative not in trees:
+                    grammar = "tsx" if relative.endswith(".tsx") else language
+                    if grammar not in parsers:
+                        suffix = (
+                            ".dll"
+                            if sys.platform == "win32"
+                            else (".dylib" if sys.platform == "darwin" else ".so")
+                        )
+                        if not (
+                            Path(cache_dir()) / f"libtree_sitter_{grammar}{suffix}"
+                        ).is_file():
+                            raise RuntimeError(f"缺少离线 Grammar: {grammar}")
+                        parsers[grammar] = get_parser(grammar)
+                    trees[relative] = parsers[grammar].parse(data)
+                header = _native_header(trees[relative].root_node, data, start, end)
+                if header:
+                    signature = header
+                    types = types or header
+                    if language in {"typescript", "javascript"} and header.startswith(
+                        "export "
+                    ):
+                        visibility = "public"
+                else:
+                    missing_header = row["signature"] is None
+            metadata = [signature, docstring, types, visibility, kind, missing_header]
+        syntax[syntax_key] = metadata
+        signature, docstring, types, visibility, kind, missing_header = metadata
+        if missing_header:
+            file_coverage[relative]["status"] = "partial"
+            file_coverage[relative]["reason"] = "native_signature_unavailable"
+        records.append(
+            _ApiRecord(
+                symbol=name
+                if language == "python"
+                else f"{language}:{relative}::{name}@{line}",
+                kind=kind,
+                path=relative,
+                line=line,
+                signature=signature,
+                docstring=docstring,
+                types=types,
+                visibility=visibility,
+                language=language,
+                provider="bifrost-native",
+                binding="SOURCE_OBSERVED"
+                if file_coverage[relative]["status"] == "complete"
+                else "UNKNOWN",
+                unknown_reason=file_coverage[relative]["reason"],
+                provider_version=result.provider_run["bifrost_version"],
+                invocation_digest=result.provider_run["sha256"],
+                declaration_invocation_digest=result.provider_run["sha256"],
+                symbol_id=row["declaration_id"],
+                source_sha256=states[relative].digest,
+                source_snapshot_sha256=result.snapshot["sha256"],
+                source_start_byte=start,
+                source_end_byte=end,
+                source_end_line=span["end_line"],
+            )
+        )
+    records = _enrich_cpp_records(root, sources, records, file_coverage)
+    records.sort(key=lambda item: (item.path, item.line, item.symbol, item.symbol_id))
+    work["python_enrichment_files"] = len(python_metadata)
+    work["tree_sitter_enrichment_files"] = len(trees)
+    return records, file_coverage, syntax, work
 
 
 def _tokenize(text: str) -> list[str]:
@@ -322,36 +730,139 @@ def _tokenize(text: str) -> list[str]:
 class _ApiBm25Index:
     """对 API 记录执行字段加权 BM25 检索，不依赖向量模型或 GPU。"""
 
-    def __init__(self, records: list[_ApiRecord]) -> None:
-        """构建内存倒排索引。
+    def __init__(self, records: list[_ApiRecord], cached: dict | None = None) -> None:
+        """Build the term index from catalog rows and prior compatible postings.
 
         Args:
-            records: 从当前生产源码提取的接口检索记录。
+            records: Current declarations in catalog order.
+            cached: Persisted index fields and document identifiers.
 
         Returns:
-            None。
+            None. Initializes posting and ranking state for the current declarations.
         """
-        self.records = records
+        self.documents: dict[int, tuple[str, ...]] = {}
         self.postings: dict[str, dict[str, dict[int, int]]] = {
             field: defaultdict(dict) for field in _FIELD_WEIGHTS
         }
-        self.lengths: dict[str, list[int]] = {field: [] for field in _FIELD_WEIGHTS}
-        self.averages: dict[str, float] = {}
-        for record_id, record in enumerate(records):
-            values = {
-                "symbol": record.symbol,
-                "signature": record.signature,
-                "docstring": record.docstring,
-                "path": record.path,
-                "types": record.types,
+        self.lengths: dict[str, dict[int, int]] = {
+            field: {} for field in _FIELD_WEIGHTS
+        }
+        if cached is not None:
+            self.documents = {
+                int(key): tuple(values) for key, values in cached["documents"].items()
             }
-            for field, text in values.items():
+            for field in _FIELD_WEIGHTS:
+                self.lengths[field] = {
+                    int(key): count for key, count in cached["lengths"][field].items()
+                }
+                self.postings[field].update(
+                    {
+                        term: {int(key): count for key, count in documents.items()}
+                        for term, documents in cached["postings"][field].items()
+                    }
+                )
+
+        previous: dict[tuple[str, ...], deque[int]] = defaultdict(deque)
+        for doc_id, values in self.documents.items():
+            previous[values].append(doc_id)
+        next_id = max(self.documents, default=-1) + 1
+        self.records = {}
+        additions = {}
+        for record in records:
+            values = (
+                record.symbol,
+                record.signature,
+                record.docstring,
+                record.path,
+                record.types,
+            )
+            reusable = previous.get(values)
+            if reusable:
+                document = reusable.popleft()
+            else:
+                document = next_id
+                next_id += 1
+                additions[document] = values
+            self.records[document] = record
+        removed = self.documents.keys() - self.records.keys()
+        self._replace_postings(additions, removed)
+        self.added = len(additions)
+        self.removed = len(removed)
+        self.order = {key: position for position, key in enumerate(self.records)}
+        self.averages = {
+            field: sum(lengths.values()) / len(lengths) if lengths else 1.0
+            for field, lengths in self.lengths.items()
+        }
+
+    def _replace_postings(
+        self, additions: dict[int, tuple[str, ...]], removed: set[int]
+    ) -> None:
+        """Apply the posting work for only added and retired search documents."""
+        for document, values in additions.items():
+            self.documents[document] = values
+            for field, text in zip(_FIELD_WEIGHTS, values, strict=True):
                 frequencies = Counter(_tokenize(text))
-                self.lengths[field].append(sum(frequencies.values()))
+                self.lengths[field][document] = sum(frequencies.values())
                 for term, count in frequencies.items():
-                    self.postings[field][term][record_id] = count
-        for field, lengths in self.lengths.items():
-            self.averages[field] = sum(lengths) / len(lengths) if lengths else 1.0
+                    self.postings[field][term][document] = count
+        for document in removed:
+            values = self.documents.pop(document)
+            for field, text in zip(_FIELD_WEIGHTS, values, strict=True):
+                self.lengths[field].pop(document)
+                for term in set(_tokenize(text)):
+                    postings = self.postings[field][term]
+                    del postings[document]
+                    if not postings:
+                        del self.postings[field][term]
+
+    @classmethod
+    def for_catalog(
+        cls, root: Path, output: Path, records: list[_ApiRecord]
+    ) -> _ApiBm25Index:
+        """Load prior postings and publish changed index partitions atomically.
+
+        Args:
+            root: Repository that owns the catalog.
+            output: Catalog publication directory.
+            records: Current catalog declarations in stable order.
+
+        Returns:
+            A searchable index with the actual posting work for this refresh.
+        """
+        identity = json.dumps([str(root.resolve()), str(output.resolve())]).encode()
+        name = hashlib.sha256(identity).hexdigest() + ".json"
+        path = private_cache_directory("api-bm25-v1") / name
+        try:
+            payload = json.loads(path.read_bytes())
+            index = cls(records, payload)
+        except (OSError, KeyError, TypeError, ValueError, IndexError):
+            index = cls(records)
+            payload = None
+        if payload is None or index.added or index.removed:
+            store_content_bytes(
+                path,
+                json.dumps(
+                    {
+                        "documents": index.documents,
+                        "postings": index.postings,
+                        "lengths": index.lengths,
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8"),
+            )
+        return index
+
+    def work(self) -> dict[str, int]:
+        """Describe how many catalog records changed the index during refresh.
+
+        Returns:
+            Counts of records retained, added, and removed from postings.
+        """
+        return {
+            "index_reused_records": len(self.records) - self.added,
+            "index_added_records": self.added,
+            "index_removed_records": self.removed,
+        }
 
     def search(self, query: str, limit: int = 10) -> list[_ApiSearchHit]:
         """按自然语言、符号名和类型词混合查询已有能力。
@@ -382,7 +893,9 @@ class _ApiBm25Index:
                 inverse_frequency = math.log(
                     1 + (total - document_frequency + 0.5) / (document_frequency + 0.5)
                 )
-                for record_id, frequency in documents.items():
+                # Preserve cold index insertion order for equal-score duplicate symbols.
+                for record_id in sorted(documents, key=self.order.__getitem__):
+                    frequency = documents[record_id]
                     denominator = frequency + 1.2 * (
                         1 - 0.75 + 0.75 * lengths[record_id] / average
                     )
@@ -404,9 +917,17 @@ class _ApiBm25Index:
         ]
 
 
+def _record_group(record: _ApiRecord) -> str:
+    """Return a stable language-qualified shard key, retaining Python paths."""
+    top_level = record.path.split("/", 1)[0]
+    return (
+        top_level if record.language == "python" else f"{record.language}:{top_level}"
+    )
+
+
 def _group_filename(group: str) -> str:
-    """把顶层包名转换为稳定的 Markdown 文件名。"""
-    return f"{group.replace('.', '_')}.md"
+    """把语言/顶层包键转换为跨平台稳定的 Markdown 文件名。"""
+    return f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', group.replace('.', '_'))}.md"
 
 
 def _write_group(output: Path, group: str, records: list[_ApiRecord]) -> None:
@@ -427,8 +948,14 @@ def _write_group(output: Path, group: str, records: list[_ApiRecord]) -> None:
             [
                 f"### `{record.symbol}`",
                 "",
+                f"- Language: `{record.language}`",
                 f"- Kind: `{record.kind}`",
                 f"- Visibility: `{record.visibility}`",
+                f"- Provider: `{record.provider}`",
+                f"- Provider version: `{record.provider_version or 'n/a'}`",
+                f"- Toolchain: `{record.toolchain_id or 'n/a'}`",
+                f"- Binding: `{record.binding}`",
+                f"- Invocation digest: `{record.invocation_digest or 'n/a'}`",
                 f"- Source: `{record.path}:{record.line}`",
                 f"- Signature: `{escaped_signature}`",
             ]
@@ -443,13 +970,16 @@ def _write_api_catalog(
     output: Path,
     records: list[_ApiRecord],
     states: dict[str, _FileState],
+    file_coverage: dict[str, dict[str, str]],
+    input_identity: dict[str, str],
+    syntax: dict[str, list],
     changed_groups: set[str] | None = None,
 ) -> None:
     """写入 catalog.json，并只重写受影响的 Markdown package shard。"""
     output.mkdir(parents=True, exist_ok=True)
     groups: dict[str, list[_ApiRecord]] = defaultdict(list)
     for record in records:
-        groups[record.path.split("/", 1)[0]].append(record)
+        groups[_record_group(record)].append(record)
     existing_group_files = {
         path.name for path in output.glob("*.md") if path.name != "INDEX.md"
     }
@@ -468,7 +998,7 @@ def _write_api_catalog(
     index_lines = [
         "# Generated API Catalog",
         "",
-        "由 Repository Quality Guard 从 Python docstring 与 type hint 自动生成。请勿手工编辑。",
+        "由 Repository Quality Guard 从统一源码快照和语言 Provider 自动生成。请勿手工编辑。",
         "",
         f"- Schema: `{_API_SCHEMA}`",
         f"- Source digest: `{digest}`",
@@ -482,6 +1012,10 @@ def _write_api_catalog(
         index_lines.append(
             f"- [{group}]({_group_filename(group)}) — {len(groups[group])} symbols"
         )
+    language_counts = Counter(record.language for record in records)
+    index_lines.extend(["", "## Languages", ""])
+    for language, count in sorted(language_counts.items()):
+        index_lines.append(f"- `{language}` — {count} symbols")
     (output / "INDEX.md").write_text("\n".join(index_lines) + "\n", encoding="utf-8")
     payload = {
         "schema": _API_SCHEMA,
@@ -490,55 +1024,19 @@ def _write_api_catalog(
             relative: asdict(state) for relative, state in sorted(states.items())
         },
         "records": [asdict(record) for record in records],
+        "file_coverage": file_coverage,
+        "coverage_scope": "native_declarations",
+        **input_identity,
+        "syntax_enrichment": syntax,
     }
-    (output / "catalog.json").write_text(
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
+    store_content_bytes(
+        output / "catalog.json",
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
     )
 
 
-def _changed_paths_from_state(
-    root: Path,
-    paths: tuple[Path, ...],
-    cached: dict[str, _FileState],
-    strong_check: bool = False,
-) -> tuple[set[str], dict[str, _FileState], int]:
-    """Detect changed source files; search can require content-strong freshness.
-
-    ``strong_check`` hashes every current source file so a search can never reuse a
-    stale catalog merely because a tool preserved size/mtime while editing code.
-    Normal doc generation keeps the cheaper stat-first incremental path.
-    """
-    current_by_relative = {path.relative_to(root).as_posix(): path for path in paths}
-    changed = set(cached) - set(current_by_relative)
-    states = dict(cached)
-    hashed = 0
-    for relative, path in current_by_relative.items():
-        stat = path.stat()
-        if relative not in cached:
-            states[relative] = _file_state(path)
-            hashed += 1
-            changed.add(relative)
-            continue
-        previous = cached[relative]
-        if (
-            not strong_check
-            and previous.size == stat.st_size
-            and previous.mtime_ns == stat.st_mtime_ns
-        ):
-            continue
-        state = _file_state(path)
-        hashed += 1
-        if previous.digest != state.digest:
-            changed.add(relative)
-        states[relative] = state
-    for relative in set(states) - set(current_by_relative):
-        del states[relative]
-    return changed, states, hashed
-
-
 def _resolve_scoped_paths(root: Path, changed_paths: tuple[str, ...]) -> set[str]:
-    """把显式范围更新参数规范为仓库相对 Python 路径。"""
+    """把显式范围更新参数规范为仓库相对源码路径。"""
     resolved: set[str] = set()
     for value in changed_paths:
         path = Path(value)
@@ -547,8 +1045,7 @@ def _resolve_scoped_paths(root: Path, changed_paths: tuple[str, ...]) -> set[str
             relative = absolute.resolve().relative_to(root.resolve()).as_posix()
         except ValueError as error:
             raise ValueError(f"增量接口文档路径不属于目标仓库: {value}") from error
-        if relative.endswith(".py"):
-            resolved.add(relative)
+        resolved.add(relative)
     return resolved
 
 
@@ -558,77 +1055,100 @@ def _refresh_catalog(
     config: GuardConfig,
     changed_paths: tuple[str, ...] | None = None,
     force_full: bool = False,
-    strong_check: bool = False,
 ) -> tuple[list[_ApiRecord], dict[str, _FileState], dict[str, Any]]:
     """按全量、显式范围或自动变化检测刷新接口目录。"""
     started = time.perf_counter()
-    paths = _discover_python_files(root, config)
+    root = root.resolve(strict=True)
+    paths, states, input_digest, observed = _catalog_input_state(root, config)
     discovered = time.perf_counter()
     catalog_path = output / "catalog.json"
     cached_records: list[_ApiRecord] = []
     cached_states: dict[str, _FileState] = {}
+    file_coverage: dict[str, dict[str, str]] = {}
+    runtime_sha256 = graph_runtime_identity()
+    if runtime_sha256 == "UNAVAILABLE":
+        raise RuntimeError("缺少 rqg-graph Runtime，不能生成原生 API Catalog")
+    prior_input_digest = None
+    prior_syntax = {}
     cache_available = catalog_path.is_file() and not force_full
     if cache_available:
         payload = json.loads(catalog_path.read_text(encoding="utf-8"))
         if payload["schema"] != _API_SCHEMA:
             raise ValueError(f"API catalog schema 不匹配: {payload['schema']}")
-        cached_records = [_ApiRecord(**item) for item in payload["records"]]
-        cached_states = {
-            relative: _FileState(**state)
-            for relative, state in payload["files"].items()
-        }
-    loaded = time.perf_counter()
-
-    current_paths = {path.relative_to(root).as_posix(): path for path in paths}
-    if not cache_available:
-        selected = set(current_paths)
-        states = {
-            relative: _file_state(path) for relative, path in current_paths.items()
-        }
-        hashed = len(states)
-        records = _extract_api_records(root, paths)
-        changed_groups = {relative.split("/", 1)[0] for relative in selected}
-        mode = "full"
-    else:
-        if changed_paths is None:
-            selected, states, hashed = _changed_paths_from_state(
-                root, paths, cached_states, strong_check=strong_check
-            )
-            mode = "auto-incremental" if selected else "noop"
-        else:
-            selected = _resolve_scoped_paths(root, changed_paths)
-            selected.update(set(cached_states) - set(current_paths))
-            states = dict(cached_states)
-            hashed = 0
-            for relative in selected:
-                if relative not in current_paths and relative not in states:
-                    raise ValueError(
-                        f"增量接口文档路径既不存在于当前源码，也不存在于旧 catalog: {relative}"
-                    )
-                if relative not in current_paths:
-                    del states[relative]
-                    continue
-                state = _file_state(current_paths[relative])
-                hashed += 1
-                states[relative] = state
-            mode = "scoped-incremental" if selected else "noop"
-        records = [record for record in cached_records if record.path not in selected]
-        selected_existing = tuple(
-            current_paths[relative]
-            for relative in sorted(selected)
-            if relative in current_paths
+        cache_available = (
+            payload.get("graph_runtime_sha256") == runtime_sha256
+            and payload.get("root") == str(root)
+            and "input_digest" in payload
         )
-        records.extend(_extract_api_records(root, selected_existing))
-        records.sort(key=lambda item: (item.path, item.line, item.symbol))
-        changed_groups = {relative.split("/", 1)[0] for relative in selected}
-    extracted = time.perf_counter()
-    if not cache_available or selected:
+        if cache_available:
+            cached_records = [_ApiRecord(**item) for item in payload["records"]]
+            cached_states = {
+                relative: _FileState(**state)
+                for relative, state in payload["files"].items()
+            }
+            file_coverage = payload["file_coverage"]
+            prior_input_digest = payload["input_digest"]
+            prior_syntax = payload.get("syntax_enrichment", {})
+    loaded = time.perf_counter()
+    selected = set(states) ^ set(cached_states)
+    selected.update(
+        path
+        for path in states.keys() & cached_states.keys()
+        if states[path].digest != cached_states[path].digest
+    )
+    dependencies_changed = input_digest != prior_input_digest
+    mode = "auto-incremental" if selected or dependencies_changed else "noop"
+    if not cache_available:
+        mode = "full"
+    elif changed_paths is not None:
+        scoped = _resolve_scoped_paths(root, changed_paths)
+        if scoped - (set(states) | set(cached_states)):
+            raise ValueError("增量接口文档路径不属于当前或历史源码")
+        selected.update(scoped)
+        mode = "scoped-incremental" if selected or dependencies_changed else "noop"
+    checked = time.perf_counter()
+    records = cached_records
+    verified = WorktreeReadStats()
+    enrichment_work = {}
+    if selected or dependencies_changed:
+        # Native declarations depend on a whole Workspace. Requery once and
+        # compare shards; refreshing only edited declarations is unsound.
+        records, file_coverage, syntax, enrichment_work = _extract_api_records(
+            root, paths, config, states, prior_syntax
+        )
+        _, _, final_input_digest, verified = _catalog_input_state(root, config)
+        if final_input_digest != input_digest or any(
+            row["source_sha256"] and row["source_sha256"] != states[path].digest
+            for path, row in file_coverage.items()
+        ):
+            raise ValueError("API Catalog 刷新期间源码发生变化")
+        groups_before = defaultdict(list)
+        groups_after = defaultdict(list)
+        for record in cached_records:
+            groups_before[_record_group(record)].append(record)
+        for record in records:
+            groups_after[_record_group(record)].append(record)
+        changed_groups = {
+            key
+            for key in set(groups_before) | set(groups_after)
+            if groups_before[key] != groups_after[key]
+        }
+        extracted = time.perf_counter()
         _write_api_catalog(
             output,
             records,
             states,
+            file_coverage,
+            {
+                "graph_runtime_sha256": runtime_sha256,
+                "root": str(root),
+                "input_digest": input_digest,
+            },
+            syntax,
             changed_groups=None if not cache_available else changed_groups,
         )
+    else:
+        extracted = time.perf_counter()
     written = time.perf_counter()
     return (
         records,
@@ -636,13 +1156,23 @@ def _refresh_catalog(
         {
             "mode": mode,
             "changed_files": len(selected),
-            "hashed_files": hashed,
+            "hashed_files": observed.content_files + verified.content_files,
+            "metadata_paths": observed.metadata_paths + verified.metadata_paths,
+            "source_read_bytes": (
+                observed.content_bytes
+                + verified.content_bytes
+                + enrichment_work.get("enrichment_worktree_bytes", 0)
+            ),
+            **enrichment_work,
+            "fallback_files": dict(observed.fallback_files + verified.fallback_files),
             "discover_seconds": discovered - started,
             "load_seconds": loaded - discovered,
-            "extract_seconds": extracted - loaded,
+            "source_check_seconds": checked - started,
+            "extract_seconds": extracted - checked,
             "write_seconds": written - extracted,
             "total_seconds": written - started,
             "source_digest": _catalog_digest(states),
+            "file_coverage": file_coverage,
         },
     )
 
@@ -659,24 +1189,49 @@ def build_api_catalog(
         root: 待建立接口目录的仓库根目录。
         output: 自动生成 Markdown 与 catalog.json 的目标目录。
         config: 已应用项目 profile 的质量守卫配置。
-        changed_paths: 可选仓库相对 Python 文件；提供时只刷新这些文件及受影响 shard。
+        changed_paths: 可选仓库相对受支持语言文件；提供时只刷新这些文件及受影响 shard。
 
     Returns:
         接口数量、刷新模式、变更文件数量、源码摘要和阶段耗时。
     """
-    records, _states, metrics = _refresh_catalog(
+    records, states, metrics = _refresh_catalog(
         root,
         output,
         config,
         changed_paths=changed_paths,
     )
     index_started = time.perf_counter()
-    _ApiBm25Index(records)
+    index = _ApiBm25Index.for_catalog(root, output, records)
     indexed = time.perf_counter()
     index_seconds = indexed - index_started
+    language_files = Counter(source_language(path, config) for path in states)
+    language_symbols = Counter(record.language for record in records)
+    partial_languages = dict(
+        Counter(
+            item["language"]
+            for item in metrics["file_coverage"].values()
+            if item["status"] != "complete"
+        )
+    )
+    uncovered_languages = {
+        language: count
+        for language, count in sorted(language_files.items())
+        if count > 0
+        and language_symbols[language] == 0
+        and language in partial_languages
+    }
     return {
         "symbols": len(records),
+        "language_files": dict(sorted(language_files.items())),
+        "language_symbols": dict(sorted(language_symbols.items())),
+        "uncovered_languages": uncovered_languages,
+        "partial_languages": partial_languages,
+        "coverage": "PARTIAL"
+        if uncovered_languages or partial_languages
+        else "COMPLETE",
+        "coverage_scope": "native_declarations",
         **metrics,
+        **index.work(),
         "index_seconds": index_seconds,
         "total_with_index_seconds": metrics["total_seconds"] + index_seconds,
         "output": str(output),
@@ -699,7 +1254,7 @@ def search_api_catalog(
         config: 已应用项目 profile 的质量守卫配置。
         query: 描述待复用能力的自然语言、符号名或类型词查询。
         limit: 最多返回的候选接口数量。
-        changed_paths: 可选仓库相对 Python 文件；提供时只刷新这些文件后再检索。
+        changed_paths: 可选仓库相对受支持语言文件；提供时刷新这些文件后再检索。
 
     Returns:
         候选接口及目录刷新、建索引和检索阶段耗时。
@@ -710,10 +1265,9 @@ def search_api_catalog(
         output,
         config,
         changed_paths=changed_paths,
-        strong_check=True,
     )
     prepared = time.perf_counter()
-    index = _ApiBm25Index(records)
+    index = _ApiBm25Index.for_catalog(root, output, records)
     indexed = time.perf_counter()
     hits = index.search(query, limit=limit)
     finished = time.perf_counter()
@@ -722,8 +1276,21 @@ def search_api_catalog(
         "refresh_mode": str(refresh["mode"]),
         "changed_files": int(refresh["changed_files"]),
         "hashed_files": int(refresh["hashed_files"]),
+        "metadata_paths": int(refresh["metadata_paths"]),
+        "source_read_bytes": int(refresh["source_read_bytes"]),
+        "native_declarations_queries": refresh.get("native_declarations_queries", 0),
+        "enrichment_records_reused": refresh.get("enrichment_records_reused", 0),
+        "enrichment_records_updated": refresh.get("enrichment_records_updated", 0),
+        **index.work(),
         "source_digest": str(refresh["source_digest"]),
+        "coverage": "PARTIAL"
+        if any(
+            item["status"] != "complete" for item in refresh["file_coverage"].values()
+        )
+        else "COMPLETE",
+        "coverage_scope": "native_declarations",
         "catalog_prepare_seconds": prepared - started,
+        "source_check_seconds": refresh["source_check_seconds"],
         "index_seconds": indexed - prepared,
         "search_seconds": finished - indexed,
         "total_seconds": finished - started,

@@ -10,6 +10,15 @@ from __future__ import annotations
 import ast
 import hashlib
 import symtable
+from collections import defaultdict
+from dataclasses import asdict
+from .local_material import (
+    load_local_material,
+    local_material_path,
+    local_rule_revision,
+    save_local_material,
+    source_fact_partitions,
+)
 from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
@@ -235,6 +244,266 @@ def _authored_returns(
     return tuple(returns)
 
 
+def _evaluate_typed_return_facts(
+    snapshot: RepositoryAnalysisSnapshot,
+    topology: RepositoryTopology,
+    bindings: dict[tuple[str, str], tuple[str, str]],
+) -> tuple[TypedProducerFact, ...]:
+    """Project declarations and authored return literals for selected schema bindings."""
+    selected = {
+        (symbol.path.as_posix(), symbol.line): (
+            symbol,
+            bindings[(symbol.path.as_posix(), symbol.symbol_id)],
+        )
+        for symbol in topology.symbols
+        if (symbol.path.as_posix(), symbol.symbol_id) in bindings
+    }
+    rows: list[TypedProducerFact] = []
+    for path in sorted({path for path, _ in selected}):
+        unit = snapshot.units[path]
+        if unit.tree is None:
+            continue
+        digest = hashlib.sha256(unit.source.encode()).hexdigest()
+        for declaration in ast.walk(unit.tree):
+            if (
+                not isinstance(declaration, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or declaration.decorator_list
+            ):
+                continue
+            matched = selected.get((path, declaration.lineno))
+            if matched is None:
+                continue
+            symbol, (schema_id, kind) = matched
+            rows.append(
+                TypedProducerFact(
+                    schema_id,
+                    symbol.symbol_id,
+                    symbol.path,
+                    declaration.lineno,
+                    digest,
+                    kind,
+                )
+            )
+            for child in _authored_returns(declaration):
+                if isinstance(child.value, ast.Dict):
+                    rows.append(
+                        TypedProducerFact(
+                            schema_id,
+                            symbol.symbol_id,
+                            symbol.path,
+                            child.lineno,
+                            digest,
+                            "OBSERVED_RETURN_LITERAL",
+                            _literal_keys(child.value),
+                        )
+                    )
+    return tuple(rows)
+
+
+def typed_return_facts(
+    snapshot: RepositoryAnalysisSnapshot,
+    topology: RepositoryTopology,
+    bindings: dict[tuple[str, str], tuple[str, str]],
+) -> tuple[TypedProducerFact, ...]:
+    """按源码及实际已认证的返回绑定复用 producer 返回位置和字面量事实。"""
+    inputs = defaultdict(list)
+    for symbol in topology.symbols:
+        path = symbol.path.as_posix()
+        key = (path, symbol.symbol_id)
+        if key in bindings:
+            inputs[path].append((symbol.symbol_id, symbol.line, *bindings[key]))
+    return source_fact_partitions(
+        snapshot,
+        "typed-return-facts",
+        ("typed_schema",),
+        TypedProducerFact,
+        inputs,
+        lambda dirty: _evaluate_typed_return_facts(
+            snapshot,
+            topology,
+            {key: value for key, value in bindings.items() if key[0] in dirty},
+        ),
+        lambda row: (row.path.as_posix(), row.line, row.producer_symbol_id, row.kind),
+    )
+
+
+def _local_schema_declarations(path, unit, classes, functions, module_scope):
+    """从唯一源码单元投影本地字段、赋值以及声明返回合同。"""
+    field_rows = []
+    producer_rows = []
+    return_bindings = {}
+    imports = _imported_contracts(unit.tree, module_scope)
+    digest = hashlib.sha256(unit.source.encode()).hexdigest()
+    shadowed = frozenset(
+        name
+        for name in module_scope.get_identifiers()
+        if module_scope.lookup(name).is_assigned()
+        or module_scope.lookup(name).is_imported()
+    )
+    schemas: dict[str, str] = {}
+    for stmt in unit.tree.body:
+        if (
+            not isinstance(stmt, ast.ClassDef)
+            or stmt.decorator_list
+            or len(stmt.bases) != 1
+        ):
+            continue
+        if _marker(stmt.bases[0], imports) != "TypedDict":
+            continue
+        symbol = classes.get((path, stmt.lineno))
+        if symbol is None or symbol.nested:
+            continue
+        if any(
+            keyword.arg != "total"
+            or not isinstance(keyword.value, ast.Constant)
+            or not isinstance(keyword.value.value, bool)
+            for keyword in stmt.keywords
+        ):
+            continue
+        total = stmt.keywords[0].value.value if stmt.keywords else True
+        if any(
+            not isinstance(child, (ast.AnnAssign, ast.Expr, ast.Pass))
+            for child in stmt.body
+        ):
+            continue
+        schema_fields: list[TypedSchemaFieldFact] = []
+        valid = True
+        for child in stmt.body:
+            if not isinstance(child, ast.AnnAssign):
+                continue
+            if not isinstance(child.target, ast.Name) or child.value is not None:
+                valid = False
+                break
+            if any(existing.field == child.target.id for existing in schema_fields):
+                valid = False
+                break
+            resolved = _unwrap_annotation(child.annotation, imports, total)
+            if resolved is None:
+                valid = False
+                break
+            declared_type, required = resolved
+            schema_fields.append(
+                TypedSchemaFieldFact(
+                    schema_symbol_id=symbol.symbol_id,
+                    path=Path(path),
+                    line=child.lineno,
+                    source_sha256=digest,
+                    field=child.target.id,
+                    annotation=ast.unparse(declared_type),
+                    required=required,
+                    type_binding=_binding(declared_type, shadowed),
+                )
+            )
+        if not valid:
+            continue
+        field_rows.extend(schema_fields)
+        schemas[stmt.name] = symbol.symbol_id
+    declarations: list[ast.stmt] = []
+    for stmt in unit.tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            declarations.append(stmt)
+        elif isinstance(stmt, ast.ClassDef):
+            declarations.extend(
+                member
+                for member in stmt.body
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+        elif isinstance(stmt, ast.AnnAssign):
+            declarations.append(stmt)
+    for stmt in declarations:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            symbol = functions.get((path, stmt.lineno))
+            declaration = _declared_schema(stmt.returns, schemas, shadowed)
+            if symbol is None or declaration is None or stmt.decorator_list:
+                continue
+            schema_id, kind = declaration
+            return_bindings[(path, symbol.symbol_id)] = (schema_id, kind)
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.annotation, ast.Name)
+            and stmt.value is not None
+        ):
+            schema_id = schemas.get(stmt.annotation.id)
+            if schema_id is not None and isinstance(stmt.target, ast.Name):
+                producer_rows.append(
+                    TypedProducerFact(
+                        schema_id,
+                        f"{path}:{stmt.lineno}:{stmt.target.id}",
+                        Path(path),
+                        stmt.lineno,
+                        digest,
+                        "ANNOTATED_ASSIGNMENT",
+                        _literal_keys(stmt.value),
+                    )
+                )
+    return field_rows, producer_rows, return_bindings
+
+
+def _imported_schema_declarations(path, unit, functions, module_scope, schema_ids):
+    """只消费当前已认证的直接 import schema，复用原绑定检查。"""
+    producer_rows = []
+    return_bindings = {}
+    aliases = _imported_schema_aliases(unit.tree, module_scope, schema_ids)
+    if not aliases:
+        return producer_rows, return_bindings
+    digest = hashlib.sha256(unit.source.encode()).hexdigest()
+    declarations: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for statement in unit.tree.body:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            declarations.append(statement)
+        elif isinstance(statement, ast.ClassDef):
+            declarations.extend(
+                member
+                for member in statement.body
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+    # A module-level value annotated with a directly imported, authenticated
+    # schema has the same declared producer contract as a local annotation.
+    # A rebound or competing imported alias was rejected above.
+    for statement in unit.tree.body:
+        if not isinstance(statement, ast.AnnAssign):
+            continue
+        if (
+            not isinstance(statement.target, ast.Name)
+            or not isinstance(statement.annotation, ast.Name)
+            or statement.value is None
+        ):
+            continue
+        schema_id = aliases.get(statement.annotation.id)
+        if schema_id is None:
+            continue
+        producer_rows.append(
+            TypedProducerFact(
+                schema_id,
+                f"{path}:{statement.lineno}:{statement.target.id}",
+                Path(path),
+                statement.lineno,
+                digest,
+                "ANNOTATED_ASSIGNMENT",
+                _literal_keys(statement.value),
+            )
+        )
+    for declaration_node in declarations:
+        if not isinstance(declaration_node.returns, ast.Name):
+            continue
+        schema_id = aliases.get(declaration_node.returns.id)
+        symbol = functions.get((path, declaration_node.lineno))
+        if schema_id is None or symbol is None or declaration_node.decorator_list:
+            continue
+        return_bindings[(path, symbol.symbol_id)] = (schema_id, "DECLARED_RETURN")
+    return producer_rows, return_bindings
+
+
+def _schema_records(rows):
+    """将已认证的源事实转换为可跨进程复用的记录。"""
+    return tuple({**asdict(row), "path": row.path.as_posix()} for row in rows)
+
+
+def _restore_schema_records(row_type, rows):
+    """恢复本轮独占的类型事实，来源路径保持原始合同。"""
+    return [row_type(**{**row, "path": Path(row["path"])}) for row in rows]
+
+
 def typed_schema_facts(
     snapshot: RepositoryAnalysisSnapshot,
     topology: RepositoryTopology,
@@ -262,197 +531,80 @@ def typed_schema_facts(
     }
     field_rows: list[TypedSchemaFieldFact] = []
     producer_rows: list[TypedProducerFact] = []
+    return_bindings: dict[tuple[str, str], tuple[str, str]] = {}
+    revision = local_rule_revision(("typed_schema", "topology_facts", "local_material"))
+    symbol_inputs = defaultdict(list)
+    for (path, line), symbol in (*classes.items(), *functions.items()):
+        symbol_inputs[path].append((line, symbol.symbol_id, symbol.kind, symbol.nested))
+    scopes = {}
+    addresses = {}
     for path in snapshot.paths:
         unit = snapshot.units[path]
         if unit.tree is None:
             continue
-        try:
-            module_scope = symtable.symtable(unit.source, path, "exec")
-        except SyntaxError:
-            continue
-        imports = _imported_contracts(unit.tree, module_scope)
-        digest = hashlib.sha256(unit.source.encode()).hexdigest()
-        shadowed = frozenset(
-            name
-            for name in module_scope.get_identifiers()
-            if module_scope.lookup(name).is_assigned()
-            or module_scope.lookup(name).is_imported()
+        identity = (
+            revision,
+            path,
+            hashlib.sha256(unit.source.encode()).digest(),
+            tuple(sorted(symbol_inputs[path])),
         )
-        schemas: dict[str, str] = {}
-        for stmt in unit.tree.body:
-            if (
-                not isinstance(stmt, ast.ClassDef)
-                or stmt.decorator_list
-                or len(stmt.bases) != 1
-            ):
+        addresses[path] = identity
+        address = local_material_path("typed-schema-declarations", identity)
+        material = load_local_material(address)
+        if material is None:
+            try:
+                scope = symtable.symtable(unit.source, path, "exec")
+            except SyntaxError:
                 continue
-            if _marker(stmt.bases[0], imports) != "TypedDict":
-                continue
-            symbol = classes.get((path, stmt.lineno))
-            if symbol is None or symbol.nested:
-                continue
-            if any(
-                keyword.arg != "total"
-                or not isinstance(keyword.value, ast.Constant)
-                or not isinstance(keyword.value.value, bool)
-                for keyword in stmt.keywords
-            ):
-                continue
-            total = stmt.keywords[0].value.value if stmt.keywords else True
-            if any(
-                not isinstance(child, (ast.AnnAssign, ast.Expr, ast.Pass))
-                for child in stmt.body
-            ):
-                continue
-            schema_fields: list[TypedSchemaFieldFact] = []
-            valid = True
-            for child in stmt.body:
-                if not isinstance(child, ast.AnnAssign):
-                    continue
-                if not isinstance(child.target, ast.Name) or child.value is not None:
-                    valid = False
-                    break
-                if any(existing.field == child.target.id for existing in schema_fields):
-                    valid = False
-                    break
-                resolved = _unwrap_annotation(child.annotation, imports, total)
-                if resolved is None:
-                    valid = False
-                    break
-                declared_type, required = resolved
-                schema_fields.append(
-                    TypedSchemaFieldFact(
-                        schema_symbol_id=symbol.symbol_id,
-                        path=Path(path),
-                        line=child.lineno,
-                        source_sha256=digest,
-                        field=child.target.id,
-                        annotation=ast.unparse(declared_type),
-                        required=required,
-                        type_binding=_binding(declared_type, shadowed),
-                    )
-                )
-            if not valid:
-                continue
-            field_rows.extend(schema_fields)
-            schemas[stmt.name] = symbol.symbol_id
-        declarations: list[ast.stmt] = []
-        for stmt in unit.tree.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                declarations.append(stmt)
-            elif isinstance(stmt, ast.ClassDef):
-                declarations.extend(
-                    member
-                    for member in stmt.body
-                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-                )
-            elif isinstance(stmt, ast.AnnAssign):
-                declarations.append(stmt)
-        for stmt in declarations:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                symbol = functions.get((path, stmt.lineno))
-                declaration = _declared_schema(stmt.returns, schemas, shadowed)
-                if symbol is None or declaration is None or stmt.decorator_list:
-                    continue
-                schema_id, kind = declaration
-                # Decorators and nested callbacks can rebind runtime signatures.
-                producer_rows.append(
-                    TypedProducerFact(
-                        schema_id,
-                        symbol.symbol_id,
-                        Path(path),
-                        stmt.lineno,
-                        digest,
-                        kind,
-                    )
-                )
-                for child in _authored_returns(stmt):
-                    if isinstance(child.value, ast.Dict):
-                        producer_rows.append(
-                            TypedProducerFact(
-                                schema_id,
-                                symbol.symbol_id,
-                                Path(path),
-                                child.lineno,
-                                digest,
-                                "OBSERVED_RETURN_LITERAL",
-                                _literal_keys(child.value),
-                            )
-                        )
-            elif (
-                isinstance(stmt, ast.AnnAssign)
-                and isinstance(stmt.annotation, ast.Name)
-                and stmt.value is not None
-            ):
-                schema_id = schemas.get(stmt.annotation.id)
-                if schema_id is not None and isinstance(stmt.target, ast.Name):
-                    producer_rows.append(
-                        TypedProducerFact(
-                            schema_id,
-                            f"{path}:{stmt.lineno}:{stmt.target.id}",
-                            Path(path),
-                            stmt.lineno,
-                            digest,
-                            "ANNOTATED_ASSIGNMENT",
-                            _literal_keys(stmt.value),
-                        )
-                    )
-    # The first pass authenticates every schema in the snapshot.  A second,
-    # strictly direct-import pass can then connect an imported return
-    # annotation to that exact schema without treating spelling as evidence.
-    schema_ids = {field.schema_symbol_id for field in field_rows}
-    for path in snapshot.paths:
-        unit = snapshot.units[path]
-        if unit.tree is None:
-            continue
-        try:
-            module_scope = symtable.symtable(unit.source, path, "exec")
-        except SyntaxError:
-            continue
-        aliases = _imported_schema_aliases(unit.tree, module_scope, schema_ids)
-        if not aliases:
-            continue
-        digest = hashlib.sha256(unit.source.encode()).hexdigest()
-        declarations: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        for statement in unit.tree.body:
-            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                declarations.append(statement)
-            elif isinstance(statement, ast.ClassDef):
-                declarations.extend(
-                    member
-                    for member in statement.body
-                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-                )
-        for declaration_node in declarations:
-            if not isinstance(declaration_node.returns, ast.Name):
-                continue
-            schema_id = aliases.get(declaration_node.returns.id)
-            symbol = functions.get((path, declaration_node.lineno))
-            if schema_id is None or symbol is None or declaration_node.decorator_list:
-                continue
-            producer_rows.append(
-                TypedProducerFact(
-                    schema_id,
-                    symbol.symbol_id,
-                    Path(path),
-                    declaration_node.lineno,
-                    digest,
-                    "DECLARED_RETURN",
-                )
+            scopes[path] = scope
+            fields, producers, bindings = _local_schema_declarations(
+                path, unit, classes, functions, scope
             )
-            for child in _authored_returns(declaration_node):
-                if isinstance(child.value, ast.Dict):
-                    producer_rows.append(
-                        TypedProducerFact(
-                            schema_id,
-                            symbol.symbol_id,
-                            Path(path),
-                            child.lineno,
-                            digest,
-                            "OBSERVED_RETURN_LITERAL",
-                            _literal_keys(child.value),
-                        )
-                    )
+            material = (
+                _schema_records(fields),
+                _schema_records(producers),
+                tuple(bindings.items()),
+            )
+            save_local_material(address, material)
+        fields, producers, bindings = material
+        field_rows.extend(_restore_schema_records(TypedSchemaFieldFact, fields))
+        producer_rows.extend(_restore_schema_records(TypedProducerFact, producers))
+        return_bindings.update(bindings)
+
+    schema_ids = {field.schema_symbol_id for field in field_rows}
+    for path, identity in addresses.items():
+        unit = snapshot.units[path]
+        # 只让实际 import 的身份集合影响该消费者；缺失的 schema 重新出现时
+        # 集合变化同样失效，而无关 schema 的变动不重跑此模块的符号表。
+        targets = {
+            stmt.module + "." + item.name
+            for stmt in unit.tree.body
+            if isinstance(stmt, ast.ImportFrom) and stmt.module and not stmt.level
+            for item in stmt.names
+            if item.name != "*"
+        } & schema_ids
+        if not targets:
+            continue
+        address = local_material_path(
+            "typed-schema-imports", (*identity, tuple(sorted(targets)))
+        )
+        material = load_local_material(address)
+        if material is None:
+            scope = scopes.get(path)
+            if scope is None:
+                try:
+                    scope = symtable.symtable(unit.source, path, "exec")
+                except SyntaxError:
+                    continue
+            producers, bindings = _imported_schema_declarations(
+                path, unit, functions, scope, targets
+            )
+            material = (_schema_records(producers), tuple(bindings.items()))
+            save_local_material(address, material)
+        producers, bindings = material
+        producer_rows.extend(_restore_schema_records(TypedProducerFact, producers))
+        return_bindings.update(bindings)
+    producer_rows.extend(typed_return_facts(snapshot, topology, return_bindings))
 
     return (
         tuple(

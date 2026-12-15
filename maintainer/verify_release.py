@@ -23,7 +23,7 @@ import zipfile
 # The release verifier lives in scripts/; resolve the same process lifecycle
 # implementation used by the published scanner without a second runner.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime.src.process_lifecycle import terminate_process_tree
+from runtime.src.process_lifecycle import run_bounded_command, terminate_process_tree
 
 
 _ROOT = "repository-quality-guard"
@@ -39,15 +39,12 @@ _REQUIRED_FILES = (
     "scripts/git_hook_install.py",
     "maintainer/build_release.py",
     "maintainer/verify_release.py",
-    "offline/node_modules.zip",
 )
 
 
 def _execute(args: list[str], timeout: int = 180, cwd: Path | None = None) -> str:
     """Execute a real release command and fail if its exit status is nonzero."""
-    result = subprocess.run(
-        args, cwd=cwd, text=True, capture_output=True, check=False, timeout=timeout
-    )
+    result = run_bounded_command(args, cwd=cwd, timeout=timeout)
     if result.returncode:
         raise RuntimeError(
             f"release command failed ({result.returncode}): {args}\n"
@@ -108,7 +105,7 @@ def _scan_with_heartbeat(
 
 
 def _archive_contract(artifact: Path) -> tuple[str, int]:
-    """Validate layout, offline lock completeness and archive member uniqueness."""
+    """Validate layout, dependency lock structure and archive member uniqueness."""
     with zipfile.ZipFile(artifact) as bundle:
         members = bundle.namelist()
         if len(members) != len(set(members)):
@@ -127,15 +124,8 @@ def _archive_contract(artifact: Path) -> tuple[str, int]:
         packages = lock["python"]
         if not isinstance(packages, dict):
             raise RuntimeError("invalid release dependency lock")
-        for name, version in packages.items():
-            prefix = (
-                f"{_ROOT}/offline/wheelhouse/{str(name).replace('-', '_')}-{version}-"
-            )
-            if not any(
-                member.startswith(prefix) and member.endswith(".whl")
-                for member in files
-            ):
-                raise RuntimeError(f"missing locked wheel for {name}=={version}")
+        if any(name.startswith(f"{_ROOT}/offline/") for name in members):
+            raise RuntimeError("offline media must stay outside the release")
         if any(
             name.endswith((".pyc", ".pyo"))
             or "/__pycache__/" in name
@@ -152,6 +142,29 @@ def _archive_contract(artifact: Path) -> tuple[str, int]:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest(), len(files)
+
+
+def _verify_shipped_git(bundle: Path) -> None:
+    """Independently prove that every shipped Git ref resolves after extraction."""
+    git_dir = bundle / ".git"
+    if (git_dir / "objects/info/alternates").exists():
+        raise RuntimeError("release ZIP contains external Git object alternates")
+    if (git_dir / "shallow").exists():
+        raise RuntimeError("release ZIP contains shallow Git history")
+    if any(path.is_symlink() for path in git_dir.rglob("*")):
+        raise RuntimeError("release ZIP contains linked Git metadata")
+    _execute(
+        [
+            "git",
+            "-C",
+            str(bundle),
+            "fsck",
+            "--full",
+            "--connectivity-only",
+            "--no-reflogs",
+        ],
+        timeout=120,
+    )
 
 
 def _install_and_hook_smoke(bundle: Path, workspace: Path) -> None:
@@ -295,8 +308,8 @@ def _official_audit_smoke(destination: Path, workspace: Path) -> None:
         raise RuntimeError("failed Profile selection modified the report")
 
 
-def _run_offline_install(bundle: Path, workspace: Path) -> None:
-    """Bootstrap locked dependencies using the release's offline media in a venv."""
+def _run_dependency_install(bundle: Path, workspace: Path) -> None:
+    """Bootstrap locked dependencies from the dependency lock in a venv."""
     venv = workspace / "python-env"
     _execute([sys.executable, "-m", "venv", str(venv)], timeout=120)
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -306,7 +319,6 @@ def _run_offline_install(bundle: Path, workspace: Path) -> None:
             "-B",
             str(bundle / "runtime/install_dependencies.py"),
             str(bundle),
-            "--offline",
         ],
         timeout=300,
         cwd=workspace,
@@ -590,6 +602,7 @@ if sys.platform.startswith('linux'):
         capture_output=True,
         check=False,
         timeout=25,
+        start_new_session=os.name != "nt",
     )
     if result.returncode:
         raise RuntimeError(
@@ -641,12 +654,9 @@ for row in rows:
         if observed!=row['expected']:
             raise RuntimeError(f"snapshot equivalence failed for {row['case_id']}: {observed}")
 """
-    result = subprocess.run(
+    result = run_bounded_command(
         [sys.executable, "-B", "-c", script, str(bundle)],
         cwd=workspace,
-        text=True,
-        capture_output=True,
-        check=False,
         timeout=120,
         env={**os.environ, "PYTHONPATH": str(bundle), "PYTHONDONTWRITEBYTECODE": "1"},
     )
@@ -713,11 +723,8 @@ contract.write_bytes(contract.read_bytes() + b"\\n# changed after sealing\\n")
 if verify_release_integrity(environment).passed:
     raise RuntimeError("release seal failed to detect a modified test contract")
 """
-    result = subprocess.run(
+    result = run_bounded_command(
         [sys.executable, "-B", "-c", program, str(trial)],
-        text=True,
-        capture_output=True,
-        check=False,
         timeout=60,
         cwd=workspace,
         env={**os.environ, "PYTHONPATH": str(trial)},
@@ -759,11 +766,12 @@ if not first[4].startswith('MISS') or not second[4].startswith('HIT'):
 if [(x.code,x.path,x.line) for x in first[1].findings] != [(x.code,x.path,x.line) for x in second[1].findings]:
     raise RuntimeError('Warm scan returned different Findings')
 """
-    result = subprocess.run(
+    # A cache scan owns subprocess workers.  The normal subprocess.run timeout
+    # kills only its direct child; grandchildren retaining capture pipes can
+    # prevent communicate() from returning even after that timeout expires.
+    # Reuse the existing isolated, process-tree-aware bounded executor.
+    result = run_bounded_command(
         [sys.executable, "-B", "-c", script, str(repo)],
-        text=True,
-        capture_output=True,
-        check=False,
         timeout=90,
         env={
             **os.environ,
@@ -1211,7 +1219,7 @@ def _native_ts_go_interface_smoke(bundle: Path, workspace: Path) -> None:
 
 
 def _source_witness_release_smoke(bundle: Path, workspace: Path) -> None:
-    """Verify source-bound R2/R3 evidence survives official audit and readonly verify."""
+    """Verify source-bound initialization and data-contract evidence survives audit and readonly verify."""
     rows = json.loads(
         (bundle / "tests/cases/native-oracle-cross-language.json").read_text(
             encoding="utf-8"
@@ -1251,7 +1259,8 @@ def _source_witness_release_smoke(bundle: Path, workspace: Path) -> None:
     }
     if actual != row["expected"]:
         raise RuntimeError(
-            "R2/R3 release witness differs from authored oracle: " + repr(actual)
+            "Initialization/data-contract release witness differs from authored oracle: "
+            + repr(actual)
         )
 
 
@@ -1365,6 +1374,15 @@ def _report_mutation_release_smoke(destination: Path, workspace: Path) -> None:
         report.write_bytes(original)
 
 
+def _release_step(callback, *args) -> None:
+    """Report a real release stage boundary and wall-clock duration."""
+    name = callback.__name__
+    print(f"release step START: {name}", flush=True)
+    started = time.monotonic()
+    callback(*args)
+    print(f"release step PASS: {name} ({time.monotonic() - started:.1f}s)", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Validate the canonical release artifact and its isolated install behavior.
 
@@ -1387,8 +1405,10 @@ def main(argv: list[str] | None = None) -> int:
         with zipfile.ZipFile(artifact) as archive:
             archive.extractall(workspace / "release")
         bundle = workspace / "release" / _ROOT
-        _run_offline_install(bundle, workspace)
-        print("offline dependency installation and CLI smoke: PASS", flush=True)
+        _verify_shipped_git(bundle)
+        print("portable Git object history: PASS", flush=True)
+        _run_dependency_install(bundle, workspace)
+        print("locked dependency installation and CLI smoke: PASS", flush=True)
         _install_and_hook_smoke(bundle, workspace)
         _host_resource_release_smoke(bundle, workspace)
         _unicode_git_smoke(bundle, workspace)
@@ -1396,23 +1416,23 @@ def main(argv: list[str] | None = None) -> int:
         installed = workspace / "host/.agents/skills/repository-quality-guard"
         _official_audit_smoke(installed, workspace)
         print("installed Profile, audit and verify smoke: PASS", flush=True)
-        _source_catalog_smoke(installed, workspace)
-        _catalog_ledger_and_generated_docs_smoke(installed, workspace)
-        _rule_lookup_smoke(installed, workspace)
-        _snapshot_equivalence_release_smoke(bundle, workspace)
-        _integrity_mutation_smoke(bundle, workspace)
-        _cache_worker_release_smoke(bundle, workspace)
-        _worker_lifecycle_release_smoke(bundle, workspace)
-        _native_cpp_release_smoke(bundle, workspace)
-        _native_c_java_release_smoke(bundle, workspace)
-        _native_abstract_interface_negative_smoke(bundle, workspace)
-        _native_ts_go_interface_smoke(bundle, workspace)
-        _source_witness_release_smoke(bundle, workspace)
+        _release_step(_source_catalog_smoke, installed, workspace)
+        _release_step(_catalog_ledger_and_generated_docs_smoke, installed, workspace)
+        _release_step(_rule_lookup_smoke, installed, workspace)
+        _release_step(_snapshot_equivalence_release_smoke, bundle, workspace)
+        _release_step(_integrity_mutation_smoke, bundle, workspace)
+        _release_step(_cache_worker_release_smoke, bundle, workspace)
+        _release_step(_worker_lifecycle_release_smoke, bundle, workspace)
+        _release_step(_native_cpp_release_smoke, bundle, workspace)
+        _release_step(_native_c_java_release_smoke, bundle, workspace)
+        _release_step(_native_abstract_interface_negative_smoke, bundle, workspace)
+        _release_step(_native_ts_go_interface_smoke, bundle, workspace)
+        _release_step(_source_witness_release_smoke, bundle, workspace)
         _qg003_dual_oracle_release_smoke(bundle, workspace)
         # Gitless audit and post-audit report mutation were not exercised by
         # the Git-backed pipeline; preserve both independent negative witnesses.
-        _gitless_release_smoke(installed, workspace)
-        _report_mutation_release_smoke(installed, workspace)
+        _release_step(_gitless_release_smoke, installed, workspace)
+        _release_step(_report_mutation_release_smoke, installed, workspace)
         # Native installation/hooks, Profile selection, delta policy, debt and
         # worker lifecycle already have real checks above.  Do not call seven
         # phantom release_checks scripts or run equivalent smokes twice.

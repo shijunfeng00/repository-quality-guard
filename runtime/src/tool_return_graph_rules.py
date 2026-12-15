@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .config import GuardConfig
@@ -377,6 +378,7 @@ class _CallableGraph:
     shadowed_next: frozenset[str]
 
 
+@lru_cache(maxsize=8192)
 def _scope_binds_next(
     node: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> bool:

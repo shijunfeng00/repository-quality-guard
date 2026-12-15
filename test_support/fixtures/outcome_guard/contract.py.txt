@@ -1,0 +1,152 @@
+import logging
+from typing import TypedDict
+
+
+class Row(TypedDict):
+    key: int
+
+
+def same_result(action):
+    try:
+        action()
+        return 0
+    except Exception:
+        logging.exception('failed')
+        return 0
+
+
+def distinct_result(action):
+    try:
+        action()
+        return True
+    except Exception:
+        logging.exception('failed')
+        return False
+
+
+def unknown_result(action):
+    try:
+        return action()
+    except Exception:
+        logging.exception('failed')
+        return None
+
+
+def file_output(action, target):
+    try:
+        with open(target, 'wb') as output:
+            output.write(action())
+    except Exception:
+        logging.exception('failed')
+
+
+def finally_overrides(action):
+    try:
+        action()
+        return 0
+    except Exception:
+        logging.exception('failed')
+        return 0
+    finally:
+        return 1
+
+
+def use(action):
+    same_result(action)
+    if distinct_result(action):
+        return True
+    return False
+
+
+def guarded(row: dict[str, int]):
+    if 'key' not in row:
+        raise KeyError('key')
+    marker = 1
+    return row.setdefault('key', marker)
+
+
+def foreign_guard(row: dict[str, int], other: dict[str, int]):
+    if 'key' not in other:
+        raise KeyError('key')
+    return row.setdefault('key', 0)
+
+
+def rebound(row: dict[str, int], other: dict[str, int]):
+    if 'key' not in row:
+        raise KeyError('key')
+    row = other
+    return row.setdefault('key', 0)
+
+
+def escaped(row: dict[str, int], action):
+    if 'key' not in row:
+        raise KeyError('key')
+    action(row)
+    return row.pop('key', 0)
+
+
+def argument_effect(row: dict[str, int], action):
+    if 'key' not in row:
+        raise KeyError('key')
+    return row.setdefault('key', action(row))
+
+
+def branch(row: dict[str, int], enabled: bool):
+    if enabled and 'key' in row:
+        return row.pop('key', 0)
+    return 0
+
+
+def joined(row: dict[str, int], enabled: bool):
+    if enabled:
+        if 'key' not in row:
+            raise KeyError('key')
+    return row.pop('key', 0)
+
+
+def declared_guard(row: Row):
+    if 'key' not in row:
+        raise KeyError('key')
+    marker = 1
+    return row['key'] if 'key' in row else marker
+
+
+def literal_producer(flag: bool, action):
+    def create(enabled):
+        if enabled:
+            return {'key': 1, 'optional': 2}
+        return {'key': 3}
+
+    row: dict[str, int] = create(flag)
+    return row.setdefault('key', 0)
+
+
+def optional_producer(flag: bool):
+    def create(enabled):
+        if enabled:
+            return {'key': 1, 'optional': 2}
+        return {'key': 3}
+
+    row: dict[str, int] = create(flag)
+    return row.setdefault('optional', 0)
+
+
+def altered_producer(flag: bool, action):
+    def create(enabled):
+        if enabled:
+            return {'key': 1}
+        return {'key': 2}
+
+    row: dict[str, int] = create(flag)
+    action(row)
+    return row.setdefault('key', 0)
+
+
+def open_producer(flag: bool, fallback):
+    def create(enabled):
+        if enabled:
+            return {'key': 1}
+        return fallback
+
+    row: dict[str, int] = create(flag)
+    return row.setdefault('key', 0)

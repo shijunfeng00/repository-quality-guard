@@ -1,8 +1,8 @@
 """Bounded Python structured-CFG key-presence evidence for typed consumers.
 
-Transfer uses explicit control-flow joins, not statement-order heuristics. Only a
-literal membership test of an annotated receiver can add a fact. Calls, loops,
-exception handlers, escapes and unknown effects cannot establish a MUST fact.
+Transfer uses explicit control-flow joins, including short-circuit expressions and
+assertions. Calls, loops, exception handlers, escapes and unknown effects cannot
+establish a MUST fact. Unsupported control flow remains UNKNOWN.
 """
 
 from __future__ import annotations
@@ -35,6 +35,22 @@ def _literal_membership(node: ast.expr, receivers: set[str]):
     return None
 
 
+def positive_membership_guards(
+    expression: ast.expr, receivers: set[str]
+) -> dict[tuple[str, str], int]:
+    """提取条件真分支共同要求的字面键存在检查，不将 OR 某条分支当作共同事实。"""
+    if isinstance(expression, ast.BoolOp) and isinstance(expression.op, ast.And):
+        return {
+            key: line
+            for part in expression.values
+            for key, line in positive_membership_guards(part, receivers).items()
+        }
+    match = _literal_membership(expression, receivers)
+    if match is not None and match[2]:
+        return {match[:2]: expression.lineno}
+    return {}
+
+
 def _reads(expr: ast.AST, receivers: set[str]):
     """Yield source locations of immediate literal-key indexing reads of mapped parameters."""
     for node in ast.walk(expr):
@@ -54,6 +70,8 @@ def _receiver_escapes(statement: ast.AST, receivers: set[str]) -> bool:
     if not isinstance(statement, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
         return False
     value = statement.value
+    if value is None:
+        return False
     parents = {
         id(child): node
         for node in ast.walk(value)
@@ -92,7 +110,7 @@ def _unknown_effect(node: ast.AST, receivers: set[str]) -> bool:
 
 
 def _join(a: Presence | None, b: Presence | None) -> Presence | None:
-    """A returned/raised branch has no normal successor; otherwise intersect."""
+    """Intersect facts from normal paths; a terminated path is not a join input."""
     if a is None:
         return b
     if b is None:
@@ -101,80 +119,201 @@ def _join(a: Presence | None, b: Presence | None) -> Presence | None:
 
 
 def presence_witnesses(
-    declaration: ast.FunctionDef | ast.AsyncFunctionDef, receivers: set[str]
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    receivers: set[str],
+    *,
+    mapping_calls: bool = False,
+    producer_assignments: dict[ast.stmt, tuple[str, frozenset[str]]] | None = None,
 ) -> dict[ReadLocation, int]:
     """Prove key presence at located reads in the supported structured CFG.
 
-    The returned integer is a source line of a dominating membership guard.
-    No witness means UNKNOWN, not absence, invalid data, or a missing-key BUG.
+    正数定位支配性的成员检查，负数定位已认证生产者赋值。Supported
+    paths include nested ``if`` branches, early return/raise, ``assert``, boolean
+    short-circuit expressions and conditional expressions. Loops, exception handlers,
+    calls with unknown effects, aliases and unsupported statements invalidate the
+    relevant proof. No witness means UNKNOWN, not absence, invalid data, or a bug.
 
     Args:
-        declaration: ast.FunctionDef | ast.AsyncFunctionDef supplied to the source-bound presence_witnesses analysis.
-        receivers: set[str] supplied to the source-bound presence_witnesses analysis.
+        declaration: Function declaration whose body is analyzed without execution.
+        receivers: Lexically bound mapping parameters whose identity is source-confirmed.
+        producer_assignments: 已绑定到当前消费者的全新字典及正常出口共有字段。
 
     Returns:
-        Literal field-presence guards and the statements where their scope is established."""
+        读取位置与支配性的 Guard 或生产者赋值行号。
+    """
     observed: dict[ReadLocation, int] = {}
 
     def record(node: ast.AST, state: Presence) -> None:
-        """Record a supported presence witness with its actual branch provenance.
+        """Record reads before a call's unknown effect is allowed to invalidate state.
+
+        Python evaluates the callable and its arguments before entering the call.
+        A guarded mapping read passed directly to a sink therefore remains guarded;
+        the call invalidates facts only for subsequent statements. Nested calls or
+        other unknown effects in an earlier argument stop later argument proofs.
 
         Args:
-            node: ast.AST passed to the source-bound record operation.
-            state: Presence passed to the source-bound record operation.
+            node: Expression whose mapping reads are observed.
+            state: Presence facts established on the current control-flow path.
 
         Returns:
-            None; appends the witnessed guard to the current fact collection."""
+            None; qualifying source locations are added to ``observed``.
+        """
+        expression = node
+        if isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            expression = node.value
+        if isinstance(expression, ast.Await):
+            expression = expression.value
+        if isinstance(expression, ast.Call):
+            if _unknown_effect(expression.func, receivers):
+                return
+            if (
+                mapping_calls
+                and isinstance(expression.func, ast.Attribute)
+                and isinstance(expression.func.value, ast.Name)
+                and expression.func.value.id in receivers
+                and expression.func.attr in {"get", "setdefault", "pop"}
+                and 1 <= len(expression.args) <= 2
+                and not expression.keywords
+                and isinstance(expression.args[0], ast.Constant)
+                and isinstance(expression.args[0].value, str)
+                and not any(_unknown_effect(arg, receivers) for arg in expression.args)
+            ):
+                key = (expression.func.value.id, expression.args[0].value)
+                witness = state.get(key)
+                if witness is not None:
+                    observed[(expression.lineno, expression.col_offset, *key)] = witness
+            arguments = [
+                *expression.args,
+                *(item.value for item in expression.keywords),
+            ]
+            for argument in arguments:
+                if _unknown_effect(argument, receivers):
+                    break
+                for location in _reads(argument, receivers):
+                    witness = state.get((location[2], location[3]))
+                    if witness is not None:
+                        observed[location] = witness
+            return
         available = {} if _unknown_effect(node, receivers) else state
         for location in _reads(node, receivers):
             witness = available.get((location[2], location[3]))
             if witness is not None:
                 observed[location] = witness
 
+    def condition(
+        node: ast.expr, state: Presence | None
+    ) -> tuple[Presence | None, Presence | None]:
+        """Return facts on true/false paths while recording reads in evaluation order.
+
+        Args:
+            node: Boolean or conditional expression being evaluated.
+            state: Presence facts available before evaluating the expression.
+
+        Returns:
+            The facts valid on the true and false paths, respectively; ``None``
+            denotes a path that cannot continue normally.
+        """
+        if state is None:
+            return None, None
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            truthy, falsy = condition(node.operand, state)
+            return falsy, truthy
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                truthy: Presence | None = dict(state)
+                false_paths: list[Presence | None] = []
+                for value in node.values:
+                    value_true, value_false = condition(value, truthy)
+                    false_paths.append(value_false)
+                    truthy = value_true
+                falsy: Presence | None = None
+                for path in false_paths:
+                    falsy = _join(falsy, path)
+                return truthy, falsy
+            truthy_paths: list[Presence | None] = []
+            falsy = dict(state)
+            for value in node.values:
+                value_true, value_false = condition(value, falsy)
+                truthy_paths.append(value_true)
+                falsy = value_false
+            truthy = None
+            for path in truthy_paths:
+                truthy = _join(truthy, path)
+            return truthy, falsy
+        if isinstance(node, ast.IfExp):
+            if mapping_calls:
+                guard = _literal_membership(node.test, receivers)
+                if guard is not None:
+                    key = guard[:2]
+                    witness = state.get(key)
+                    if witness is not None:
+                        # 条件表达式与真分支可共用起点。以测试位置标识进入分支前的证据。
+                        observed[(node.test.lineno, node.test.col_offset, *key)] = witness
+            test_true, test_false = condition(node.test, state)
+            body_true, body_false = condition(node.body, test_true)
+            else_true, else_false = condition(node.orelse, test_false)
+            return _join(body_true, else_true), _join(body_false, else_false)
+
+        record(node, state)
+        if _unknown_effect(node, receivers):
+            return {}, {}
+        guard = _literal_membership(node, receivers)
+        if guard is None:
+            return dict(state), dict(state)
+        key = (guard[0], guard[1])
+        truthy = dict(state)
+        falsy = dict(state)
+        if guard[2]:
+            truthy[key] = node.lineno
+            falsy.pop(key, None)
+        else:
+            truthy.pop(key, None)
+            falsy[key] = node.lineno
+        return truthy, falsy
+
     def walk(
         statements: list[ast.stmt], input_state: Presence | None
     ) -> Presence | None:
-        """Propagate presence witnesses through supported lexical control-flow branches.
+        """Propagate presence witnesses through supported lexical control-flow paths.
 
         Args:
-            statements: list[ast.stmt] passed to the source-bound walk operation.
-            input_state: Presence | None passed to the source-bound walk operation.
+            statements: Ordered statements in the current lexical block.
+            input_state: Presence facts established before the block executes.
 
         Returns:
-            None; visits only the supported source statements and branch scopes."""
+            Facts valid after normal completion, or ``None`` when all paths exit.
+        """
         state = input_state
         for stmt in statements:
             if state is None:
                 break
             if isinstance(stmt, ast.If):
-                record(stmt.test, state)
-                guard = _literal_membership(stmt.test, receivers)
-                if _unknown_effect(stmt.test, receivers):
-                    yes, no = {}, {}
-                else:
-                    yes, no = dict(state), dict(state)
-                    if guard is not None:
-                        key = (guard[0], guard[1])
-                        (yes if guard[2] else no)[key] = stmt.lineno
-                        (no if guard[2] else yes).pop(key, None)
+                yes, no = condition(stmt.test, state)
                 state = _join(walk(stmt.body, yes), walk(stmt.orelse, no))
+            elif isinstance(stmt, ast.Assert):
+                yes, no = condition(stmt.test, state)
+                if stmt.msg is not None and no is not None:
+                    condition(stmt.msg, no)
+                state = yes
             elif isinstance(stmt, (ast.Return, ast.Raise)):
                 value = stmt.value if isinstance(stmt, ast.Return) else stmt.exc
                 if value is not None:
-                    record(value, state)
+                    condition(value, state)
                 state = None
             elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr)):
-                record(stmt, state)
+                condition(stmt, state)
                 if _unknown_effect(stmt, receivers) or _receiver_escapes(
                     stmt, receivers
                 ):
                     state = {}
+                if producer_assignments is not None and stmt in producer_assignments:
+                    receiver, keys = producer_assignments[stmt]
+                    state.update({(receiver, key): -stmt.lineno for key in keys})
             elif isinstance(stmt, ast.Pass):
                 continue
             else:
-                # Unsupported loops, with, try/except/finally, match and nested
-                # declarations may contain exceptional or hidden exits/aliases.
-                # No positive proof is manufactured on those paths.
+                # Loops, with, try/except/finally, match and nested declarations may
+                # contain exceptional exits, repeated writes or hidden aliases.
                 state = {}
         return state
 

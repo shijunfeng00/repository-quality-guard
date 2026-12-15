@@ -144,16 +144,23 @@ class PartialCommitRule(CoreQualityRule[RepositoryAnalysisSnapshot]):
 
     code = "QG213"
 
-    def evaluate(self, snapshot: RepositoryAnalysisSnapshot) -> list[Finding]:
-        """Emit conditional R3 witnesses from the frozen source, not runtime guesses.
+    def evaluate(
+        self,
+        snapshot: RepositoryAnalysisSnapshot,
+        selected_paths: set[str] | frozenset[str] | None = None,
+    ) -> list[Finding]:
+        """Emit conditional partial-commit witnesses from the frozen source, not runtime guesses.
 
         Args:
             snapshot: Frozen parsed source and module units used to reconstruct lexical obligations.
+            selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
         Returns:
             Conditional risks where separately proven writes can leave state partially committed."""
         findings: list[Finding] = []
         for path in snapshot.paths:
+            if selected_paths is not None and path not in selected_paths:
+                continue
             unit = snapshot.units[path]
             if unit.tree is None:
                 continue
@@ -248,7 +255,7 @@ class PartialCommitRule(CoreQualityRule[RepositoryAnalysisSnapshot]):
                                             "capability": "SOURCE_BOUND_PARTIAL_COMMIT_OPEN_RUNTIME",
                                             "status": "CONDITIONAL_REVIEW_NOT_CONFIRMED_FAILURE",
                                         },
-                                        source="source-bound-r3",
+                                        source="source-bound-partial-commit",
                                     )
                                 )
                                 break
@@ -258,15 +265,17 @@ class PartialCommitRule(CoreQualityRule[RepositoryAnalysisSnapshot]):
 
 def partial_commit_findings(
     snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
 ) -> tuple[Finding, ...]:
     """Evaluate partial-commit risks over an existing source snapshot.
 
     Args:
         snapshot: Parsed Git worktree source and stable paths, shared with
-            other R3 source-bound rules.
+            other source-bound contract rules.
+        selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
     Returns:
         Ordered QG213 conditional-review Findings for state writes that could
         survive a swallowed failure; no findings for safe or unknown patterns.
     """
-    return tuple(PartialCommitRule().evaluate(snapshot))
+    return tuple(PartialCommitRule().evaluate(snapshot, selected_paths))

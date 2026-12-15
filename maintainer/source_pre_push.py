@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 
 def main() -> int:
-    """Verify the pushed RQG source HEAD against its remote merge base.
+    """Verify the pushed RQG source HEAD using the explicitly selected audit mode.
 
     Returns:
         Zero for ACCEPT/REVIEW_REQUIRED; a nonzero gate status blocks the push.
@@ -31,6 +32,10 @@ def main() -> int:
         print(
             "RQG source pre-push: tracked worktree/index must be clean", file=sys.stderr
         )
+        return 2
+    mode = os.environ.get("RQG_PREPUSH_AUDIT_MODE", "normal") or "normal"
+    if mode not in {"normal", "ignore-diff"}:
+        print(f"RQG source pre-push: invalid audit mode {mode!r}", file=sys.stderr)
         return 2
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -56,38 +61,49 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
-        if remote_sha != zero:
-            base_cmd = ["git", "merge-base", local_sha, remote_sha]
-        elif (
-            subprocess.run(
-                ["git", "rev-parse", "--verify", "refs/remotes/origin/main"],
-                cwd=root,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            ).returncode
-            == 0
-        ):
-            base_cmd = ["git", "merge-base", local_sha, "refs/remotes/origin/main"]
-        else:
-            base_cmd = ["git", "rev-list", "--max-parents=0", local_sha]
-        base = subprocess.run(
-            base_cmd, cwd=root, text=True, capture_output=True, check=False
+        author_check = subprocess.run(
+            [sys.executable, str(root / "scripts/commit_author_guard.py"),
+             str(root), local_sha, remote_sha,
+             str(root / "profiles/repository-quality-guard/profile.json")],
+            cwd=root, check=False,
         )
-        if base.returncode or not base.stdout.strip():
-            print("RQG source pre-push: cannot resolve audit base", file=sys.stderr)
-            return 2
-        diff_base = base.stdout.strip().splitlines()[0]
+        if author_check.returncode:
+            return author_check.returncode
         command = [
             sys.executable,
             str(root / "scripts/quality_guard.py"),
             "verify",
             str(root),
-            "--diff-base",
-            diff_base,
         ]
+        if mode == "ignore-diff":
+            # A migration/refactor audit observes the entire current source tree.
+            # It must not require or pass a Git diff baseline.
+            command.extend(["--mode", "ignore-diff"])
+        else:
+            if remote_sha != zero:
+                base_cmd = ["git", "merge-base", local_sha, remote_sha]
+            elif (
+                subprocess.run(
+                    ["git", "rev-parse", "--verify", "refs/remotes/origin/main"],
+                    cwd=root,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                ).returncode
+                == 0
+            ):
+                base_cmd = ["git", "merge-base", local_sha, "refs/remotes/origin/main"]
+            else:
+                base_cmd = ["git", "rev-list", "--max-parents=0", local_sha]
+            base = subprocess.run(
+                base_cmd, cwd=root, text=True, capture_output=True, check=False
+            )
+            if base.returncode or not base.stdout.strip():
+                print("RQG source pre-push: cannot resolve audit base", file=sys.stderr)
+                return 2
+            command.extend(["--diff-base", base.stdout.strip().splitlines()[0]])
         code = subprocess.run(command, cwd=root, check=False).returncode
-        if code not in (0, 5):
+        if code not in ((0,) if mode == "ignore-diff" else (0, 5)):
             print(
                 f"RQG source pre-push: quality gate rejected push (exit={code})",
                 file=sys.stderr,

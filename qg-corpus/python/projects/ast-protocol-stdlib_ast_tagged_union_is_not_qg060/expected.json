@@ -1,0 +1,7 @@
+{
+  "case_id": "ast-protocol-stdlib_ast_tagged_union_is_not_qg060",
+  "present": [],
+  "absent": [
+    "QG060"
+  ]
+}

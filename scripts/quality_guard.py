@@ -33,8 +33,11 @@ def _prepare_dependencies() -> None:
         os.environ["RQG_NODE_MODULES"] = str(node_modules)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """准备依赖、验证发布完整性并执行唯一 QG workflow。
+
+    Args:
+        argv: 可选的显式 CLI 参数；省略时使用进程命令行参数。
 
     Returns:
         QG workflow 的进程退出码。
@@ -45,12 +48,12 @@ def main() -> int:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "e705eefe8dfdfb900628c7c46592b8e78be447f24fd5eae1b420c64386437e2b"
+    seal = "053ee240ce39de50deb6243903d87838eba0182aa7bdbb9bab2a28c010ef3ada"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     from runtime.src import workflow
 
-    return int(workflow.main(sys.argv[1:]))
+    return int(workflow.main(sys.argv[1:] if argv is None else argv))
 
 
 if __name__ == "__main__":

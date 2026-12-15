@@ -1,0 +1,1338 @@
+# -*- coding: utf-8 -*-
+"""
+engine.py
+
+OpenSearch 知识库引擎（支持 Knowledge Graph 增量维护与 graph/flat 检索模式）。
+
+对外稳定接口：
+- OpenSearchEngineConfig
+- OpenSearchEngine
+
+核心能力：
+- flat：BM25 + Dense(kNN) + Sparse(rank_features) 并行检索 -> RRF 融合 ->（可选）精排
+- graph：flat 作为 seed -> KG mentions -> multi-hop triples -> 回表 chunks ->（可选）精排
+- flat_graph：BM25/Dense/Sparse/Graph 四路候选 -> RRF 融合 ->（可选）精排
+
+工程约定：
+- 对外返回值使用 OpenSearch hits.hits 结构
+- 使用 score/_score 作为统一分数字段（RRF 或精排归一化后写回）
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import requests
+
+from dsl_parser import MetadataDSLParser
+from .knowledge_graph import TraditionalKnowledgeGraph, TraditionalKGConfig
+
+from .utils import (
+    HttpClient,
+    HttpClientConfig,
+    Json,
+    apply_rrf_score_norm,
+    apply_rerank_score_norm,
+    iter_ndjson_parts,
+    rrf_merge,
+    sha256_file,
+)
+from .bm25_query import BM25Query
+from .dense_query import DenseQuery
+from .sparse_query import SparseQuery
+from .knowledge_graph_query import KnowledgeGraphQuery
+
+
+@dataclass
+class OpenSearchEngineConfig:
+    """OpenSearchEngine 默认配置项。"""
+
+    os_url: str
+    username: str
+    password: str
+    index: str = "kb_chunks"
+
+    request_timeout: int = 120
+
+    content_field: str = "content"
+    content_raw_field: str = "content_raw"
+    headings_field: str = "headings"
+
+    embedding_field: str = "embedding"
+    lexical_weights_field: str = "lexical_weights"
+    structure_weight_field: str = "structure_weight"
+    structure_missing: float = 0.1
+
+    bm25_topk: int = 200
+    dense_topk: int = 200
+    sparse_topk: int = 200
+    rrf_topk: int = 200
+    rerank_topk: int = 10
+
+    bm25_boost_content: float = 1.0
+    dense_expansion_ratio: float = 3.0
+    rrf_k: int = 60
+
+    bulk_max_bytes: int = 15 * 1024 * 1024
+    bulk_max_lines: int = 4000
+
+    # Knowledge Graph
+    enable_knowledge_graph: bool = True
+    kg_index_suffix: str = ".knowledge_graph"
+    kg_fail_mode: str = "continue"  # "continue" | "raise"
+
+    # graph query defaults
+    graph_hops: int = 2
+    graph_seed_flat_topk: int = 20
+    graph_seed_kg_docs_topk: int = 200
+    graph_edge_topk_per_hop: int = 400
+    graph_max_evidence_pairs: int = 800
+    graph_chunk_fetch_cap: int = 400
+
+    # runtime: KG index existence check cache
+    kg_exists_cache_ttl_s: int = 30
+
+
+class OpenSearchEngine:
+    """OpenSearch 知识库引擎（单 index + 可选 KG index）。"""
+
+    VERIFY_SSL: bool = False
+
+    _TOPLEVEL_FIELDS = {
+        "doc_id", "chunk_id", "source_path", "file_name",
+        "labels", "main_label", "structure_weight",
+        "page_start", "page_end", "refs", "headings",
+        "prev_chunk_id", "next_chunk_id",
+    }
+
+    def __init__(
+        self,
+        os_url: str,
+        username: str,
+        password: str,
+        index: str,
+        parser: Any,
+        embedder: Any,
+        reranker: Optional[Any] = None,
+        request_timeout: int = 120,
+        logger: Optional[logging.Logger] = None,
+        kg: Optional[TraditionalKnowledgeGraph] = None,
+        kg_cfg: Optional[TraditionalKGConfig] = None,
+        enable_knowledge_graph: Optional[bool] = None,
+    ) -> None:
+        self.cfg = OpenSearchEngineConfig(
+            os_url=os_url,
+            username=username,
+            password=password,
+            index=index,
+            request_timeout=int(request_timeout),
+        )
+        if enable_knowledge_graph is not None:
+            self.cfg.enable_knowledge_graph = bool(enable_knowledge_graph)
+
+        self.parser = parser
+        self.embedder = embedder
+        self.reranker = reranker
+        self._dsl = MetadataDSLParser(self._TOPLEVEL_FIELDS)
+
+        # parser/embedder 兼容注入（parser 若支持直接引用 engine 的 embedder/index，可在此绑定）
+        if hasattr(self.parser, "os_index"):
+            self.parser.os_index = self.cfg.index
+        if hasattr(self.parser, "embedder"):
+            self.parser.embedder = self.embedder
+
+        self._log = logger or logging.getLogger(self.__class__.__name__)
+        if not self._log.handlers:
+            logging.basicConfig(
+                level=logging.INFO,
+                format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            )
+
+        self.http = HttpClient(
+            HttpClientConfig(
+                os_url=self.cfg.os_url,
+                username=self.cfg.username,
+                password=self.cfg.password,
+                request_timeout=int(self.cfg.request_timeout),
+                verify_ssl=bool(self.VERIFY_SSL),
+            ),
+            logger=self._log,
+        )
+
+        # 重资源互斥锁：embedding / rerank / KG 抽取可能占用 GPU/大模型资源
+        self._embed_lock = threading.Lock()
+        self._rerank_lock = threading.Lock()
+        self._kg_lock = threading.Lock()
+
+        # KG 实例（可外部注入，便于复用/测试）
+        self.kg = None
+        if bool(self.cfg.enable_knowledge_graph):
+            self.kg = kg if kg is not None else TraditionalKnowledgeGraph(cfg=(kg_cfg or TraditionalKGConfig()))
+
+        # 查询模块
+        self.bm25_query = BM25Query(self.cfg, self.http)
+        self.dense_query = DenseQuery(self.cfg, self.http)
+        self.sparse_query = SparseQuery(self.cfg, self.http)
+        self.kg_query = KnowledgeGraphQuery(
+            cfg=self.cfg,
+            http=self.http,
+            dsl=self._dsl,
+            logger=self._log,
+            kg=self.kg,
+            kg_lock=self._kg_lock,
+        )
+
+    # ------------------------- basic -------------------------
+
+    def ping(self) -> bool:
+        """探活 OpenSearch：成功返回 True，否则 False。"""
+        try:
+            self.http.get("/")
+            return True
+        except Exception:
+            return False
+
+    def refresh(self) -> None:
+        """刷新 chunks 索引（_refresh）。"""
+        self.http.post(f"{self.cfg.index}/_refresh", {})
+
+    @property
+    def kg_index(self) -> str:
+        """KG 索引名：{index}{kg_index_suffix}。"""
+        return self.kg_query.kg_index
+
+    # ------------------------- metadata filter DSL -------------------------
+
+    @classmethod
+    def _field_to_es(cls, field: str) -> str:
+        """
+        将 DSL 字段映射为 OpenSearch 字段路径。
+        - 顶层字段：直接使用
+        - 其他字段：视为 metadata.<field>
+        """
+        f = str(field).strip()
+        if f in cls._TOPLEVEL_FIELDS:
+            return f
+        if f.startswith("metadata."):
+            return f
+        return f"metadata.{f}"
+
+    def _merge_filters(self, a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """合并两个 filter DSL（均不为空时用 bool.filter 组合）。"""
+        if a is None:
+            return b
+        if b is None:
+            return a
+        return {"bool": {"filter": [a, b]}}
+
+    # ------------------------- list / count -------------------------
+
+    def count(self, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None) -> int:
+        """
+        按 doc_id 统计文档数量（cardinality）。
+
+        Args:
+            metadata_filter: 元数据过滤 DSL（字符串或 dict）。
+
+        Returns:
+            去重后的 doc_id 数量。
+        """
+        filter_dsl = self._dsl.parse(metadata_filter)
+        body: Dict[str, Any] = {
+            "size": 0,
+            "aggs": {"doc_cnt": {"cardinality": {"field": "doc_id", "precision_threshold": 40000}}},
+        }
+        if filter_dsl is not None:
+            body["query"] = {"bool": {"filter": [filter_dsl]}}
+        resp = self.http.post(f"{self.cfg.index}/_search", body)
+        return int(resp.get("aggregations", {}).get("doc_cnt", {}).get("value", 0))
+
+    def list(self, metadata_filter: Optional[Union[str, Dict[str, Any]]] = None) -> List[Dict[str, str]]:
+        """
+        列出库中所有文档（按 doc_id 聚合）。
+
+        Args:
+            metadata_filter: 元数据过滤 DSL（字符串或 dict）。
+
+        Returns:
+            [{"doc_id": "...", "file_name": "...", "source_path": "..."}]
+        """
+        filter_dsl = self._dsl.parse(metadata_filter)
+
+        out: List[Dict[str, str]] = []
+        after: Optional[Dict[str, Any]] = None
+
+        while True:
+            comp: Dict[str, Any] = {
+                "size": 1000,
+                "sources": [{"doc_id": {"terms": {"field": "doc_id"}}}],
+            }
+            if after is not None:
+                comp["after"] = after
+
+            body: Dict[str, Any] = {
+                "size": 0,
+                "aggs": {
+                    "docs": {
+                        "composite": comp,
+                        "aggs": {"one": {"top_hits": {"size": 1, "_source": ["source_path", "file_name", "doc_id"]}}},
+                    }
+                },
+            }
+            if filter_dsl is not None:
+                body["query"] = {"bool": {"filter": [filter_dsl]}}
+
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            buckets = resp.get("aggregations", {}).get("docs", {}).get("buckets", []) or []
+            for b in buckets:
+                hit = (b.get("one", {}).get("hits", {}) or {}).get("hits", [])
+                if not hit:
+                    continue
+                src = hit[0].get("_source", {}) or {}
+
+                did = str(src.get("doc_id") or b.get("key", {}).get("doc_id") or "").strip()
+                sp = str(src.get("source_path") or "").strip()
+                fn = str(src.get("file_name") or "").strip()
+
+                if not did:
+                    raise RuntimeError("list(): missing doc_id in top_hits")
+                if not fn:
+                    raise RuntimeError(f"list(): missing file_name for doc_id={did}")
+
+                out.append({"doc_id": did, "file_name": fn, "source_path": sp})
+
+            after = resp.get("aggregations", {}).get("docs", {}).get("after_key")
+            if not after:
+                break
+
+        out.sort(key=lambda x: x.get("file_name", ""))
+        return out
+
+    def _doc_id_exists(self, doc_id: str) -> bool:
+        """判断指定 doc_id 是否存在于 chunks 索引。"""
+        body = {"size": 0, "query": {"term": {"doc_id": doc_id}}}
+        resp = self.http.post(f"{self.cfg.index}/_search", body)
+        return int(resp.get("hits", {}).get("total", {}).get("value", 0)) > 0
+
+    # ------------------------- delete / clear (sync kg) -------------------------
+
+    def delete(self, doc_ids: List[str]) -> List[bool]:
+        """
+        按 doc_id 删除文档（chunks + KG）。
+
+        Args:
+            doc_ids: doc_id 列表。
+
+        Returns:
+            每个 doc_id 的删除结果（True/False）。
+        """
+        results: List[bool] = []
+        for did in doc_ids:
+            did = str(did).strip()
+            if not did:
+                results.append(False)
+                continue
+
+            body = {"query": {"term": {"doc_id": did}}}
+            ok = False
+            try:
+                resp = self.http.post(f"{self.cfg.index}/_delete_by_query", body, timeout=int(self.cfg.request_timeout) * 2)
+                deleted = int(resp.get("deleted", 0))
+                ok = deleted > 0
+                self._log.info("删除 chunks doc_id=%s deleted=%s", did, deleted)
+            except Exception as e:
+                self._log.exception("删除 chunks 失败 doc_id=%s: %s", did, repr(e))
+                ok = False
+
+            if ok and bool(self.cfg.enable_knowledge_graph):
+                try:
+                    self.kg_query.delete_doc_ids([did])
+                    self._log.info("删除 KG doc_id=%s ok", did)
+                except Exception as e:
+                    self._log.exception("删除 KG 失败 doc_id=%s: %s", did, repr(e))
+                    if str(self.cfg.kg_fail_mode) == "raise":
+                        raise
+
+            results.append(ok)
+
+        self.refresh()
+        if bool(self.cfg.enable_knowledge_graph):
+            try:
+                if self.kg_query.available():
+                    self.http.post(f"{self.kg_index}/_refresh", {})
+            except Exception:
+                pass
+        return results
+
+    def clear(
+        self,
+        doc_ids: Optional[List[str]] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+    ) -> int:
+        """
+        清理 chunks（按 doc_ids 或 metadata_filter），并同步清理 KG（若启用且索引存在）。
+
+        Args:
+            doc_ids: 指定 doc_id 列表（可选）。
+            metadata_filter: 元数据过滤 DSL（可选）。
+
+        Returns:
+            chunks 实际删除条数（delete_by_query 的 deleted）。
+        """
+        dids = []
+        for x in (doc_ids or []):
+            s = str(x).strip()
+            if s:
+                dids.append(s)
+
+        filter_dsl = self._dsl.parse(metadata_filter)
+
+        if not dids and filter_dsl is None:
+            raise ValueError("clear: doc_ids 和 metadata_filter不能同时为空")
+
+        if dids and filter_dsl is not None:
+            body = {"query": {"bool": {"filter": [{"terms": {"doc_id": dids}}, filter_dsl]}}}
+        elif dids:
+            body = {"query": {"terms": {"doc_id": dids}}}
+        else:
+            body = {"query": {"bool": {"filter": [filter_dsl]}}}
+
+        resp = self.http.post(f"{self.cfg.index}/_delete_by_query", body, timeout=int(self.cfg.request_timeout) * 4)
+        deleted = int(resp.get("deleted", 0))
+        self._log.info("清理 chunks deleted=%s", deleted)
+        self.refresh()
+
+        if bool(self.cfg.enable_knowledge_graph):
+            try:
+                if not self.kg_query.available():
+                    self._log.warning("KG index 不存在，跳过 KG 清理 index=%s", self.kg_index)
+                else:
+                    if dids:
+                        self.kg_query.delete_doc_ids(dids)
+                    else:
+                        docs = self.list(metadata_filter=metadata_filter)
+                        kg_dids = [d["doc_id"] for d in docs if d.get("doc_id")]
+                        if kg_dids:
+                            self.kg_query.delete_doc_ids(kg_dids)
+                    self.http.post(f"{self.kg_index}/_refresh", {})
+            except Exception as e:
+                self._log.exception("清理 KG 失败: %s", repr(e))
+                if str(self.cfg.kg_fail_mode) == "raise":
+                    raise
+
+        return deleted
+
+    # ------------------------- upload -------------------------
+
+    def upload(self, data: List[Dict[str, Any]], replace: bool = True) -> List[Optional[str]]:
+        """
+        上传文件（解析切分 -> 向量化 -> bulk 入库），并可选同步维护 KG。
+
+        Args:
+            data: [{"file_path": "...", "metadata": {...}}, ...]
+            replace: doc_id 已存在时是否覆盖（覆盖会先删除旧数据再写入）
+
+        Returns:
+            每个输入 item 对应的 doc_id（失败或跳过返回 None）。
+        """
+        out: List[Optional[str]] = []
+
+        for item in data:
+            try:
+                file_path = str(item.get("file_path") or "").strip()
+                metadata = item.get("metadata") or {}
+                if not file_path:
+                    out.append(None)
+                    continue
+
+                pre_doc_id = None
+                try:
+                    p = Path(file_path)
+                    if p.exists() and p.is_file():
+                        pre_doc_id = sha256_file(p)
+                except Exception:
+                    pre_doc_id = None
+
+                if pre_doc_id and self._doc_id_exists(pre_doc_id):
+                    if not replace:
+                        self._log.info("跳过已存在文件 file=%s doc_id=%s", file_path, pre_doc_id)
+                        out.append(None)
+                        continue
+                    self._log.info("覆盖上传：先删除旧数据 file=%s doc_id=%s", file_path, pre_doc_id)
+                    self.delete([pre_doc_id])
+
+                self._log.info("解析开始 file=%s", file_path)
+                self.parser.parse(file_path, metadata=metadata)
+
+                doc_id = None
+                if getattr(self.parser, "records", None):
+                    try:
+                        doc_id = str(self.parser.records[0].doc_id)
+                    except Exception:
+                        doc_id = None
+
+                if not doc_id:
+                    fp = getattr(self.parser, "file_path", None)
+                    if fp:
+                        try:
+                            doc_id = sha256_file(Path(fp))
+                        except Exception:
+                            doc_id = None
+
+                if not doc_id:
+                    self._log.warning("解析结果缺少 doc_id file=%s", file_path)
+                    out.append(None)
+                    continue
+
+                if self._doc_id_exists(doc_id):
+                    if not replace:
+                        self._log.info("跳过已存在文件 file=%s doc_id=%s", file_path, doc_id)
+                        out.append(None)
+                        continue
+                    self._log.info("覆盖上传：删除旧数据 file=%s doc_id=%s", file_path, doc_id)
+                    self.delete([doc_id])
+
+                jsonl_path = str(self.parser.export_opensearch_json())
+                parts = list(iter_ndjson_parts(jsonl_path, int(self.cfg.bulk_max_bytes), int(self.cfg.bulk_max_lines)))
+                self._log.info("bulk 分包数=%d file=%s doc_id=%s", len(parts), file_path, doc_id)
+
+                headers = {"Content-Type": "application/x-ndjson"}
+                for i, part in enumerate(parts):
+                    r = self.http.request("POST", "_bulk", data=part, headers=headers, timeout=int(self.cfg.request_timeout) * 4)
+                    resp = r.json()
+                    if resp.get("errors"):
+                        raise RuntimeError(f"bulk 写入失败（part={i+1}）")
+                    self._log.info("bulk 完成 part=%d/%d file=%s", i + 1, len(parts), file_path)
+
+                self.refresh()
+
+                # KG 增量维护：从 chunks NDJSON 抽取并写入 KG 索引
+                if bool(self.cfg.enable_knowledge_graph):
+                    try:
+                        file_name = ""
+                        source_path = ""
+                        try:
+                            with Path(jsonl_path).open("r", encoding="utf-8") as f:
+                                for line in f:
+                                    s = (line or "").strip()
+                                    if not s:
+                                        continue
+                                    obj = None
+                                    try:
+                                        obj = json.loads(s)
+                                    except Exception:
+                                        continue
+                                    if "index" in obj and len(obj.keys()) == 1:
+                                        continue
+                                    if isinstance(obj, dict):
+                                        file_name = str(obj.get("file_name") or "").strip()
+                                        source_path = str(obj.get("source_path") or "").strip()
+                                        break
+                        except Exception:
+                            file_name = ""
+                            source_path = ""
+
+                        self.kg_query.ingest_from_bulk_ndjson(
+                            bulk_ndjson_path=jsonl_path,
+                            doc_id=doc_id,
+                            file_name=file_name,
+                            source_path=source_path,
+                        )
+                    except Exception as e:
+                        self._log.exception("KG ingest 失败 doc_id=%s: %s", doc_id, repr(e))
+                        if str(self.cfg.kg_fail_mode) == "raise":
+                            raise
+
+                out.append(doc_id)
+
+            except Exception as e:
+                self._log.exception("上传失败: %s", repr(e))
+                out.append(None)
+
+        return out
+
+    # ------------------------- source fields -------------------------
+
+    def _source_fields(self) -> List[str]:
+        """chunks 索引的默认 _source 字段白名单。"""
+        return [
+            "doc_id", "chunk_id", "source_path", "file_name",
+            "headings", "refs",
+            "labels", "main_label",
+            "structure_weight",
+            "content", "content_raw",
+            "metadata",
+            "page_start", "page_end",
+            "prev_chunk_id", "next_chunk_id",
+        ]
+
+    # ------------------------- flat retrieve lists -------------------------
+
+    def _flat_retrieve_lists(
+        self,
+        query_text: str,
+        bm25_topk: int,
+        dense_topk: int,
+        sparse_topk: int,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]],
+        doc_id_set: Optional[List[str]],
+        trace_id: str,
+    ) -> Tuple[List[Json], List[Json], List[Json]]:
+        """
+        执行 flat 的三路粗检索并返回三路有序结果列表。
+
+        Returns:
+            (bm25_hits, dense_hits, sparse_hits)
+        """
+        q = str(query_text or "").strip()
+        if not q:
+            return [], [], []
+
+        bm25_k = int(bm25_topk)
+        dense_k = int(dense_topk)
+        sparse_k = int(sparse_topk)
+
+        filter_dsl = self._dsl.parse(metadata_filter)
+
+        dids = None
+        if doc_id_set is not None:
+            dids = [str(x).strip() for x in doc_id_set if str(x).strip()]
+            if not dids:
+                return [], [], []
+        if dids is not None:
+            doc_filter = {"terms": {"doc_id": dids}}
+            filter_dsl = self._merge_filters(filter_dsl, doc_filter)
+
+        # embed（可能使用 GPU/模型资源，使用锁串行以避免资源冲突）
+        t0 = time.perf_counter()
+        with self._embed_lock:
+            dense_vecs, sparse_weights = self.embedder.encode_dense_and_sparse([q])
+        t1 = time.perf_counter()
+        self._log.info("[检索][trace=%s] flat.embed: %.2fms", trace_id, (t1 - t0) * 1000.0)
+
+        dense_vec = dense_vecs[0] if dense_vecs else []
+        sparse_w = sparse_weights[0] if sparse_weights else {}
+
+        src_fields = self._source_fields()
+
+        def _bm25_call() -> tuple[str, float, List[Json]]:
+            ms, hits = self.bm25_query.query(q, bm25_k, filter_dsl, src_fields)
+            return "bm25", ms, hits
+
+        def _dense_call() -> tuple[str, float, List[Json]]:
+            ms, hits = self.dense_query.query(dense_vec, dense_k, filter_dsl, src_fields)
+            hits = self.dense_query.post_process(hits, dense_k)
+            return "dense", ms, hits
+
+        def _sparse_call() -> tuple[str, float, List[Json]]:
+            ms, hits = self.sparse_query.query(sparse_w, sparse_k, filter_dsl, src_fields)
+            return "sparse", ms, hits
+
+        t_os0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            f_bm25 = ex.submit(_bm25_call)
+            f_dense = ex.submit(_dense_call)
+            f_sparse = ex.submit(_sparse_call)
+            results = [f_bm25.result(), f_dense.result(), f_sparse.result()]
+        t_os1 = time.perf_counter()
+
+        costs = {tag: ms for tag, ms, _ in results}
+        hits_map = {tag: h for tag, _, h in results}
+
+        self._log.info("[检索][trace=%s] flat.os.bm25: %.2fms", trace_id, float(costs.get("bm25", 0.0)))
+        self._log.info("[检索][trace=%s] flat.os.dense: %.2fms", trace_id, float(costs.get("dense", 0.0)))
+        self._log.info("[检索][trace=%s] flat.os.sparse: %.2fms", trace_id, float(costs.get("sparse", 0.0)))
+        self._log.info("[检索][trace=%s] flat.os.parallel: %.2fms", trace_id, (t_os1 - t_os0) * 1000.0)
+
+        return hits_map.get("bm25", []), hits_map.get("dense", []), hits_map.get("sparse", [])
+
+    def _finalize_from_lists(
+        self,
+        query_text: str,
+        ranked_lists: List[List[Json]],
+        lists_count: int,
+        rrf_topk: int,
+        rerank_topk: int,
+        trace_id: str,
+    ) -> List[Json]:
+        """
+        将多路有序列表融合为最终结果：
+        - RRF 融合
+        - 将 RRF 分数归一化写回 score/_score
+        - 如启用精排，则对融合结果做精排并将精排分数归一化写回 score/_score
+        """
+        fused = rrf_merge(ranked_lists, int(self.cfg.rrf_k), int(rrf_topk))
+        apply_rrf_score_norm(fused, lists_count=int(lists_count), rrf_k=int(self.cfg.rrf_k))
+
+        if self.reranker is None or int(rerank_topk) <= 0:
+            self._log.info("[检索][trace=%s] finalize: skip rerank, return=%d", trace_id, len(fused))
+            return fused
+
+        t0 = time.perf_counter()
+        with self._rerank_lock:
+            reranked = self.reranker.forward(str(query_text or ""), fused)
+        apply_rerank_score_norm(reranked)
+        t1 = time.perf_counter()
+        self._log.info(
+            "[检索][trace=%s] finalize.rerank: %.2fms return=%d",
+            trace_id, (t1 - t0) * 1000.0, min(len(reranked), int(rerank_topk))
+        )
+        return reranked[: int(rerank_topk)]
+
+    def _query_flat(
+        self,
+        query_text: str,
+        bm25_topk: Optional[int] = None,
+        dense_topk: Optional[int] = None,
+        sparse_topk: Optional[int] = None,
+        rrf_topk: Optional[int] = None,
+        rerank_topk: Optional[int] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        trace_id: Optional[str] = None,
+    ) -> List[Json]:
+        """flat 模式：三路并行粗检索 -> RRF ->（可选）精排。"""
+        q = str(query_text or "").strip()
+        if not q:
+            return []
+
+        trace_id = trace_id or hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+
+        bm25_k = int(self.cfg.bm25_topk if bm25_topk is None else bm25_topk)
+        dense_k = int(self.cfg.dense_topk if dense_topk is None else dense_topk)
+        sparse_k = int(self.cfg.sparse_topk if sparse_topk is None else sparse_topk)
+        rrf_k = int(self.cfg.rrf_topk if rrf_topk is None else rrf_topk)
+        rerank_k = int(self.cfg.rerank_topk if rerank_topk is None else rerank_topk)
+
+        self._log.info("[检索][trace=%s] mode=flat q=%s", trace_id, q)
+
+        bm25_hits, dense_hits, sparse_hits = self._flat_retrieve_lists(
+            query_text=q,
+            bm25_topk=bm25_k,
+            dense_topk=dense_k,
+            sparse_topk=sparse_k,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            trace_id=trace_id,
+        )
+
+        return self._finalize_from_lists(
+            query_text=q,
+            ranked_lists=[bm25_hits, dense_hits, sparse_hits],
+            lists_count=3,
+            rrf_topk=rrf_k,
+            rerank_topk=rerank_k,
+            trace_id=trace_id,
+        )
+
+    def _query_graph(
+        self,
+        query_text: str,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        graph_hops: Optional[int] = None,
+        seed_flat_topk: Optional[int] = None,
+        seed_kg_docs_topk: Optional[int] = None,
+        edge_topk_per_hop: Optional[int] = None,
+        max_pairs: Optional[int] = None,
+        chunk_fetch_cap: Optional[int] = None,
+        rerank_topk: Optional[int] = None,
+        trace_id: Optional[str] = None,
+    ) -> List[Json]:
+        """graph 模式：KG 候选生成 ->（可选）精排。"""
+        q = str(query_text or "").strip()
+        if not q:
+            return []
+        if not bool(self.cfg.enable_knowledge_graph) or self.kg is None:
+            return []
+
+        trace_id = trace_id or hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+        rerank_k = int(self.cfg.rerank_topk if rerank_topk is None else rerank_topk)
+
+        hits = self.kg_query.graph_candidates(
+            query_text=q,
+            source_fields=self._source_fields(),
+            seed_func=self._query_flat,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            graph_hops=graph_hops,
+            seed_flat_topk=seed_flat_topk,
+            seed_kg_docs_topk=seed_kg_docs_topk,
+            edge_topk_per_hop=edge_topk_per_hop,
+            max_pairs=max_pairs,
+            chunk_fetch_cap=chunk_fetch_cap,
+            trace_id=trace_id,
+        )
+        if not hits:
+            return []
+
+        if self.reranker is None or rerank_k <= 0:
+            return hits[: min(len(hits), int(self.cfg.rrf_topk))]
+
+        with self._rerank_lock:
+            reranked = self.reranker.forward(q, hits)
+        apply_rerank_score_norm(reranked)
+        return reranked[: rerank_k]
+
+    # ------------------------- public query(mode=...) -------------------------
+
+    def query(
+        self,
+        query_text: str,
+        bm25_topk: Optional[int] = None,
+        dense_topk: Optional[int] = None,
+        sparse_topk: Optional[int] = None,
+        rrf_topk: Optional[int] = None,
+        rerank_topk: Optional[int] = None,
+        metadata_filter: Optional[Union[str, Dict[str, Any]]] = None,
+        doc_id_set: Optional[List[str]] = None,
+        mode: str = "flat",
+        graph_hops: Optional[int] = None,
+        graph_seed_flat_topk: Optional[int] = None,
+        graph_seed_kg_docs_topk: Optional[int] = None,
+        graph_edge_topk_per_hop: Optional[int] = None,
+        graph_max_pairs: Optional[int] = None,
+        graph_chunk_fetch_cap: Optional[int] = None,
+        score_threshold: Optional[float] = None,
+    ) -> List[Json]:
+        """
+        统一检索入口。
+
+        Args:
+            query_text: 查询文本。
+            bm25_topk/dense_topk/sparse_topk: 各路粗检索 topk。
+            rrf_topk: RRF 融合后候选数量上限。
+            rerank_topk: 精排后返回数量上限；为 0 或 reranker=None 时跳过精排。
+            metadata_filter: 元数据过滤 DSL（字符串或 dict）。
+            doc_id_set: doc_id 白名单（可选）。
+            mode: "flat" | "graph" | "flat_graph"
+            graph_*: graph 模式参数（可选）。
+            score_threshold: 若不为 None，则过滤 _score < threshold 的结果。
+
+        Returns:
+            OpenSearch hits.hits 列表（每个元素为 hit 字典）。
+        """
+        mode = str(mode or "flat").strip().lower()
+        if mode not in ("flat", "graph", "flat_graph"):
+            raise ValueError('query: mode must be "flat" | "graph" | "flat_graph"')
+
+        thr: Optional[float] = None
+        if score_threshold is not None:
+            try:
+                thr = float(score_threshold)
+            except Exception:
+                thr = None
+            if thr is not None and thr < 0.0:
+                thr = 0.0
+
+        def _apply_threshold(hits: List[Json]) -> List[Json]:
+            if thr is None:
+                return hits
+            out: List[Json] = []
+            for h in hits or []:
+                v = h.get("_score", h.get("score", 0.0))
+                try:
+                    s = float(0.0 if v is None else v)
+                except Exception:
+                    s = 0.0
+                if s >= thr:
+                    out.append(h)
+            return out
+
+        trace_id = hex(int(time.time() * 1e6) & 0xFFFFFFF)[2:]
+
+        # graph/flat_graph 需要 KG 索引存在；否则应明确报错，避免调用侧误以为结果为空
+        if mode in ("graph", "flat_graph"):
+            if not (bool(self.cfg.enable_knowledge_graph) and self.kg is not None and self.kg_query.available()):
+                raise ValueError(
+                    f'当前索引未发现 Knowledge Graph 索引：{self.kg_index}。'
+                    f'该库仅支持 mode="flat"；如需 graph/flat_graph，请先 build 对应 KG 索引。'
+                )
+
+        if mode == "flat":
+            hits = self._query_flat(
+                query_text=query_text,
+                bm25_topk=bm25_topk,
+                dense_topk=dense_topk,
+                sparse_topk=sparse_topk,
+                rrf_topk=rrf_topk,
+                rerank_topk=rerank_topk,
+                metadata_filter=metadata_filter,
+                doc_id_set=doc_id_set,
+                trace_id=trace_id,
+            )
+            return _apply_threshold(hits)
+
+        if mode == "graph":
+            hits = self._query_graph(
+                query_text=query_text,
+                metadata_filter=metadata_filter,
+                doc_id_set=doc_id_set,
+                graph_hops=graph_hops,
+                seed_flat_topk=graph_seed_flat_topk,
+                seed_kg_docs_topk=graph_seed_kg_docs_topk,
+                edge_topk_per_hop=graph_edge_topk_per_hop,
+                max_pairs=graph_max_pairs,
+                chunk_fetch_cap=graph_chunk_fetch_cap,
+                rerank_topk=rerank_topk,
+                trace_id=trace_id,
+            )
+            return _apply_threshold(hits)
+
+        # flat_graph：BM25/Dense/Sparse 三路并行 + Graph 候选，四路做 RRF 融合
+        q = str(query_text or "").strip()
+        if not q:
+            return []
+
+        bm25_k = int(self.cfg.bm25_topk if bm25_topk is None else bm25_topk)
+        dense_k = int(self.cfg.dense_topk if dense_topk is None else dense_topk)
+        sparse_k = int(self.cfg.sparse_topk if sparse_topk is None else sparse_topk)
+        rrf_k_val = int(self.cfg.rrf_topk if rrf_topk is None else rrf_topk)
+        rerank_k_val = int(self.cfg.rerank_topk if rerank_topk is None else rerank_topk)
+
+        bm25_hits, dense_hits, sparse_hits = self._flat_retrieve_lists(
+            query_text=q,
+            bm25_topk=bm25_k,
+            dense_topk=dense_k,
+            sparse_topk=sparse_k,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            trace_id=trace_id + "fg.flat",
+        )
+
+        graph_hits = self.kg_query.graph_candidates(
+            query_text=q,
+            source_fields=self._source_fields(),
+            seed_func=self._query_flat,
+            metadata_filter=metadata_filter,
+            doc_id_set=doc_id_set,
+            graph_hops=graph_hops,
+            seed_flat_topk=graph_seed_flat_topk,
+            seed_kg_docs_topk=graph_seed_kg_docs_topk,
+            edge_topk_per_hop=graph_edge_topk_per_hop,
+            max_pairs=graph_max_pairs,
+            chunk_fetch_cap=graph_chunk_fetch_cap,
+            trace_id=trace_id + "fg.graph",
+        )
+
+        fused = rrf_merge([bm25_hits, dense_hits, sparse_hits, graph_hits], int(self.cfg.rrf_k), int(rrf_k_val))
+        apply_rrf_score_norm(fused, lists_count=4, rrf_k=int(self.cfg.rrf_k))
+
+        if self.reranker is None or rerank_k_val <= 0:
+            return _apply_threshold(fused)
+
+        with self._rerank_lock:
+            reranked = self.reranker.forward(q, fused)
+        apply_rerank_score_norm(reranked)
+        return _apply_threshold(reranked[: int(rerank_k_val)])
+
+    # -------------------- chunks / outline / pages / window / metadata --------------------
+    # 以下接口保持对外行为稳定，仅补充必要说明。
+
+    def chunks(self, doc_id: str, begin_id: int = 0, end_id: int = 0) -> List[Json]:
+        """
+        按 chunk_id 范围获取指定文档的 chunks。
+
+        Args:
+            doc_id: 文档 doc_id
+            begin_id/end_id: chunk_id 范围（闭区间）。若两者都为 0，则默认 [0, 99]。
+
+        Returns:
+            chunks hits.hits 列表，按 chunk_id 升序。
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return []
+
+        b = int(begin_id)
+        e = int(end_id)
+        if b == 0 and e == 0:
+            b, e = 0, 99
+        if e < b:
+            b, e = e, b
+
+        out: List[Json] = []
+        search_after = None
+        while True:
+            body: Dict[str, Any] = {
+                "size": 1000,
+                "query": {"bool": {"filter": [{"term": {"doc_id": did}}, {"range": {"chunk_id": {"gte": b, "lte": e}}}]}},
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+                "_source": True,
+            }
+            if search_after is not None:
+                body["search_after"] = search_after
+
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            hits = (resp.get("hits", {}) or {}).get("hits", []) or []
+            if not hits:
+                break
+            out.extend(hits)
+            search_after = hits[-1].get("sort")
+            if len(hits) < 1000:
+                break
+        return out
+
+    def chunk_amount(self, doc_id: str) -> int:
+        """
+        返回指定 doc_id 的 chunk 数量。
+
+        Returns:
+            hits.total.value
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return 0
+        body: Dict[str, Any] = {"size": 0, "track_total_hits": True, "query": {"term": {"doc_id": did}}}
+        resp = self.http.post(f"{self.cfg.index}/_search", body)
+        return int((resp.get("hits", {}) or {}).get("total", {}).get("value", 0))
+
+    def outline(self, doc_id: str) -> List[Json]:
+        """
+        返回文档目录相关 chunks。
+
+        约定：
+        - main_label 或 labels 命中 "DOCUMENT_INDEX" 的 chunk 视为目录/索引片段。
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return []
+        out: List[Json] = []
+        search_after = None
+        while True:
+            body: Dict[str, Any] = {
+                "size": 1000,
+                "query": {
+                    "bool": {
+                        "filter": [{"term": {"doc_id": did}}],
+                        "should": [{"term": {"main_label": "DOCUMENT_INDEX"}}, {"term": {"labels": "DOCUMENT_INDEX"}}],
+                        "minimum_should_match": 1,
+                    }
+                },
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+                "_source": True,
+            }
+            if search_after is not None:
+                body["search_after"] = search_after
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            hits = (resp.get("hits", {}) or {}).get("hits", []) or []
+            if not hits:
+                break
+            out.extend(hits)
+            search_after = hits[-1].get("sort")
+            if len(hits) < 1000:
+                break
+        return out
+
+    def pages(self, doc_id: str, begin: int, end: int) -> List[Json]:
+        """
+        按页码范围获取 chunks（需要 page_start/page_end 字段）。
+
+        Args:
+            doc_id: 文档 doc_id
+            begin/end: 页码范围（闭区间）
+
+        Returns:
+            命中 chunks hits.hits 列表（按 chunk_id 升序）。
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return []
+
+        begin_i = int(begin)
+        end_i = int(end)
+        if end_i < begin_i:
+            begin_i, end_i = end_i, begin_i
+
+        exists_body: Dict[str, Any] = {
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"term": {"doc_id": did}},
+                        {"exists": {"field": "page_start"}},
+                        {"exists": {"field": "page_end"}},
+                    ]
+                }
+            },
+        }
+        exists_resp = self.http.post(f"{self.cfg.index}/_search", exists_body)
+        total = ((exists_resp.get("hits") or {}).get("total") or {}).get("value")
+        if not isinstance(total, int) or total <= 0:
+            self._log.warning("pages(): 缺少页码字段 doc_id=%s", did)
+            return []
+
+        out: List[Json] = []
+        search_after = None
+        while True:
+            body: Dict[str, Any] = {
+                "size": 1000,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            {"term": {"doc_id": did}},
+                            {"range": {"page_end": {"gte": begin_i}}},
+                            {"range": {"page_start": {"lte": end_i}}},
+                        ]
+                    }
+                },
+                "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+                "_source": True,
+            }
+            if search_after is not None:
+                body["search_after"] = search_after
+            resp = self.http.post(f"{self.cfg.index}/_search", body)
+            hits = (resp.get("hits", {}) or {}).get("hits", []) or []
+            if not hits:
+                break
+            out.extend(hits)
+            search_after = hits[-1].get("sort")
+            if len(hits) < 1000:
+                break
+        return out
+
+    def chunk_window(self, doc_id: str, chunk_id: int, max_prev: int = 5, max_next: int = 5) -> List[Json]:
+        """
+        获取指定 chunk_id 的邻域窗口。
+
+        Args:
+            doc_id: 文档 doc_id
+            chunk_id: 中心 chunk_id
+            max_prev: 向前窗口大小
+            max_next: 向后窗口大小
+
+        Returns:
+            邻域 chunks hits.hits（按 chunk_id 升序）。
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return []
+
+        cid = int(chunk_id)
+        prev_n = max(0, int(max_prev))
+        next_n = max(0, int(max_next))
+
+        left_id = max(0, cid - prev_n)
+        right_id = cid + next_n
+
+        body: Dict[str, Any] = {
+            "size": int(prev_n + next_n + 64),
+            "query": {"bool": {"filter": [{"term": {"doc_id": did}}, {"range": {"chunk_id": {"gte": left_id, "lte": right_id}}}]}},
+            "sort": [{"chunk_id": "asc"}, {"_id": "asc"}],
+            "_source": True,
+        }
+        resp = self.http.post(f"{self.cfg.index}/_search", body)
+        return (resp.get("hits", {}) or {}).get("hits", []) or []
+
+    def metadata(self, doc_id: str) -> Dict[str, Any]:
+        """
+        获取指定 doc_id 的 metadata。
+
+        Returns:
+            metadata dict；若不存在返回 {}。
+        """
+        did = str(doc_id or "").strip()
+        if not did:
+            return {}
+        body: Dict[str, Any] = {
+            "size": 1,
+            "_source": ["doc_id", "source_path", "file_name", "metadata"],
+            "query": {"term": {"doc_id": did}},
+        }
+        resp = self.http.post(f"{self.cfg.index}/_search", body)
+        hits = (resp.get("hits", {}) or {}).get("hits", []) or []
+        if not hits:
+            return {}
+        src = hits[0].get("_source", {}) or {}
+        meta = src.get("metadata") or {}
+        return meta if isinstance(meta, dict) else {}
+
+    def update_metadata(self, doc_id: str, metadata: Dict[str, Any]) -> bool:
+        """
+        更新指定 doc_id 的 metadata（键级别覆盖写入）。
+
+        Args:
+            doc_id: 文档 doc_id
+            metadata: 需要写入/覆盖的键值对
+
+        Returns:
+            updated > 0 则 True，否则 False。
+        """
+        if not isinstance(metadata, dict) or not metadata:
+            return False
+        did = str(doc_id or "").strip()
+        if not did:
+            return False
+
+        script = (
+            "if (ctx._source.metadata == null) { ctx._source.metadata = new HashMap(); } "
+            "for (entry in params.meta.entrySet()) { ctx._source.metadata[entry.getKey()] = entry.getValue(); }"
+        )
+        body = {
+            "query": {"term": {"doc_id": did}},
+            "script": {"source": script, "lang": "painless", "params": {"meta": metadata}},
+        }
+        resp = self.http.post(f"{self.cfg.index}/_update_by_query", body, timeout=int(self.cfg.request_timeout) * 4)
+        updated = int(resp.get("updated", 0))
+        self._log.info("更新 metadata doc_id=%s updated=%s", did, updated)
+        self.refresh()
+        return updated > 0
+
+    # -------------------- build / delete_index --------------------
+    # 这两个 staticmethod 主要用于索引生命周期管理，保持为纯 HTTP 调用，便于脚本化使用。
+
+    @staticmethod
+    def build(
+        os_url: str,
+        username: str,
+        password: str,
+        index: str = "kb_chunks",
+        shards: int = 3,
+        replicas: int = 0,
+        embedding_dim: int = 1024,
+        request_timeout: int = 120,
+        build_knowledge_graph: bool = True,
+        kg_index_suffix: str = ".knowledge_graph",
+        kg_shards: Optional[int] = None,
+        kg_replicas: Optional[int] = None,
+    ) -> dict:
+        sess = requests.Session()
+        sess.auth = (username, password)
+
+        def _put(name: str, body: Dict[str, Any]) -> Tuple[bool, str, int, str]:
+            url = os_url.rstrip("/") + "/" + name.lstrip("/")
+            try:
+                r = sess.put(url, json=body, timeout=int(request_timeout), verify=bool(OpenSearchEngine.VERIFY_SSL))
+            except Exception as e:
+                return False, repr(e), -1, ""
+            txt = (r.text or "")[:5000]
+            if r.status_code >= 400:
+                return False, f"PUT {url} -> {r.status_code}", int(r.status_code), txt
+            return True, "", int(r.status_code), txt
+
+        base_url = os_url.rstrip("/") + "/" + index.lstrip("/")
+        body = {
+            "settings": {
+                "index": {"knn": True, "number_of_shards": int(shards), "number_of_replicas": int(replicas)}
+            },
+            "mappings": {
+                "dynamic": True,
+                "dynamic_templates": [
+                    {"metadata_as_keyword": {"path_match": "metadata.*", "mapping": {"type": "keyword", "ignore_above": 256}}}
+                ],
+                "properties": {
+                    "doc_id": {"type": "keyword"},
+                    "chunk_id": {"type": "integer"},
+                    "source_path": {"type": "keyword", "ignore_above": 2048},
+                    "file_name": {"type": "keyword", "ignore_above": 512},
+                    "labels": {"type": "keyword"},
+                    "main_label": {"type": "keyword"},
+                    "structure_weight": {"type": "float"},
+                    "page_start": {"type": "integer"},
+                    "page_end": {"type": "integer"},
+                    "headings": {"type": "text", "analyzer": "smartcn", "search_analyzer": "smartcn"},
+                    "refs": {"type": "keyword"},
+                    "metadata": {"type": "object", "dynamic": True},
+                    "content_raw": {"type": "text", "analyzer": "smartcn", "search_analyzer": "smartcn"},
+                    "content": {"type": "text", "analyzer": "smartcn", "search_analyzer": "smartcn"},
+                    "embedding": {"type": "knn_vector", "dimension": int(embedding_dim)},
+                    "lexical_weights": {"type": "rank_features"},
+                    "prev_chunk_id": {"type": "integer"},
+                    "next_chunk_id": {"type": "integer"},
+                },
+            },
+        }
+
+        ok, msg, sc, resp_txt = _put(index, body)
+        if not ok:
+            return {"success": False, "message": msg, "status_code": sc if sc >= 0 else None, "response": resp_txt or None}
+
+        if not build_knowledge_graph:
+            return {"success": True, "message": None, "status_code": sc, "response": resp_txt}
+
+        kg_index = f"{index}{kg_index_suffix}"
+        kg_body = {
+            "settings": {
+                "index": {
+                    "number_of_shards": int(shards if kg_shards is None else kg_shards),
+                    "number_of_replicas": int(replicas if kg_replicas is None else kg_replicas),
+                }
+            },
+            "mappings": {
+                "dynamic": False,
+                "properties": {
+                    "doc_type": {"type": "keyword"},
+                    "doc_id": {"type": "keyword"},
+                    "file_name": {"type": "keyword", "ignore_above": 512},
+                    "source_path": {"type": "keyword", "ignore_above": 2048},
+                    "chunk_id": {"type": "integer"},
+                    "entity_type": {"type": "keyword"},
+                    "text": {"type": "text", "analyzer": "smartcn", "search_analyzer": "smartcn"},
+                    "canonical_id": {"type": "keyword"},
+                    "start": {"type": "integer"},
+                    "end": {"type": "integer"},
+                    "confidence": {"type": "float"},
+                    "head": {"type": "keyword"},
+                    "rel": {"type": "keyword"},
+                    "tail": {"type": "keyword"},
+                    "weight": {"type": "float"},
+                    "evidence_text": {"type": "text", "analyzer": "smartcn", "search_analyzer": "smartcn"},
+                }
+            },
+        }
+
+        ok2, msg2, sc2, resp_txt2 = _put(kg_index, kg_body)
+        if not ok2:
+            return {"success": False, "message": msg2, "status_code": sc2 if sc2 >= 0 else None, "response": resp_txt2 or None}
+
+        return {
+            "success": True,
+            "message": None,
+            "status_code": sc,
+            "response": f"chunks={base_url} ok; kg={os_url.rstrip('/')+'/'+kg_index} ok",
+        }
+
+    @staticmethod
+    def delete_index(
+        os_url: str,
+        username: str,
+        password: str,
+        index: str = "kb_chunks",
+        request_timeout: int = 120,
+        delete_knowledge_graph: bool = True,
+        kg_index_suffix: str = ".knowledge_graph",
+    ) -> dict:
+        sess = requests.Session()
+        sess.auth = (username, password)
+
+        def _delete(name: str) -> Tuple[bool, str, Optional[int], Optional[str]]:
+            url = os_url.rstrip("/") + "/" + name.lstrip("/")
+            try:
+                r = sess.delete(url, timeout=int(request_timeout), verify=bool(OpenSearchEngine.VERIFY_SSL))
+            except Exception as e:
+                return False, repr(e), None, None
+            txt = (r.text or "")[:5000]
+            if r.status_code >= 400:
+                if int(r.status_code) == 404:
+                    return True, None, int(r.status_code), txt
+                return False, f"DELETE {url} -> {r.status_code}", int(r.status_code), txt
+            return True, None, int(r.status_code), txt
+
+        ok, msg, sc, txt = _delete(index)
+        if not ok:
+            return {"success": False, "message": msg, "status_code": sc, "response": txt}
+
+        if delete_knowledge_graph:
+            kg_index = f"{index}{kg_index_suffix}"
+            ok2, msg2, sc2, txt2 = _delete(kg_index)
+            if not ok2:
+                return {"success": False, "message": msg2, "status_code": sc2, "response": txt2}
+
+        return {"success": True, "message": None, "status_code": sc, "response": txt}

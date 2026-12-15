@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .core_rule_contract import CoreQualityRule
-from .model import Finding, ScanReport
+from .model import Finding, ScanReport, native_cpp_baseline_unknown
+from .semantic_review import is_unresolved_quality_candidate
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +143,8 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
             ):
                 continue
             current_counts[finding.severity] += 1
+            if is_unresolved_quality_candidate(finding):
+                continue
             current_findings[finding.fingerprint] = finding
         report.quality_count_deltas = {
             severity: current_counts[severity] - baseline.summary[severity]
@@ -153,9 +156,12 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
         rank = {"warning": 1, "error": 2, "critical": 3}
         for fingerprint, finding in current_findings.items():
             previous = baseline.finding_severities.get(fingerprint)
-            if previous is None:
+            if previous is None and not native_cpp_baseline_unknown(finding, baseline):
                 introduced.append(finding)
-            elif rank[finding.severity] > rank[previous]:
+            elif previous is not None and (
+                rank[finding.severity] > rank[previous]
+                or baseline.nesting_increased(finding)
+            ):
                 worsened.append((finding, previous))
         if all((not introduced, not worsened)):
             return []
@@ -171,9 +177,7 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
             count = introduced_counts[severity]
             upgraded = worsened_counts[severity]
             if any((count, upgraded)):
-                detail_parts.append(
-                    f"{severity.upper()} 新增 {count}、升级至该档 {upgraded}"
-                )
+                detail_parts.append(f"{severity.upper()} 新增 {count}、恶化 {upgraded}")
         new_findings.append(
             Finding(
                 code="QG179",
@@ -184,7 +188,7 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
                 column=1,
                 symbol="repository.quality_fingerprint_regression",
                 message=(
-                    f"相对 Git 基线 `{baseline.revision}` 检测到不可抵消的新增或升级问题："
+                    f"相对 Git 基线 `{baseline.revision}` 检测到不可抵消的新增或恶化问题："
                     + "；".join(detail_parts)
                     + "。历史债务减少不抵消本轮回归。"
                 ),
@@ -217,6 +221,18 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
                             "code": finding.code,
                             "baseline_severity": previous,
                             "current_severity": finding.severity,
+                            **(
+                                {
+                                    "baseline_max_nesting": baseline.nesting_by_fingerprint[
+                                        finding.fingerprint
+                                    ],
+                                    "current_max_nesting": finding.evidence[
+                                        "max_nesting"
+                                    ],
+                                }
+                                if baseline.nesting_increased(finding)
+                                else {}
+                            ),
                             "path": finding.path,
                             "line": finding.line,
                             "symbol": finding.symbol,

@@ -1,0 +1,46 @@
+[package]
+name = "rqg-graph"
+version = "0.22.7"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = ["flow"]
+flow = ["dep:brokk-bifrost-flow", "dep:brokk-bifrost-python"]
+
+[dependencies]
+brokk-bifrost-analysis = { path = "crates/bifrost-analysis", version = "=0.15.2" }
+brokk-bifrost-core = { path = "crates/bifrost-core", version = "=0.15.2" }
+brokk-bifrost-tools = { path = "crates/bifrost-tools", version = "=0.15.2" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+sha2 = "0.11"
+brokk-bifrost-flow = { path = "crates/bifrost-flow", version = "=0.15.2", optional = true }
+brokk-bifrost-python = { path = "crates/bifrost-python", version = "=0.15.2", optional = true }
+brokk-bifrost-cpp-analysis = { path = "crates/bifrost-cpp-analysis", version = "=0.15.2" }
+brokk-bifrost-csharp-analysis = { path = "crates/bifrost-csharp-analysis", version = "=0.15.2" }
+brokk-bifrost-go-analysis = { path = "crates/bifrost-go-analysis", version = "=0.15.2" }
+brokk-bifrost-js-ts-analysis = { path = "crates/bifrost-js-ts-analysis", version = "=0.15.2" }
+brokk-bifrost-jvm-analysis = { path = "crates/bifrost-jvm-analysis", version = "=0.15.2" }
+brokk-bifrost-php-analysis = { path = "crates/bifrost-php-analysis", version = "=0.15.2" }
+brokk-bifrost-python-analysis = { path = "crates/bifrost-python-analysis", version = "=0.15.2" }
+brokk-bifrost-ruby-analysis = { path = "crates/bifrost-ruby-analysis", version = "=0.15.2" }
+brokk-bifrost-rust-analysis = { path = "crates/bifrost-rust-analysis", version = "=0.15.2" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.measure]
+inherits = "release"
+opt-level = 1
+lto = false
+strip = "debuginfo"

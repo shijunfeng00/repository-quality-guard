@@ -1,0 +1,2 @@
+def operation():
+    'ABC'.lower()

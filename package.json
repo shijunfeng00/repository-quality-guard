@@ -1,0 +1,14 @@
+{
+  "name": "repository-quality-guard-bootstrap",
+  "version": "0.22.7",
+  "private": true,
+  "bin": {
+    "rqg-bootstrap": "bootstrap/install.cjs"
+  },
+  "files": [
+    "bootstrap/install.cjs"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

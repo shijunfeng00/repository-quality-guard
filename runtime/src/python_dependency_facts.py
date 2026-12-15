@@ -94,6 +94,23 @@ class StaticPythonDependencyResolver:
         self._class_cache[qualified_name] = result
         return result
 
+    def resolve_direct_function(self, qualified_name: str) -> tuple[Path, int] | None:
+        """读取已知外部函数的直接源码或 stub 声明，不导入依赖。"""
+        module, _, name = qualified_name.rpartition(".")
+        loaded = self._load_module(module)
+        if loaded is None:
+            return None
+        source, tree, _ = loaded
+        declarations = [
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == name
+        ]
+        if not declarations:
+            return None
+        return source, declarations[-1].lineno
+
     def _resolve_class(
         self,
         qualified_name: str,

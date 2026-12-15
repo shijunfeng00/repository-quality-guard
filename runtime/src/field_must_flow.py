@@ -8,9 +8,12 @@ proof; unproven state is UNKNOWN, never an inferred missing field or BLOCKER.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
+from collections import defaultdict
+from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
+from .local_material import source_fact_partitions
 from .topology_facts import (
     FieldInitializationFact,
     InstanceFieldAccessFact,
@@ -18,34 +21,48 @@ from .topology_facts import (
 )
 
 
+@dataclass(slots=True, frozen=True)
+class _FieldState:
+    """记录已赋值见证及其独立的有界值域。"""
+
+    lines: frozenset[int]
+    value_domain: str = "UNKNOWN"
+
+
 @dataclass(slots=True)
 class _Flow:
     """One method's finite source-located field transfer domain."""
 
     facts: dict[tuple[int, int, str], InstanceFieldAccessFact]
-    observed: dict[tuple[int, int, str], tuple[str, tuple[int, ...]]]
-    normal_exits: list[dict[str, frozenset[int]]]
+    observed: dict[tuple[int, int, str], tuple[str, tuple[int, ...], str]]
+    normal_exits: list[dict[str, _FieldState]]
     receiver: str
     reachable_names: frozenset[str] = frozenset()
     external_names: frozenset[str] = frozenset()
     escaped: bool = False
+    value_domain_enabled: bool = False
 
     def _carries_receiver(self, expr: ast.AST) -> bool:
         """Trace actual returned values, not receiver subexpressions of a read."""
         return _originates_from_receiver(expr, self.reachable_names)
 
-    def _read(self, node: ast.Attribute, state: dict[str, frozenset[int]]) -> None:
+    def _read(self, node: ast.Attribute, state: dict[str, _FieldState]) -> None:
         """Record an attribute read against the current definitely-initialized field state."""
         key = (node.lineno, node.col_offset + 1, "READ")
         if key in self.facts:
             if node.attr in state and not self.escaped:
-                self.observed[key] = ("MUST_AT_READ", tuple(sorted(state[node.attr])))
+                witness = state[node.attr]
+                self.observed[key] = (
+                    "MUST_AT_READ",
+                    tuple(sorted(witness.lines)),
+                    witness.value_domain,
+                )
             else:
-                self.observed.setdefault(key, ("UNKNOWN", ()))
+                self.observed.setdefault(key, ("UNKNOWN", (), "UNKNOWN"))
 
     def _expression(
-        self, expr: ast.AST, state: dict[str, frozenset[int]]
-    ) -> dict[str, frozenset[int]]:
+        self, expr: ast.AST, state: dict[str, _FieldState]
+    ) -> dict[str, _FieldState]:
         """Any call/await/unknown effect kills field-state proofs, not the reads."""
         for part in ast.walk(expr):
             if (
@@ -78,18 +95,17 @@ class _Flow:
             ):
                 # Deferred or nested lexical execution is not a read on this path.
                 continue
-            if (
-                isinstance(part, ast.Attribute)
-                and isinstance(part.value, ast.Name)
-                and part.value.id == self.receiver
-                and isinstance(part.ctx, ast.Load)
-            ):
+            if isinstance(part, ast.Attribute) and isinstance(part.ctx, ast.Load):
                 self._read(part, state)
             stack.extend(ast.iter_child_nodes(part))
         return state
 
     def _target(
-        self, target: ast.AST, state: dict[str, frozenset[int]], action: str
+        self,
+        target: ast.AST,
+        state: dict[str, _FieldState],
+        action: str,
+        value_domain: str = "UNKNOWN",
     ) -> None:
         """Transfer definite assignment or invalidation facts for one assignment target."""
         if isinstance(target, (ast.Tuple, ast.List)):
@@ -97,15 +113,14 @@ class _Flow:
                 self._target(part, state, action)
         elif (
             isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == self.receiver
+            and (target.lineno, target.col_offset + 1, action) in self.facts
         ):
-            key = (target.lineno, target.col_offset + 1, action)
-            if key in self.facts:
-                if action == "WRITE":
-                    state[target.attr] = frozenset((target.lineno,))
-                elif action == "DELETE":
-                    state.pop(target.attr, None)
+            if action == "WRITE":
+                state[target.attr] = _FieldState(
+                    frozenset((target.lineno,)), value_domain
+                )
+            elif action == "DELETE":
+                state.pop(target.attr, None)
         else:
             # Unknown receiver aliases or arbitrary subscripts can mutate fields.
             if isinstance(target, (ast.Attribute, ast.Subscript)):
@@ -113,8 +128,8 @@ class _Flow:
 
     @staticmethod
     def join(
-        states: list[dict[str, frozenset[int]]],
-    ) -> dict[str, frozenset[int]] | None:
+        states: list[dict[str, _FieldState]],
+    ) -> dict[str, _FieldState] | None:
         """Intersect definitely initialized fields across reachable normal exits.
 
         Args:
@@ -129,18 +144,29 @@ class _Flow:
         for state in states[1:]:
             common.intersection_update(state)
         # Multiple normal branches may each assign; retain all actual witness lines.
-        return {
-            key: frozenset().union(*(item[key] for item in states)) for key in common
-        }
+        merged = {}
+        for key in common:
+            witnesses = [state[key] for state in states]
+            domains = {witness.value_domain for witness in witnesses}
+            if len(domains) == 1:
+                domain = next(iter(domains))
+            elif "UNKNOWN" in domains:
+                domain = "UNKNOWN"
+            else:
+                domain = "MAYBE"
+            merged[key] = _FieldState(
+                frozenset().union(*(witness.lines for witness in witnesses)), domain
+            )
+        return merged
 
     def statements(
-        self, body: list[ast.stmt], incoming: dict[str, frozenset[int]] | None
-    ) -> dict[str, frozenset[int]] | None:
+        self, body: list[ast.stmt], incoming: dict[str, _FieldState] | None
+    ) -> dict[str, _FieldState] | None:
         """Propagate field-state witnesses through the supported statements and joins.
 
         Args:
             body: Ordered authored statements in the current lexical owner.
-            incoming: dict[str, frozenset[int]] | None input used by the statements analysis.
+            incoming: dict[str, _FieldState] | None input used by the statements analysis.
 
         Returns:
             Conservatively updated field state for normal exits of the supported statements.
@@ -167,6 +193,10 @@ class _Flow:
                 targets = (
                     stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 )
+                domain = "UNKNOWN"
+                if self.value_domain_enabled:
+                    if isinstance(stmt.value, ast.Constant):
+                        domain = "NONE" if stmt.value.value is None else "NON_NONE"
                 for target in targets:
                     if self._carries_receiver(stmt.value) and (
                         isinstance(target, (ast.Attribute, ast.Subscript))
@@ -176,7 +206,7 @@ class _Flow:
                     ):
                         self.escaped = True
                         state.clear()
-                    self._target(target, state, "WRITE")
+                    self._target(target, state, "WRITE", domain)
             elif isinstance(stmt, ast.Delete):
                 for target in stmt.targets:
                     self._target(target, state, "DELETE")
@@ -184,14 +214,12 @@ class _Flow:
                 state = self._expression(stmt.value, state)
                 if (
                     isinstance(stmt.target, ast.Attribute)
-                    and isinstance(stmt.target.value, ast.Name)
-                    and stmt.target.value.id == self.receiver
                     and (stmt.target.lineno, stmt.target.col_offset + 1, "READ_WRITE")
                     in self.facts
                 ):
                     # AugAssign reads before it writes and may call __iadd__.
                     state = {}
-                    state[stmt.target.attr] = frozenset((stmt.lineno,))
+                    state[stmt.target.attr] = _FieldState(frozenset((stmt.lineno,)))
                 else:
                     state = {}
             elif isinstance(stmt, ast.Return):
@@ -414,8 +442,10 @@ def _cross_method_invalidations(
     return invalidated, may_escape
 
 
-def field_initialization_facts(
-    snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopology
+def _evaluate_field_initialization_facts(
+    snapshot: RepositoryAnalysisSnapshot,
+    topology: RepositoryTopology,
+    selected_paths: set[str],
 ) -> tuple[FieldInitializationFact, ...]:
     """Certify definite field initialization only on supported constructor and method paths.
 
@@ -442,6 +472,8 @@ def field_initialization_facts(
     }
     results: list[FieldInitializationFact] = []
     for path in snapshot.paths:
+        if path not in selected_paths:
+            continue
         tree = snapshot.units[path].tree
         if tree is None:
             continue
@@ -458,7 +490,39 @@ def field_initialization_facts(
                 and not fn.decorator_list
                 and fn.args.posonlyargs + fn.args.args
             ]
-            exits: dict[str, frozenset[int]] = {}
+            # 值域仅限普通源码类；类级赋值、描述符、动态属性协议及外部继承
+            # 都可能改变属性写读语义。既有初始化见证仍使用原合同。
+            value_domain_enabled = (
+                owner.symbol_id in closed
+                and not cls.decorator_list
+                and not cls.keywords
+                and all(
+                    isinstance(
+                        statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass)
+                    )
+                    and (
+                        not isinstance(
+                            statement, (ast.FunctionDef, ast.AsyncFunctionDef)
+                        )
+                        or (
+                            not statement.decorator_list
+                            and statement.name
+                            not in {
+                                "__getattr__",
+                                "__getattribute__",
+                                "__setattr__",
+                                "__delattr__",
+                                "__new__",
+                            }
+                        )
+                    )
+                    or isinstance(statement, ast.Expr)
+                    and isinstance(statement.value, ast.Constant)
+                    and isinstance(statement.value.value, str)
+                    for statement in cls.body
+                )
+            )
+            exits: dict[str, _FieldState] = {}
             init = next((fn for fn in methods_in_class if fn.name == "__init__"), None)
             if (
                 init is not None
@@ -481,6 +545,7 @@ def field_initialization_facts(
                     receiver,
                     reachable,
                     external,
+                    value_domain_enabled=value_domain_enabled,
                 )
                 remaining = local.statements(init.body, {})
                 normal = list(local.normal_exits)
@@ -503,6 +568,12 @@ def field_initialization_facts(
                 else:
                     for member in invalidated:
                         exits.pop(member, None)
+                    # 跨方法只继承已初始化见证。调用间存在外部写入、
+                    # descriptor 与别名的开放边界，值域由本次过程内的写入重建。
+                    exits = {
+                        member: _FieldState(witness.lines)
+                        for member, witness in exits.items()
+                    }
             for fn in methods_in_class:
                 ident = f"{owner.symbol_id}.{fn.name}"
                 member_facts = by_method.get(ident, ())
@@ -515,14 +586,15 @@ def field_initialization_facts(
                     receiver,
                     reachable,
                     external,
+                    value_domain_enabled=value_domain_enabled,
                 )
                 seed = exits if fn is not init else {}
                 local.statements(fn.body, seed)
                 for fact in member_facts:
                     if fact.operation != "READ":
                         continue
-                    proof, lines = local.observed.get(
-                        (fact.line, fact.column, "READ"), ("UNKNOWN", ())
+                    proof, lines, value_domain = local.observed.get(
+                        (fact.line, fact.column, "READ"), ("UNKNOWN", (), "UNKNOWN")
                     )
                     # A constructor-derived fact requires proof of a normal exit
                     # and that no unknown mutation could occur before the read.
@@ -537,6 +609,7 @@ def field_initialization_facts(
                             member=fact.member,
                             verdict=proof,
                             witness_lines=lines,
+                            value_domain=value_domain,
                         )
                     )
     return tuple(
@@ -550,4 +623,39 @@ def field_initialization_facts(
                 f.member,
             ),
         )
+    )
+
+
+def field_initialization_facts(
+    snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopology
+) -> tuple[FieldInitializationFact, ...]:
+    """复用字段读取证明，构造生命周期和字段访问变化使对应分区失效。"""
+    inputs = defaultdict(list)
+    for fact in topology.instance_field_accesses:
+        inputs[fact.path.as_posix()].append(
+            ("access", *(str(v) if isinstance(v, Path) else v for v in astuple(fact)))
+        )
+    for fact in topology.constructor_lifecycles:
+        path = fact.path.as_posix()
+        if path in inputs:
+            inputs[path].append(
+                (
+                    "constructor",
+                    fact.owner_symbol_id,
+                    fact.capability,
+                    fact.mro_symbol_ids,
+                )
+            )
+    for symbol in topology.symbols:
+        path = symbol.path.as_posix()
+        if path in inputs and symbol.language == "python" and symbol.kind == "class":
+            inputs[path].append(("owner", symbol.symbol_id, symbol.line))
+    return source_fact_partitions(
+        snapshot,
+        "field-initialization",
+        ("field_must_flow",),
+        FieldInitializationFact,
+        inputs,
+        lambda dirty: _evaluate_field_initialization_facts(snapshot, topology, dirty),
+        lambda f: (f.path.as_posix(), f.line, f.column, f.method_symbol_id, f.member),
     )

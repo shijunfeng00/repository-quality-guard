@@ -1,4 +1,4 @@
-"""Source-bound R1 exception-handler reads before an established local assignment.
+"""Source-bound exception-handler reads before an established local assignment.
 
 A caught exception during RHS evaluation can enter its handler before STORE_NAME.
 The handler witness is conditional on that exception actually arising: the
@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from dataclasses import dataclass
+from typing import Literal
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
+from .ast_utils import dotted_name
 from .topology_facts import ExceptionHandlerReadFact, RepositoryTopology
 
 
@@ -225,13 +228,16 @@ def _first_raising_assignments(body: list[ast.stmt]) -> dict[str, int]:
 
 
 def exception_handler_read_facts(
-    snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopology
+    snapshot: RepositoryAnalysisSnapshot,
+    topology: RepositoryTopology,
+    selected_paths: set[str] | frozenset[str] | None = None,
 ) -> tuple[ExceptionHandlerReadFact, ...]:
     """Associate eager handler reads with a possibly interrupted local assignment.
 
     Args:
         snapshot: Parsed source of local assignments and exception handlers.
         topology: Unique authored function identities used to attribute findings.
+        selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
     Returns:
         Conditional unbound-read facts without assuming the exception must occur.
@@ -245,6 +251,8 @@ def exception_handler_read_facts(
     }
     facts: set[ExceptionHandlerReadFact] = set()
     for path in snapshot.paths:
+        if selected_paths is not None and path not in selected_paths:
+            continue
         unit = snapshot.units[path]
         if unit.tree is None:
             continue
@@ -312,3 +320,213 @@ def exception_handler_read_facts(
             key=lambda f: (f.path.as_posix(), f.line, f.column, f.owner_symbol_id),
         )
     )
+
+
+@dataclass(frozen=True, slots=True)
+class HandlerPathOutcome:
+    """记录当前处理器词法路径上的退出类别和已执行的显式日志位置。
+
+    这是有限源码路径事实，不是调用方失败义务或运行时可达性证明。
+    """
+
+    kind: Literal["propagate", "return", "fallthrough", "continue", "break", "open"]
+    log_line: int | None
+    statement: ast.stmt | None
+
+
+def _handler_sequence(
+    statements: list[ast.stmt], incoming: set[int | None], *, normal_with: bool = False
+) -> set[HandlerPathOutcome]:
+    """沿顺序和有限分支传播日志状态；终止路径不再进入后续语句。"""
+    active = set(incoming)
+    outcomes: set[HandlerPathOutcome] = set()
+    for statement in statements:
+        if not active:
+            break
+        if isinstance(statement, ast.If):
+            branches = (statement.body, statement.orelse)
+            if isinstance(statement.test, ast.Constant):
+                branches = (branches[0 if statement.test.value else 1],)
+            paths = set().union(
+                *(
+                    _handler_sequence(branch, active, normal_with=normal_with)
+                    for branch in branches
+                )
+            )
+            active = {path.log_line for path in paths if path.kind == "fallthrough"}
+            outcomes.update(path for path in paths if path.kind != "fallthrough")
+            continue
+        if isinstance(statement, (ast.Expr, ast.Assign, ast.AnnAssign)):
+            expression = statement.value
+            if isinstance(expression, ast.Await):
+                expression = expression.value
+            if not isinstance(expression, ast.Call):
+                continue
+            name = dotted_name(expression.func)
+            if name == "print" or name.startswith(("logger.", "logging.")):
+                active = {
+                    expression.lineno if previous is None else previous
+                    for previous in active
+                }
+            continue
+        if normal_with and isinstance(statement, (ast.With, ast.AsyncWith)):
+            # 只投影上下文正常退出的源码路径；__exit__ 的运行时效果保持开放。
+            paths = _handler_sequence(statement.body, active, normal_with=True)
+            outcomes.add(HandlerPathOutcome("open", None, statement))
+            outcomes.update(path for path in paths if path.kind != "fallthrough")
+            active = {path.log_line for path in paths if path.kind == "fallthrough"}
+            continue
+        match statement:
+            case ast.Raise():
+                kind = "propagate"
+            case ast.Return():
+                kind = "return"
+            case ast.Continue():
+                kind = "continue"
+            case ast.Break():
+                kind = "break"
+            case (
+                ast.Try()
+                | ast.TryStar()
+                | ast.For()
+                | ast.AsyncFor()
+                | ast.While()
+                | ast.With()
+                | ast.AsyncWith()
+                | ast.Match()
+                | ast.ClassDef()
+            ):
+                kind = "open"
+            case _:
+                continue
+        outcomes.update(HandlerPathOutcome(kind, line, statement) for line in active)
+        active.clear()
+    outcomes.update(HandlerPathOutcome("fallthrough", line, None) for line in active)
+    return outcomes
+
+
+def function_path_outcomes(declaration: ast.FunctionDef) -> set[HandlerPathOutcome]:
+    """复用有限结构化路径结果，供生产者正常返回合同消费。"""
+    return _handler_sequence(declaration.body, {None})
+
+
+def handler_path_outcomes(handler: ast.ExceptHandler) -> tuple[HandlerPathOutcome, ...]:
+    """取得当前处理器的有限路径结果，嵌套定义的退出不归属外层。
+
+    分支测试未知时保留两个候选；复杂循环、异常或上下文管理区域保持 open。
+
+    Args:
+        handler: 当前异常处理器的语法节点。
+    Returns:
+        按出口种类和源码行排序的路径结果，保留未闭合分支。
+    """
+    return tuple(
+        sorted(
+            _handler_sequence(handler.body, {None}),
+            key=lambda row: (
+                row.kind,
+                row.statement.lineno if row.statement else 0,
+                row.log_line or 0,
+            ),
+        )
+    )
+
+
+def _continue_paths(
+    paths: set[HandlerPathOutcome], statements: list[ast.stmt]
+) -> set[HandlerPathOutcome]:
+    """使用既有异常路径传播器连接正常退出后的同一词法语句序列。"""
+    completed = {path for path in paths if path.kind != "fallthrough"}
+    active = {path.log_line for path in paths if path.kind == "fallthrough"}
+    if active:
+        completed.update(_handler_sequence(statements, active, normal_with=True))
+    return completed
+
+
+def _return_values(
+    paths: set[HandlerPathOutcome],
+) -> tuple[list[dict[str, object]], bool]:
+    """提取可区别的精确标量结果，非标量或未闭合退出保留开放。"""
+    values = set()
+    open_paths = False
+    for path in paths:
+        if path.kind == "fallthrough":
+            values.add(("NoneType", "None", 0))
+        elif isinstance(path.statement, ast.Return):
+            value = path.statement.value
+            if value is None:
+                values.add(("NoneType", "None", path.statement.lineno))
+            elif isinstance(value, ast.Constant) and type(value.value) in {
+                str,
+                int,
+                float,
+                bool,
+                type(None),
+            }:
+                values.add(
+                    (
+                        type(value.value).__name__,
+                        repr(value.value),
+                        path.statement.lineno,
+                    )
+                )
+            else:
+                open_paths = True
+        elif path.kind != "propagate":
+            open_paths = True
+    return [
+        {"type": kind, "value": value, "return_line": line}
+        for kind, value, line in sorted(values)
+    ], open_paths
+
+
+def try_return_contract(
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    block: ast.Try | ast.TryStar,
+    handler: ast.ExceptHandler,
+) -> dict[str, object]:
+    """比较正常路径与指定异常路径的源码出口，不把相同返回推断为业务失败。
+
+    仅在顶层 try 无 finally 时使用共享路径传播；生成器、复杂控制流及运行时
+    异常效果保持开放。相同结果只证明条件性的返回值歧义，不证明恢复无效。
+    """
+    if (
+        block not in declaration.body
+        or block.finalbody
+        or isinstance(block, ast.TryStar)
+    ):
+        return {"status": "UNKNOWN", "reason": "unsupported_try_boundary"}
+    from .policy_common import direct_body_nodes
+
+    if any(
+        isinstance(node, (ast.Yield, ast.YieldFrom))
+        for node in direct_body_nodes(declaration)
+    ):
+        return {"status": "UNKNOWN", "reason": "generator_completion"}
+    suffix = declaration.body[declaration.body.index(block) + 1 :]
+    normal = _continue_paths(
+        _handler_sequence(block.body, {None}, normal_with=True), block.orelse
+    )
+    normal_values, normal_open = _return_values(_continue_paths(normal, suffix))
+    failed_values, failed_open = _return_values(
+        _continue_paths(set(handler_path_outcomes(handler)), suffix)
+    )
+    normal_keys = {(row["type"], row["value"]) for row in normal_values}
+    failed_keys = {(row["type"], row["value"]) for row in failed_values}
+    overlap = normal_keys & failed_keys
+    return {
+        "status": "OBSERVED_SAME_SCALAR"
+        if overlap
+        else "DISTINCT_OBSERVED_SCALARS"
+        if normal_keys and failed_keys and not normal_open and not failed_open
+        else "UNKNOWN",
+        "normal_values": normal_values,
+        "handler_values": failed_values,
+        "shared_values": [
+            {"type": kind, "value": value} for kind, value in sorted(overlap)
+        ],
+        "normal_open": normal_open,
+        "handler_open": failed_open,
+        "scope": "CONDITIONAL_SOURCE_COMPLETION",
+        "business_failure_obligation": "UNKNOWN",
+    }

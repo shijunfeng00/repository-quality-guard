@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from functools import cached_property
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .core_rule_contract import CoreQualityRule
@@ -68,16 +69,41 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
 
     code = "QG210"
 
-    def evaluate(self, snapshot: RepositoryAnalysisSnapshot) -> list[Finding]:
+    @cached_property
+    def _implicit_object_members(self) -> frozenset[str]:
+        """Read the current interpreter's implicit base class once per process.
+
+        An omitted base inherits the language's built-in object and the ordinary
+        instance layout. The interpreter owns the version-dependent member set.
+
+        Returns:
+            Names that an undecorated class without an explicit base may inherit.
+        """
+        return frozenset(vars(object)) | {
+            "__dict__",
+            "__weakref__",
+            "__module__",
+            "__doc__",
+        }
+
+    def evaluate(
+        self,
+        snapshot: RepositoryAnalysisSnapshot,
+        selected_paths: set[str] | frozenset[str] | None = None,
+    ) -> list[Finding]:
         """Witness a literal constructor read that precedes any authored write.
 
         Args:
             snapshot: Frozen parsed source and module units used to reconstruct lexical obligations.
+            selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
         Returns:
             Source-bound constructor read-before-write findings; unresolved paths are not declared safe."""
         rows: list[Finding] = []
+        implicit_members = self._implicit_object_members
         for path in snapshot.paths:
+            if selected_paths is not None and path not in selected_paths:
+                continue
             unit = snapshot.units[path]
             if unit.tree is None:
                 continue
@@ -101,6 +127,9 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
                     target.id
                     for statement in cls.body
                     if isinstance(statement, (ast.Assign, ast.AnnAssign))
+                    and (
+                        isinstance(statement, ast.Assign) or statement.value is not None
+                    )
                     for target in (
                         statement.targets
                         if isinstance(statement, ast.Assign)
@@ -108,11 +137,24 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
                     )
                     if isinstance(target, ast.Name)
                 )
+                # Annotation metadata is created for the complete class suite,
+                # including unreachable branches, but not for nested scopes.
+                class_scope: list[ast.AST] = list(cls.body)
+                while class_scope:
+                    node = class_scope.pop()
+                    if isinstance(node, ast.AnnAssign):
+                        members.add("__annotations__")
+                        break
+                    if not isinstance(
+                        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                    ):
+                        class_scope.extend(ast.iter_child_nodes(node))
                 if members & {
                     "__new__",
                     "__getattribute__",
                     "__getattr__",
-                    "__getattr_static__",
+                    "__setattr__",
+                    "__delattr__",
                 }:
                     continue
                 constructors = [
@@ -182,7 +224,7 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
                     for read in _read_before_write(statement, receiver):
                         member = read.attr
                         if (
-                            member.startswith("__")
+                            member in implicit_members
                             or member in members
                             or member in seen
                             or member not in future_writes
@@ -213,7 +255,7 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
                                     "first_write_line": line,
                                     "semantic_status": "REVIEW_NOT_PROVEN_RUNTIME_FAILURE",
                                 },
-                                source="source-bound-r2",
+                                source="source-bound-constructor-read",
                             )
                         )
                     seen.update(
@@ -225,15 +267,20 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
         return list(sorted(rows, key=lambda row: (row.path, row.line, row.column)))
 
 
+_CONSTRUCTOR_READ_BEFORE_WRITE = ConstructorReadBeforeWriteRule()
+
+
 def constructor_read_order_findings(
     snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
 ) -> tuple[Finding, ...]:
     """Evaluate constructor read/write order without a second source parse.
 
     Args:
         snapshot: Shared immutable Python source/AST analysis snapshot.
+        selected_paths: Optional repository-relative paths to evaluate; None scans every parsed unit.
 
     Returns:
         Deterministically ordered QG210 witnesses from eligible constructors.
     """
-    return tuple(ConstructorReadBeforeWriteRule().evaluate(snapshot))
+    return tuple(_CONSTRUCTOR_READ_BEFORE_WRITE.evaluate(snapshot, selected_paths))

@@ -8,9 +8,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import report_schema
-from .config import is_test_path, is_tool_generated_path
+from .config import is_tool_generated_path
 from .git_utils import run_readonly_git
-from .model import Finding, InterfaceChange, ScanReport
+from .model import Finding, InterfaceChange, ScanReport, native_cpp_baseline_unknown
+from .semantic_review import is_unresolved_quality_candidate
 
 
 @dataclass(slots=True, frozen=True)
@@ -253,8 +254,7 @@ def _added_interfaces(report: ScanReport) -> tuple[AddedInterface, ...]:
         (
             item
             for item in changes
-            if item.change == "added"
-            and not is_test_path(item.path, report.project_name)
+            if item.change == "added" and not report.is_test_path(item.path)
         ),
         key=lambda item: (item.path, item.kind, item.symbol),
     )
@@ -300,6 +300,7 @@ def current_quality_findings(report: ScanReport) -> dict[str, Finding]:
         if finding.severity in report_schema.SEVERITY_RANK
         and not finding.code.startswith("QG98")
         and finding.code not in report_schema.BASELINE_GATE_EXEMPT_CODES
+        and not is_unresolved_quality_candidate(finding)
     }
 
 
@@ -337,11 +338,14 @@ def _quality_delta_items(
     deltas: list[tuple[Finding, str, str]] = []
     for fingerprint, finding in current.items():
         previous = baseline.get(fingerprint)
-        if previous is None:
+        if previous is None and not native_cpp_baseline_unknown(
+            finding, baseline_report
+        ):
             deltas.append((finding, "INTRODUCED", "NONE"))
-        elif (
+        elif previous is not None and (
             report_schema.SEVERITY_RANK[finding.severity]
             > report_schema.SEVERITY_RANK[previous]
+            or baseline_report.nesting_increased(finding)
         ):
             deltas.append((finding, "WORSENED", previous.upper()))
     deltas.sort(
@@ -386,10 +390,11 @@ def _historical_debt_items(
             previous = baseline.get(fingerprint)
             if previous is None:
                 continue
-            if (
-                report_schema.SEVERITY_RANK[finding.severity]
-                > report_schema.SEVERITY_RANK[previous]
-            ):
+            if report_schema.SEVERITY_RANK[
+                finding.severity
+            ] > report_schema.SEVERITY_RANK[
+                previous
+            ] or report.baseline.nesting_increased(finding):
                 continue
             rows.append(
                 HistoricalDebt(
@@ -465,14 +470,12 @@ def build_report_facts(
     production_raw = tuple(
         item
         for item in all_changed_files
-        if not is_test_path(item.path, report.project_name)
-        and not _is_delivery_artifact(item.path)
+        if not report.is_test_path(item.path) and not _is_delivery_artifact(item.path)
     )
     test_raw = tuple(
         item
         for item in all_changed_files
-        if is_test_path(item.path, report.project_name)
-        and not _is_delivery_artifact(item.path)
+        if report.is_test_path(item.path) and not _is_delivery_artifact(item.path)
     )
     changed_files = tuple(
         ChangedFile(
@@ -507,7 +510,7 @@ def build_report_facts(
     changes = () if report.interface_diff is None else report.interface_diff.changes
     test_interface_changes = tuple(
         sorted(
-            (item for item in changes if is_test_path(item.path, report.project_name)),
+            (item for item in changes if report.is_test_path(item.path)),
             key=lambda item: (item.path, item.kind, item.symbol, item.change),
         )
     )
@@ -516,7 +519,7 @@ def build_report_facts(
         _addition_kind_counts(additions)
     )
     production_interface_changes = tuple(
-        item for item in changes if not is_test_path(item.path, report.project_name)
+        item for item in changes if not report.is_test_path(item.path)
     )
     parameter_interface_changes = tuple(
         sorted(

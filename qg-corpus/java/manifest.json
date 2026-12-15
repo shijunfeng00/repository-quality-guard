@@ -1,0 +1,22 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "java",
+  "projects": [
+    {
+      "case_id": "java-qg016-nested-five",
+      "root": "projects/java-qg016-nested-five/source",
+      "oracle": "projects/java-qg016-nested-five/expected.json",
+      "source_sha256": {
+        "projects/java-qg016-nested-five/source/sample.java": "f0e8dda3989743c1a55303f1d4064a89cc9318460f756bc168b659dc89a2f8c6"
+      }
+    },
+    {
+      "case_id": "java-qg016-nested-four",
+      "root": "projects/java-qg016-nested-four/source",
+      "oracle": "projects/java-qg016-nested-four/expected.json",
+      "source_sha256": {
+        "projects/java-qg016-nested-four/source/sample.java": "36f292b494f778722cf52996daebdc898b2c9e18c283d216ab1a16643c15208a"
+      }
+    }
+  ]
+}

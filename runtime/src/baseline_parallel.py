@@ -15,6 +15,8 @@ from .audit_target import AuditTarget
 from .config import GuardConfig
 from .model import QualityBaseline
 from .process_lifecycle import (
+    register_owned_child_process,
+    unregister_owned_child_process,
     terminate_process_tree,
     wait_for_active_process,
 )
@@ -23,22 +25,21 @@ from .process_lifecycle import (
 class GitBaselineTask:
     """Manage the lifecycle of one isolated Git-baseline scan.
 
-    A cached baseline bypasses process creation; otherwise a child Python
-    interpreter computes it while the caller can scan the current worktree.
+    Each request computes the baseline in a child process while the caller
+    scans the current worktree.
     Cleanup owns both process termination and temporary request files.
     """
 
     def __init__(self) -> None:
         """Prepare one baseline task without allocating external resources.
 
-        A new task has neither cached results nor worker identity; start() must
-        bind the revision before result() can return either execution path.
+        A new task has no worker identity; start() must
+        bind the revision before result() can return the two ledgers.
 
         Returns:
             None.
         """
         self._revision: str | None = None
-        self._cached: tuple[QualityBaseline, QualityBaseline] | None = None
         self._directory: tempfile.TemporaryDirectory[str] | None = None
         self._process: subprocess.Popen[bytes] | None = None
 
@@ -76,11 +77,10 @@ class GitBaselineTask:
         revision: str,
         profile_reference: str,
         snapshot: RepositoryAnalysisSnapshot,
-        cached: tuple[QualityBaseline, QualityBaseline] | None,
     ) -> None:
         """Start exactly one baseline read for the requested frozen revision.
 
-        A compatible disk cache is used immediately. A cache miss serializes
+        Each request serializes
         the snapshot and launches an isolated worker; start never awaits it.
 
         Args:
@@ -89,7 +89,6 @@ class GitBaselineTask:
             revision: Commit identifier matching snapshot.label.
             profile_reference: Profile identifier resolved again by the worker.
             snapshot: Parsed baseline source for precisely this revision.
-            cached: Already resolved immutable disk-cache result, when available.
 
         Returns:
             None; call result() to retrieve or await the baseline pair.
@@ -102,9 +101,6 @@ class GitBaselineTask:
         if snapshot.label != revision:
             raise RuntimeError("Git baseline snapshot revision mismatch")
         self._revision = revision
-        self._cached = cached
-        if self._cached is not None:
-            return
         self._directory = tempfile.TemporaryDirectory(prefix="quality-guard-parallel-")
         root = Path(self._directory.name)
         with (root / "request.pkl").open("wb") as destination:
@@ -132,12 +128,12 @@ class GitBaselineTask:
                     subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
                 ),
             )
+            register_owned_child_process(self._process)
 
     def result(self, revision: str) -> tuple[QualityBaseline, QualityBaseline]:
         """Obtain the pair of source and policy baselines for this revision.
 
-        Cached results are returned directly; otherwise wait for the child,
-        deserialize its output, and clean resources even when it fails.
+        Wait for the child, deserialize its output, and clean resources even when it fails.
 
         Args:
             revision: Required revision identity, checked against start().
@@ -150,8 +146,6 @@ class GitBaselineTask:
         """
         if revision != self._revision:
             raise RuntimeError("Git baseline task revision mismatch")
-        if self._cached is not None:
-            return self._cached
         process = self._process
         directory = self._directory
         if process is None or directory is None:
@@ -172,7 +166,12 @@ class GitBaselineTask:
                     f"Git baseline worker exit={exit_code}: {detail[-4000:]}"
                 )
             with (root / "result.pkl").open("rb") as source:
-                return pickle.load(source)
+                production, test = pickle.load(source)
+            if production.revision != revision or test.revision != revision:
+                raise RuntimeError(
+                    "Git baseline worker returned an invalid revision pair"
+                )
+            return production, test
         finally:
             self.close()
 
@@ -187,8 +186,11 @@ class GitBaselineTask:
         """
         if self._process is not None:
             process = self._process
-            terminate_process_tree(process)
-            self._process = None
+            try:
+                terminate_process_tree(process)
+            finally:
+                unregister_owned_child_process(process)
+                self._process = None
         if self._directory is not None:
             self._directory.cleanup()
             self._directory = None

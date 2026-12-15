@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import re
@@ -9,11 +10,20 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
+from contextlib import ExitStack
+from dataclasses import asdict, replace
+from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .analysis_snapshot import RepositoryAnalysisSnapshot
+from .analysis_snapshot import RepositoryAnalysisSnapshot, store_content_bytes
+from .language_coverage import (
+    language_coverage_rows,
+    language_coverage_verdict,
+    zero_config_native_capabilities,
+    script_fact_identity,
+)
 from .cpp_build_contract import (
     CompilerFamily,
     NativeSyntaxState,
@@ -21,15 +31,34 @@ from .cpp_build_contract import (
     TranslationUnitBuildSpec,
     repository_path,
     load_compilation_database,
+    load_compilation_database_variants,
+    compilation_variant_identity,
+    discover_native_build_contracts,
 )
 from .bootstrap_settings import node_parser_environment
-from .process_lifecycle import run_bounded_command
-from .config import GuardConfig
+from .process_lifecycle import (
+    register_owned_child_process,
+    unregister_owned_child_process,
+    run_bounded_command,
+)
+from .config import GuardConfig, private_cache_directory
+from .native_build_prepare import prepare_cmake_build_contract
+from .definition_rule_objects import (
+    DeepNestingRule,
+    DefinitionRuleContext,
+    HighBranchCountRule,
+    ModuleLineLimitRule,
+    NormalizedModuleSizeContext,
+    OversizedFunctionRule,
+)
 from .graph_utils import strongly_connected_components
-from .model import Finding
-from .native_cpp_rule_objects import (
-    NativeCppCoverageRule,
-    NativeCoverageContext,
+from .model import Definition, Finding
+from .local_material import (
+    load_local_material,
+    local_material_path,
+    local_rule_revision,
+    save_local_material,
+    unpack_findings,
 )
 from .multilang_rule_objects import (
     CompositionContext,
@@ -50,6 +79,7 @@ from .multilang_rule_objects import (
     ScriptDuplicateContext,
     ScriptShapeContext,
 )
+from .syntax_projection import project_source_syntax
 
 _SOURCE = "quality-guard-multilang"
 SCRIPT_LANGUAGES = {"javascript", "typescript"}
@@ -66,6 +96,14 @@ _FUNC_RE = re.compile(
     r"(?P<name>[~A-Za-z_][A-Za-z0-9_:~]*)\s+'(?P<sig>[^']+)'"
 )
 _LOCATION_RE = re.compile(r"^(?P<prefix>.*?):?(?P<line>\d+):(?P<column>\d+)$")
+
+
+@lru_cache(maxsize=8192)
+def _resolve_clang_location_path(prefix: str) -> Path:
+    """Resolve each distinct Clang source path once per process."""
+    return Path(prefix).resolve()
+
+
 _BRANCH_NODES = {
     "IfStmt",
     "ForStmt",
@@ -87,29 +125,47 @@ _NEST_NODES = {
 }
 
 
-def node_facts(snapshot: RepositoryAnalysisSnapshot) -> list[dict[str, Any]]:
+def _node_facts_batch(
+    snapshots: list[RepositoryAnalysisSnapshot],
+    *,
+    graph_facts: bool = True,
+    work_receipts: list[dict[str, Any]] | None = None,
+) -> list[list[dict[str, Any]]]:
     """使用随 Skill 发布的 parser 从统一快照提取 JS/TS/CSS 事实。
 
     Args:
-        snapshot: 已读取源文件的统一仓库快照。
+        snapshots: 已读取源文件的统一仓库快照。
+        graph_facts: 显式图查询需要的签名、文档和控制流事实；质量规则仅取其消费事实。
 
     Returns:
-        bundled Node parser 生成的 JS/TS/CSS 静态事实列表。
+        按输入快照顺序排列的 JS/TS/CSS 静态事实列表。
 
     Raises:
         RuntimeError: Node/parser 依赖缺失、超时或解析失败。
     """
-    items = [
-        {
-            "path": path,
-            "language": snapshot.language_units[path].language,
-            "source": snapshot.language_units[path].source,
-        }
-        for path in snapshot.language_paths
-        if snapshot.language_units[path].language in _NODE_LANGUAGES
-    ]
-    if not items:
-        return []
+    batches = []
+    for snapshot in snapshots:
+        items = [
+            {
+                "path": path,
+                "language": snapshot.language_units[path].language,
+                "source": snapshot.language_units[path].source,
+                "graph_facts": graph_facts,
+            }
+            for path in snapshot.language_paths
+            if snapshot.language_units[path].language in _NODE_LANGUAGES
+        ]
+        if items:
+            items.extend(
+                {"path": path, "language": "typescript-config", "source": source}
+                for path, source in sorted(snapshot.script_project_configs.items())
+            )
+        batches.append(items)
+    if not any(batches):
+        if work_receipts is not None:
+            work_receipts.extend({"projects": []} for _ in batches)
+        return [[] for _ in batches]
+    items = [item for batch in batches for item in batch]
 
     node = shutil.which("node")
     if node is None:
@@ -123,11 +179,25 @@ def node_facts(snapshot: RepositoryAnalysisSnapshot) -> list[dict[str, Any]]:
             "仓库包含 JS/TS/CSS，但锁定 Node parser 依赖尚未安装；"
             "请运行 runtime/install_dependencies.py 或重新 deploy Skill。"
         ) from error
+    if any(item["language"] in SCRIPT_LANGUAGES for item in items):
+        environment["RQG_SCRIPT_PROJECT_CACHE"] = str(
+            private_cache_directory("script-project").resolve()
+        )
+        environment["RQG_SCRIPT_CONTENT_CACHE"] = str(
+            private_cache_directory("script-content").resolve()
+        )
+    if any(item["language"] == "css" for item in items):
+        environment["RQG_CSS_CONTENT_CACHE"] = str(
+            private_cache_directory("css-content").resolve()
+        )
+    if work_receipts is not None:
+        environment["RQG_SCRIPT_CACHE_TRACE"] = "1"
+        environment["RQG_SCRIPT_WORK_RECEIPTS"] = "1"
     parser = Path(__file__).resolve().parent / "multilang_parser.js"
     try:
         result = run_bounded_command(
             [node, str(parser)],
-            input_text=json.dumps(items, ensure_ascii=False),
+            input_text=json.dumps({"snapshots": batches}, ensure_ascii=False),
             env=environment,
             stall_timeout=60,
         )
@@ -136,7 +206,58 @@ def node_facts(snapshot: RepositoryAnalysisSnapshot) -> list[dict[str, Any]]:
     if result.returncode != 0:
         detail = result.stderr.strip() or "unknown error"
         raise RuntimeError(f"多语言 AST parser 失败：{detail}")
-    return list(json.loads(result.stdout))
+    response = json.loads(result.stdout)
+    if not isinstance(response, list) or len(response) != len(batches):
+        raise RuntimeError("Unexpected snapshot count from multilang parser")
+    for batch, rows in zip(batches, response, strict=True):
+        expected = {
+            item["path"]: item for item in batch if item["language"] in _NODE_LANGUAGES
+        }
+        if (
+            not isinstance(rows, list)
+            or len(rows) != len(expected)
+            or any(
+                not isinstance(row, dict) or "path" not in row or "language" not in row
+                for row in rows
+            )
+            or {row["path"] for row in rows} != expected.keys()
+        ):
+            raise RuntimeError("多语言 parser 返回的事实文件集合与源码快照不一致")
+        for row in rows:
+            item = expected[row["path"]]
+            if row["language"] != item["language"]:
+                raise RuntimeError(f"多语言 parser 返回的语言身份不一致：{row['path']}")
+            if row["language"] in SCRIPT_LANGUAGES and not script_fact_identity(
+                row, item["source"]
+            ):
+                raise RuntimeError(f"脚本事实缺少本次完整 provider 身份：{row['path']}")
+    if work_receipts is not None:
+        receipts = [
+            json.loads(line)
+            for line in result.stderr.splitlines()
+            if line.startswith('{"script_project_cache":')
+        ]
+        if len(receipts) != len(batches) or any(
+            not isinstance(row.get("projects"), list) for row in receipts
+        ):
+            raise RuntimeError("脚本项目执行回执与源码快照不一致")
+        work_receipts.extend(receipts)
+    return response
+
+
+def node_facts(
+    snapshot: RepositoryAnalysisSnapshot, *, graph_facts: bool = True
+) -> list[dict[str, Any]]:
+    """Extract Node parser facts from one immutable snapshot.
+
+    Args:
+        snapshot: Source and configuration inputs captured for the repository.
+        graph_facts: Include compiler graph projections when requested.
+
+    Returns:
+        Script and CSS facts in snapshot order.
+    """
+    return _node_facts_batch([snapshot], graph_facts=graph_facts)[0]
 
 
 def _script_usage(
@@ -150,9 +271,10 @@ def _script_usage(
     usage: Counter[tuple[str, int, int]] = Counter()
     for script in scripts:
         for definition in script["definitions"]:
-            if definition["name"].startswith("<anonymous@"):
-                continue
-            definitions.append((script, definition))
+            # Anonymous callbacks are not standalone QG001 candidates, but
+            # calls inside them still count as observed uses of their targets.
+            if not definition["name"].startswith("<anonymous@"):
+                definitions.append((script, definition))
             for call in definition.get("callsites", ()):
                 target = call.get("target")
                 if target is not None:
@@ -183,70 +305,201 @@ def _script_module_findings(
                     source=_SOURCE,
                 )
             )
-        if script["lines"] > config.max_module_lines:
-            findings.append(
-                Finding(
-                    code="QG019",
-                    severity="critical",
-                    confidence="high",
+        findings.extend(
+            ModuleLineLimitRule().evaluate(
+                NormalizedModuleSizeContext(
                     path=script["path"],
-                    line=1,
-                    column=1,
-                    message=f"模块共 {script['lines']} 行，超过硬上限 {config.max_module_lines}。",
-                    suggestion="按稳定职责/状态 owner 拆分；禁止仅按行数机械切文件。",
-                    evidence={
-                        "language": script["language"],
-                        "lines": script["lines"],
-                        "review_threshold": config.module_line_review_threshold,
-                        "hard_limit": config.max_module_lines,
-                    },
+                    lines=script["lines"],
+                    config=config,
+                    language=script["language"],
                     source=_SOURCE,
                 )
             )
-        elif script["lines"] > config.module_line_review_threshold:
-            findings.append(
-                Finding(
-                    code="QG019",
-                    severity="info",
-                    confidence="medium",
-                    path=script["path"],
-                    line=1,
-                    column=1,
-                    message=(
-                        f"模块共 {script['lines']} 行，进入 owner cohesion 语义复核区间。"
-                    ),
-                    suggestion=(
-                        "确认文件仍对应单一稳定 owner；没有独立职责/状态边界时不要机械拆分。"
-                    ),
-                    evidence={
-                        "language": script["language"],
-                        "lines": script["lines"],
-                        "review_threshold": config.module_line_review_threshold,
-                        "hard_limit": config.max_module_lines,
-                        "semantic_review_required": True,
-                        "semantic_review_question": "Q4,Q9",
-                        "semantic_review_kind": "owner-cohesion-size",
-                    },
-                    source=_SOURCE,
-                )
-            )
+        )
 
     return findings
+
+
+class _ScriptAggregateIndex:
+    """Maintain file contributions to the existing duplicate and growth buckets."""
+
+    def __init__(self, root: Path | None = None, slot: str = "target") -> None:
+        """复用同一仓库及比较侧的已验证聚合桶；规则版本独立于 parser 缓存。"""
+        self.files: dict[str, tuple[tuple[str, str], set, set, set]] = {}
+        self.by_scope: dict[tuple[str, str, str], dict[str, list[dict[str, Any]]]] = {}
+        self.shapes: dict[
+            str, dict[str, list[tuple[dict[str, Any], dict[str, Any]]]]
+        ] = {}
+        self.flat: dict[tuple[str, str], dict[str, Any]] = {}
+        self.changed_files = 0
+        self.evaluated_buckets = 0
+        self.bucket_findings: dict[tuple, tuple] = {}
+        self.store = (
+            None
+            if root is None
+            else local_material_path(
+                "script-aggregate-v1",
+                (
+                    str(root.resolve()),
+                    slot,
+                    local_rule_revision(
+                        (
+                            "multilang",
+                            "multilang_rule_objects",
+                            "model",
+                            "core_rule_contract",
+                        )
+                    ),
+                ),
+            )
+        )
+        if self.store is not None:
+            material = load_local_material(self.store)
+            if (
+                material is not None
+                and len(material) == 5
+                and all(isinstance(row, dict) for row in material)
+            ):
+                (
+                    self.files,
+                    self.by_scope,
+                    self.shapes,
+                    self.flat,
+                    self.bucket_findings,
+                ) = material
+
+    def save(self) -> None:
+        """仅在当前快照全部桶及规则结果生成后原子发布。"""
+        if self.store is not None:
+            save_local_material(
+                self.store,
+                (
+                    self.files,
+                    self.by_scope,
+                    self.shapes,
+                    self.flat,
+                    self.bucket_findings,
+                ),
+            )
+
+    def update(self, facts: list[dict[str, Any]]) -> None:
+        """Replace only file contributions whose source or semantic identity changed."""
+        scripts = {
+            row["path"]: row for row in facts if row["language"] in SCRIPT_LANGUAGES
+        }
+        identities = {
+            path: (row["source_sha256"], row["invocation_digest"])
+            for path, row in scripts.items()
+        }
+        changed = {
+            path
+            for path in self.files.keys() | identities.keys()
+            if path not in self.files
+            or path not in identities
+            or self.files[path][0] != identities[path]
+        }
+        self.changed_files = len(changed)
+        for path in changed:
+            old = self.files.pop(path, None)
+            if old is not None:
+                for kind, buckets, keys in (
+                    ("scope", self.by_scope, old[1]),
+                    ("shape", self.shapes, old[2]),
+                ):
+                    for key in keys:
+                        self.bucket_findings.pop((kind, key), None)
+                        del buckets[key][path]
+                    empty = [key for key in keys if not buckets[key]]
+                    for key in empty:
+                        del buckets[key]
+                for key in old[3]:
+                    del self.flat[key]
+            if path not in scripts:
+                continue
+            script = scripts[path]
+            scopes: defaultdict[tuple[str, str, str], list[dict[str, Any]]] = (
+                defaultdict(list)
+            )
+            shapes: defaultdict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = (
+                defaultdict(list)
+            )
+            flat_keys: set[tuple[str, str]] = set()
+            for definition in script["definitions"]:
+                if definition["name"].startswith("<anonymous@"):
+                    continue
+                lines = definition["end_line"] - definition["line"] + 1
+                scopes[(path, definition["scope_key"], definition["name"])].append(
+                    definition
+                )
+                if lines >= 4 and definition["shape"]:
+                    shapes[definition["shape"]].append((script, definition))
+                flat_key = (path, definition["qualname"])
+                flat_keys.add(flat_key)
+                self.flat[flat_key] = {**definition, "lines": lines}
+            for key, rows in scopes.items():
+                self.bucket_findings.pop(("scope", key), None)
+                self.by_scope.setdefault(key, {})[path] = rows
+            for key, rows in shapes.items():
+                self.bucket_findings.pop(("shape", key), None)
+                self.shapes.setdefault(key, {})[path] = rows
+            self.files[path] = (identities[path], set(scopes), set(shapes), flat_keys)
+
+    def duplicate_findings(self, facts: list[dict[str, Any]]) -> list[Finding]:
+        """只重评变化桶或首个来源顺序改变的桶，仍返回完整当前诊断。"""
+        order = {row["path"]: index for index, row in enumerate(facts)}
+        findings = []
+        self.evaluated_buckets = 0
+        for kind, buckets in (("scope", self.by_scope), ("shape", self.shapes)):
+            for key, group in sorted(buckets.items()):
+                path_order = tuple(sorted(group, key=order.__getitem__))
+                cached = self.bucket_findings.get((kind, key))
+                decoded = (
+                    unpack_findings(cached[1])
+                    if cached is not None and cached[0] == path_order
+                    else None
+                )
+                if decoded is None:
+                    rows = [row for path in path_order for row in group[path]]
+                    decoded = _script_duplicate_findings(
+                        {key: rows} if kind == "scope" else {},
+                        {key: rows} if kind == "shape" else {},
+                    )
+                    self.bucket_findings[(kind, key)] = (
+                        path_order,
+                        [asdict(row) for row in decoded],
+                    )
+                    self.evaluated_buckets += 1
+                findings.extend(decoded)
+        return findings
+
+    def delta_findings(self, base: _ScriptAggregateIndex) -> list[Finding]:
+        """同一文件的定义未变则增长为零；只比较新旧身份不同的文件。"""
+        paths = {
+            path
+            for path in self.files.keys() | base.files.keys()
+            if path not in self.files
+            or path not in base.files
+            or self.files[path][0] != base.files[path][0]
+        }
+        return _script_diff_findings(
+            [],
+            [],
+            {key: row for key, row in base.flat.items() if key[0] in paths},
+            {key: row for key, row in self.flat.items() if key[0] in paths},
+        )
 
 
 def _definition_findings(
     scripts: list[dict[str, Any]],
     config: GuardConfig,
+    aggregate: _ScriptAggregateIndex | None = None,
 ) -> list[Finding]:
     """生成 JS/TS 函数级通用质量发现。"""
     findings: list[Finding] = []
     definitions, usage = _script_usage(scripts)
-    by_scope: defaultdict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(
-        list
-    )
-    shapes: defaultdict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = defaultdict(
-        list
-    )
+    if aggregate is None:
+        aggregate = _ScriptAggregateIndex()
+        aggregate.update(scripts)
 
     findings.extend(_script_module_findings(scripts, config))
 
@@ -302,17 +555,17 @@ def _definition_findings(
                 )
             )
         branches = definition["branches"]
-        if branches > config.max_branches:
+        if branches >= config.max_branches:
             findings.append(
                 Finding(
                     code="QG017",
-                    severity="warning",
+                    severity="info",
                     confidence="medium",
                     message=(
-                        f"`{symbol}` 估算分支数 {branches}，超过阈值 "
+                        f"`{symbol}` 估算分支数 {branches}，达到语义提示阈值 "
                         f"{config.max_branches}。"
                     ),
-                    suggestion="检查是否混入多阶段职责或模式分支。",
+                    suggestion="按上下游契约评估是否能原地简化，必要状态机不必机械拆分。",
                     evidence={
                         "language": script["language"],
                         "branches": branches,
@@ -364,14 +617,240 @@ def _definition_findings(
                 )
             )
 
-        scope_key = definition["scope_key"]
-        by_scope[(script["path"], scope_key, name)].append(definition)
-        shape = definition["shape"]
-        if lines >= 4 and shape:
-            shapes[shape].append((script, definition))
-
-    findings.extend(_script_duplicate_findings(by_scope, shapes))
+    findings.extend(aggregate.duplicate_findings(scripts))
     return findings
+
+
+def _java_definition_findings(
+    target: RepositoryAnalysisSnapshot, config: GuardConfig
+) -> tuple[list[Finding], int]:
+    """Apply the shared QG014/QG016/QG017 rules to Java method syntax facts."""
+    java_units = {
+        path: unit
+        for path, unit in target.language_units.items()
+        if unit.language == "java"
+    }
+    if not java_units:
+        return [], 0
+    java_snapshot = replace(
+        target,
+        units={},
+        language_units=java_units,
+        syntax_candidate_units={},
+        unsupported_sources=(),
+        script_project_configs={},
+        native_project_configs={},
+    )
+    rules = (OversizedFunctionRule(), DeepNestingRule(), HighBranchCountRule())
+    findings: list[Finding] = []
+    method_facts = tuple(
+        fact
+        for fact in project_source_syntax(java_snapshot)
+        if fact.kind == "METHOD"
+        and fact.raw_kind
+        in {
+            "method_declaration",
+            "constructor_declaration",
+        }
+    )
+    for fact in method_facts:
+        if fact.branch_count is None or fact.max_nesting is None or not fact.signature:
+            raise RuntimeError(
+                f"Java method structural facts incomplete: {fact.path}:{fact.line}"
+            )
+        parent = PurePosixPath(fact.path).parent.as_posix()
+        module = "" if parent == "." else parent.replace("/", ".")
+        qualname = (
+            f"{fact.scope}.{fact.name}{fact.signature}"
+            if fact.scope
+            else f"{fact.name}{fact.signature}"
+        )
+        definition = Definition(
+            module=module,
+            qualname=qualname,
+            name=fact.name,
+            kind="method",
+            path=Path(fact.path),
+            line=fact.line,
+            end_line=fact.end_line,
+            column=fact.column + 1,
+            code_line_count=fact.end_line - fact.line + 1,
+            branch_count=fact.branch_count,
+            max_nesting=fact.max_nesting,
+        )
+        context = DefinitionRuleContext(definition, config, lambda _item: {}, False)
+        for rule in rules:
+            findings.extend(rule.evaluate(context))
+    return findings, len(method_facts)
+
+
+def _go_definition_findings(
+    target: RepositoryAnalysisSnapshot, config: GuardConfig
+) -> tuple[list[Finding], int]:
+    """把 Go 函数与方法语法事实交给共享结构质量规则。"""
+    go_units = {
+        path: unit
+        for path, unit in target.language_units.items()
+        if unit.language == "go"
+    }
+    if not go_units:
+        return [], 0
+    go_snapshot = replace(
+        target,
+        units={},
+        language_units=go_units,
+        syntax_candidate_units={},
+        unsupported_sources=(),
+        script_project_configs={},
+        native_project_configs={},
+    )
+    rules = (OversizedFunctionRule(), DeepNestingRule(), HighBranchCountRule())
+    function_facts = tuple(
+        fact
+        for fact in project_source_syntax(go_snapshot)
+        if fact.language == "go"
+        and fact.kind in {"FUNCTION", "METHOD"}
+        and fact.raw_kind in {"function_declaration", "method_declaration"}
+    )
+    findings: list[Finding] = []
+    for fact in function_facts:
+        if not fact.name or fact.branch_count is None or fact.max_nesting is None:
+            raise RuntimeError(
+                f"Go function structural facts incomplete: {fact.path}:{fact.line}"
+            )
+        parent = PurePosixPath(fact.path).parent.as_posix()
+        module = "" if parent == "." else parent.replace("/", ".")
+        qualname = f"{fact.scope}.{fact.name}" if fact.scope else fact.name
+        definition = Definition(
+            module=module,
+            qualname=qualname,
+            name=fact.name,
+            kind="method" if fact.kind == "METHOD" else "function",
+            path=Path(fact.path),
+            line=fact.line,
+            end_line=fact.end_line,
+            column=fact.column + 1,
+            code_line_count=fact.end_line - fact.line + 1,
+            branch_count=fact.branch_count,
+            max_nesting=fact.max_nesting,
+        )
+        context = DefinitionRuleContext(definition, config, lambda _item: {}, False)
+        for rule in rules:
+            findings.extend(rule.evaluate(context))
+    return findings, len(function_facts)
+
+
+def _rust_definition_findings(
+    target: RepositoryAnalysisSnapshot, config: GuardConfig
+) -> tuple[list[Finding], int]:
+    """把 Rust 自由函数和 trait/impl 方法交给共享结构质量规则。"""
+    rust_units = {
+        path: unit
+        for path, unit in (
+            target.language_units | target.syntax_candidate_units
+        ).items()
+        if unit.language == "rust"
+    }
+    if not rust_units:
+        return [], 0
+    rust_snapshot = replace(
+        target,
+        units={},
+        language_units=rust_units,
+        syntax_candidate_units={},
+        unsupported_sources=(),
+        script_project_configs={},
+        native_project_configs={},
+    )
+    rules = (OversizedFunctionRule(), DeepNestingRule(), HighBranchCountRule())
+    function_facts = tuple(
+        fact
+        for fact in project_source_syntax(rust_snapshot)
+        if fact.language == "rust"
+        and fact.raw_kind == "function_item"
+        and fact.kind in {"FUNCTION", "METHOD"}
+    )
+    findings: list[Finding] = []
+    for fact in function_facts:
+        if not fact.name or fact.branch_count is None or fact.max_nesting is None:
+            raise RuntimeError(
+                f"Rust function structural facts incomplete: {fact.path}:{fact.line}"
+            )
+        parent = PurePosixPath(fact.path).parent.as_posix()
+        module = "" if parent == "." else parent.replace("/", ".")
+        qualname = f"{fact.scope}.{fact.name}" if fact.scope else fact.name
+        definition = Definition(
+            module=module,
+            qualname=qualname,
+            name=fact.name,
+            kind="method" if fact.kind == "METHOD" else "function",
+            path=Path(fact.path),
+            line=fact.line,
+            end_line=fact.end_line,
+            column=fact.column + 1,
+            code_line_count=fact.end_line - fact.line + 1,
+            branch_count=fact.branch_count,
+            max_nesting=fact.max_nesting,
+        )
+        context = DefinitionRuleContext(definition, config, lambda _item: {}, False)
+        for rule in rules:
+            findings.extend(rule.evaluate(context))
+    return findings, len(function_facts)
+
+
+def _c_definition_findings(
+    target: RepositoryAnalysisSnapshot, config: GuardConfig
+) -> tuple[list[Finding], int]:
+    """把真实 C 函数语法事实交给共享结构质量规则。"""
+    c_units = {
+        path: unit
+        for path, unit in target.language_units.items()
+        if unit.language == "c" and Path(path).suffix.lower() == ".c"
+    }
+    if not c_units:
+        return [], 0
+    c_snapshot = replace(
+        target,
+        units={},
+        language_units=c_units,
+        syntax_candidate_units={},
+        unsupported_sources=(),
+        script_project_configs={},
+        native_project_configs={},
+    )
+    rules = (OversizedFunctionRule(), DeepNestingRule(), HighBranchCountRule())
+    function_facts = tuple(
+        fact
+        for fact in project_source_syntax(c_snapshot)
+        if fact.language == "c"
+        and fact.kind == "FUNCTION"
+        and fact.raw_kind == "function_definition"
+    )
+    findings: list[Finding] = []
+    for fact in function_facts:
+        if not fact.name or fact.branch_count is None or fact.max_nesting is None:
+            raise RuntimeError(
+                f"C function structural facts incomplete: {fact.path}:{fact.line}"
+            )
+        parent = PurePosixPath(fact.path).parent.as_posix()
+        module = "" if parent == "." else parent.replace("/", ".")
+        definition = Definition(
+            module=module,
+            qualname=fact.name,
+            name=fact.name,
+            kind="function",
+            path=Path(fact.path),
+            line=fact.line,
+            end_line=fact.end_line,
+            column=fact.column + 1,
+            code_line_count=fact.end_line - fact.line + 1,
+            branch_count=fact.branch_count,
+            max_nesting=fact.max_nesting,
+        )
+        context = DefinitionRuleContext(definition, config, lambda _item: {}, False)
+        for rule in rules:
+            findings.extend(rule.evaluate(context))
+    return findings, len(function_facts)
 
 
 def _script_duplicate_findings(
@@ -398,16 +877,16 @@ def _script_architecture_findings(
     findings: list[Finding] = []
     bag_module: dict[str, str] = {}
     bag_methods: dict[str, list[dict[str, Any]]] = {}
-    classes: list[tuple[str, dict[str, Any]]] = []
+    classes: dict[str, dict[str, Any]] = {}
     compositions: list[tuple[str, dict[str, Any]]] = []
     type_escapes = 0
 
     for script in scripts:
         type_escapes += int(script["type_escapes"])
         for bag in script["bags"]:
-            bag_module[bag["name"]] = script["path"]
-            bag_methods[bag["name"]] = bag["methods"]
-        classes.extend((script["path"], item) for item in script["classes"])
+            bag_module[bag["identity"]] = script["path"]
+            bag_methods[bag["identity"]] = bag["methods"]
+        classes.update((item["identity"], item) for item in script["classes"])
         compositions.extend((script["path"], item) for item in script["compositions"])
 
     for module, composition in compositions:
@@ -431,10 +910,7 @@ def _script_architecture_findings(
             if call in unique_owner and unique_owner[call] != source
         ]
 
-        class_fact = next(
-            (item for _, item in classes if item["name"] == composition["class_name"]),
-            None,
-        )
+        class_fact = classes.get(composition["class_identity"])
         constructor_fields = len(class_fact["constructor_fields"]) if class_fact else 0
         composed_methods = sum(len(bag_methods[name]) for name in bags)
         dependency_graph = {name: set() for name in modules}
@@ -588,10 +1064,20 @@ def _script_growth_findings(
 def _script_diff_findings(
     base_facts: list[dict[str, Any]],
     target_facts: list[dict[str, Any]],
+    base_index: dict[tuple[str, str], dict[str, Any]] | None = None,
+    target_index: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> list[Finding]:
     """检测 giant owner 恶化和同 owner 内 helper laundering。"""
-    base = _flatten_script_definitions(base_facts)
-    target = _flatten_script_definitions(target_facts)
+    base = (
+        base_index
+        if base_index is not None
+        else _flatten_script_definitions(base_facts)
+    )
+    target = (
+        target_index
+        if target_index is not None
+        else _flatten_script_definitions(target_facts)
+    )
     findings: list[Finding] = []
 
     findings.extend(_script_growth_findings(base, target))
@@ -638,7 +1124,7 @@ def _changed_cpp_paths(
     return [
         path
         for path in target.language_paths
-        if target.language_units[path].language == "cpp"
+        if target.language_units[path].language in {"c", "cpp"}
         and (
             path not in base.language_units
             or base.language_units[path].source != target.language_units[path].source
@@ -646,29 +1132,98 @@ def _changed_cpp_paths(
     ]
 
 
+def _cpp_source_metrics(
+    snapshot: RepositoryAnalysisSnapshot, paths: list[str]
+) -> dict[str, dict[tuple[str, str], dict[str, Any]]]:
+    """按语法作用域匹配唯一函数，不将重载或不完整单元当作新函数。"""
+    units = {
+        path: snapshot.language_units[path]
+        for path in paths
+        if path in snapshot.language_units
+        and snapshot.language_units[path].language == "cpp"
+    }
+    if not units:
+        return {}
+    view = replace(
+        snapshot,
+        units={},
+        language_units=units,
+        syntax_candidate_units={},
+        unsupported_sources=(),
+        script_project_configs={},
+        native_project_configs={},
+    )
+    result: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+    ambiguous: set[str] = set()
+    for fact in project_source_syntax(view, cpp_structure_only=True):
+        if fact.raw_kind == "translation_unit":
+            result.setdefault(fact.path, {})
+        if fact.raw_kind != "function_definition":
+            continue
+        symbol = f"{fact.scope}.{fact.name}" if fact.scope else fact.name
+        key = fact.path, symbol
+        rows = result.setdefault(fact.path, {})
+        if (
+            not fact.name
+            or key in rows
+            or fact.branch_count is None
+            or fact.max_nesting is None
+        ):
+            ambiguous.add(fact.path)
+            continue
+        rows[key] = dict(
+            path=fact.path,
+            symbol=symbol,
+            line=fact.line,
+            end_line=fact.end_line,
+            lines=fact.end_line - fact.line + 1,
+            branches=fact.branch_count,
+            max_nesting=fact.max_nesting,
+            provider=fact.provider,
+            source_sha256=fact.source_sha256,
+        )
+    return {path: rows for path, rows in result.items() if path not in ambiguous}
+
+
 def _cpp_changed_findings(
     base: RepositoryAnalysisSnapshot,
     target: RepositoryAnalysisSnapshot,
     config: GuardConfig,
+    base_materialized_root: Path | None = None,
+    target_materialized_root: Path | None = None,
 ) -> list[Finding]:
-    """只对变化 C++ 文件运行 Clang AST 差分结构检查。"""
+    """先比较同源语法事实，预处理和重载歧义留给原生语义提供方。"""
     changed = _changed_cpp_paths(base, target)
     if not changed:
         return []
-    fallback_clang = shutil.which("clang++") or shutil.which("clang")
-    target_metrics, target_available = _cpp_metrics(target, changed, fallback_clang)
-    if not target_available:
-        return []
-    comparable_paths = [path for path in changed if path in target_available]
-    base_metrics, base_available = _cpp_metrics(base, comparable_paths, fallback_clang)
-    base_available.update(
-        path for path in comparable_paths if path not in base.language_units
-    )
+    source_metrics = [
+        _cpp_source_metrics(snapshot, changed) for snapshot in (base, target)
+    ]
+    old, new = source_metrics
+    simple = {path for path in new if path in old or path not in base.language_units}
+    base_metrics = {
+        key: value for path in simple for key, value in old.get(path, {}).items()
+    }
+    target_metrics = {key: value for path in simple for key, value in new[path].items()}
+    unresolved = [path for path in changed if path not in simple]
+    if unresolved:
+        compiler = shutil.which("clang++") or shutil.which("clang")
+        current_native, available = _cpp_metrics(
+            target, unresolved, compiler, target_materialized_root
+        )
+        previous_native, previous_available = _cpp_metrics(
+            base, sorted(available), compiler, base_materialized_root
+        )
+        base_metrics.update(previous_native)
+        target_metrics.update(
+            {
+                key: value
+                for key, value in current_native.items()
+                if key[0] in previous_available or key[0] not in base.language_units
+            }
+        )
     findings: list[Finding] = []
     for key, current in target_metrics.items():
-        path = current["path"]
-        if path not in target_available or path not in base_available:
-            continue
         baseline = base_metrics[key] if key in base_metrics else None
         findings.extend(
             CppChangedComplexityRule().evaluate(
@@ -699,7 +1254,7 @@ def _clang_location(
     prefix = match.group("prefix")
     if prefix.endswith("line"):
         return current_file, int(match.group("line"))
-    return Path(prefix).resolve(), int(match.group("line"))
+    return _resolve_clang_location_path(prefix), int(match.group("line"))
 
 
 def clang_line_range(
@@ -743,7 +1298,7 @@ def clang_error_detail(stderr: str, limit: int = 1600) -> str:
     return f"{detail[:head]}\n...\n{detail[-tail:]}"
 
 
-def _cpp_include_directive(source_line: str) -> tuple[str, str] | None:
+def cpp_include_directive(source_line: str) -> tuple[str, str] | None:
     """Parse one literal C/C++ include directive without inferring macro semantics.
 
     Args:
@@ -767,6 +1322,117 @@ def _cpp_include_directive(source_line: str) -> tuple[str, str] | None:
     if end <= 1:
         return None
     return opener, remainder[1:end].replace("\\", "/")
+
+
+def cpp_include_roots(
+    cpp_units: dict[str, Any],
+) -> defaultdict[str, set[str]]:
+    """索引仓库内 include 后缀及其可能的本地搜索根。
+
+    Args:
+        cpp_units: 以仓库相对路径为键的 C/C++ 源码单元。
+
+    Returns:
+        include 后缀到候选搜索根的集合；多个根保留为歧义供解析方拒绝。
+    """
+    roots_by_token: defaultdict[str, set[str]] = defaultdict(set)
+    for relative in cpp_units:
+        parts = PurePosixPath(relative).parts
+        for start in range(len(parts)):
+            token = "/".join(parts[start:])
+            prefix = "/".join(parts[:start])
+            roots_by_token[token].add(prefix if prefix else ".")
+    return roots_by_token
+
+
+def cpp_resolve_include(
+    current: str,
+    directive: tuple[str, str],
+    cpp_units: dict[str, Any],
+    roots_by_token: defaultdict[str, set[str]],
+) -> tuple[str | None, str | None]:
+    """使用与 Clang 装配相同的本地路径规则解析字面量 include。
+
+    Args:
+        current: 包含该指令的仓库相对源码路径。
+        directive: 已读取的起始定界符和 include 路径文本。
+        cpp_units: 本次快照中的 C/C++ 源码单元。
+        roots_by_token: include 后缀对应的候选本地搜索根。
+
+    Returns:
+        命中的源码路径与额外搜索根；当前目录命中无需额外根，无法唯一解析时
+        两项均为 None。该结果不声明仓库外系统头文件存在或不存在。
+    """
+    opener, raw_token = directive
+    token = posixpath.normpath(raw_token)
+    source_parent = PurePosixPath(current).parent.as_posix()
+    relative_candidate = posixpath.normpath(posixpath.join(source_parent, token))
+    if relative_candidate in cpp_units:
+        return relative_candidate, None
+    if token in cpp_units:
+        return token, "."
+    candidates = roots_by_token[token]
+    is_bare_angle = opener == "<" and "/" not in token
+    if is_bare_angle or len(candidates) != 1:
+        return None, None
+    include_root = next(iter(candidates))
+    resolved = posixpath.normpath(posixpath.join(include_root, token))
+    return (resolved, include_root) if resolved in cpp_units else (None, None)
+
+
+def _cpp_header_consumers(
+    snapshot: RepositoryAnalysisSnapshot,
+    header_paths: list[str],
+) -> dict[str, tuple[str, ...]]:
+    """Find authored C++ translation units that transitively include each header."""
+    cpp_units = {
+        PurePosixPath(path).as_posix(): unit
+        for path, unit in snapshot.language_units.items()
+        if unit.language in {"c", "cpp"}
+    }
+    requested = set(header_paths)
+    consumer_depths: dict[str, dict[str, int]] = {path: {} for path in requested}
+    roots_by_token = cpp_include_roots(cpp_units)
+    for translation_unit in sorted(cpp_units):
+        if PurePosixPath(translation_unit).suffix not in {".cpp", ".cc", ".cxx"}:
+            continue
+        pending = [(translation_unit, 0)]
+        visited_depth = {translation_unit: 0}
+        cursor = 0
+        while cursor < len(pending):
+            current, depth = pending[cursor]
+            cursor += 1
+            for source_line in cpp_units[current].source.splitlines():
+                directive = cpp_include_directive(source_line)
+                if directive is None:
+                    continue
+                resolved, _include_root = cpp_resolve_include(
+                    current, directive, cpp_units, roots_by_token
+                )
+                if resolved is None:
+                    continue
+                next_depth = depth + 1
+                if resolved in requested:
+                    previous = consumer_depths[resolved].get(translation_unit)
+                    if previous is None or next_depth < previous:
+                        consumer_depths[resolved][translation_unit] = next_depth
+                if next_depth < visited_depth.get(resolved, next_depth + 1):
+                    visited_depth[resolved] = next_depth
+                    pending.append((resolved, next_depth))
+    result: dict[str, tuple[str, ...]] = {}
+    for path, depths in consumer_depths.items():
+        if not depths:
+            result[path] = ()
+            continue
+        nearest = min(depths.values())
+        result[path] = tuple(
+            sorted(
+                translation_unit
+                for translation_unit, depth in depths.items()
+                if depth == nearest
+            )
+        )
+    return result
 
 
 def clang_include_args(
@@ -793,15 +1459,9 @@ def clang_include_args(
     cpp_units = {
         PurePosixPath(path).as_posix(): unit
         for path, unit in snapshot.language_units.items()
-        if unit.language == "cpp"
+        if unit.language in {"c", "cpp"}
     }
-    roots_by_token: defaultdict[str, set[str]] = defaultdict(set)
-    for relative in cpp_units:
-        parts = PurePosixPath(relative).parts
-        for start in range(len(parts)):
-            token = "/".join(parts[start:])
-            prefix = "/".join(parts[:start])
-            roots_by_token[token].add(prefix if prefix else ".")
+    roots_by_token = cpp_include_roots(cpp_units)
 
     arguments: dict[str, tuple[str, ...]] = {}
     for requested in relative_paths:
@@ -814,34 +1474,17 @@ def clang_include_args(
             if current in visited:
                 continue
             visited.add(current)
-            source_parent = PurePosixPath(current).parent.as_posix()
             for source_line in cpp_units[current].source.splitlines():
-                directive = _cpp_include_directive(source_line)
+                directive = cpp_include_directive(source_line)
                 if directive is None:
                     continue
-                opener, raw_token = directive
-                token = posixpath.normpath(raw_token)
-                relative_candidate = posixpath.normpath(
-                    posixpath.join(source_parent, token)
+                resolved, include_root = cpp_resolve_include(
+                    current, directive, cpp_units, roots_by_token
                 )
-                if relative_candidate in cpp_units:
-                    pending.append(relative_candidate)
+                if resolved is None:
                     continue
-                if token in cpp_units:
-                    include_directories.add(root.resolve())
-                    pending.append(token)
-                    continue
-                candidates = roots_by_token[token]
-                is_bare_angle = (opener, "/" in token) == ("<", False)
-                if is_bare_angle:
-                    continue
-                if len(candidates) != 1:
-                    continue
-                include_root = next(iter(candidates))
-                resolved = posixpath.normpath(posixpath.join(include_root, token))
-                if resolved not in cpp_units:
-                    continue
-                include_directories.add((root / include_root).resolve())
+                if include_root is not None:
+                    include_directories.add((root / include_root).resolve())
                 pending.append(resolved)
 
         flattened = [
@@ -1001,7 +1644,7 @@ def exploratory_clang_invocation(
 
     The fixed frontend dialect is only a best-effort AST exploration. It does
     not establish the project's native C++ standard, and must not suppress
-    missing build contracts (QG208); native compiler failures stay in execution evidence.
+    missing build contracts (coverage only); native compiler failures stay in execution evidence.
 
     Args:
         clang: Clang executable supplied by toolchain discovery.
@@ -1028,6 +1671,62 @@ def exploratory_clang_invocation(
     )
 
 
+def _gcc_clang_semantic_spec(
+    spec: TranslationUnitBuildSpec,
+    clang: str,
+) -> TranslationUnitBuildSpec | None:
+    """Translate only documented GCC C++20 semantic no-ops into a Clang TU.
+
+    The authored GCC command remains the native build contract. Clang is a separate
+    semantic provider; warning switches are omitted because they do not affect AST
+    binding, and GCC's redundant ``-fconcepts`` is omitted only when an explicit
+    C++20-or-newer ``-std`` contract is present. Every other flag is preserved.
+    """
+    compiler_index = next(
+        (
+            index
+            for index, argument in enumerate(spec.arguments)
+            if argument == spec.compiler
+        ),
+        None,
+    )
+    if compiler_index is None:
+        return None
+    arguments = list(spec.arguments[compiler_index + 1 :])
+    standards = [
+        argument.removeprefix("-std=")
+        for argument in arguments
+        if argument.startswith("-std=")
+    ]
+    if not standards:
+        return None
+    standard = standards[-1]
+    match = re.fullmatch(r"(?:gnu\+\+|c\+\+)(2a|2b|2c|[0-9]{2})", standard)
+    if match is None:
+        return None
+    version = {"2a": 20, "2b": 23, "2c": 26}.get(match.group(1))
+    if version is None:
+        try:
+            version = int(match.group(1))
+        except ValueError:
+            return None
+    translated: list[str] = []
+    for argument in arguments:
+        if argument == "-fconcepts":
+            if version < 20:
+                return None
+            continue
+        if argument.startswith("-W") or argument in {"-pedantic", "-pedantic-errors"}:
+            continue
+        translated.append(argument)
+    return replace(
+        spec,
+        compiler=clang,
+        arguments=tuple([*spec.arguments[:compiler_index], clang, *translated]),
+        family=CompilerFamily.CLANG,
+    )
+
+
 def cpp_semantic_invocation(
     relative_path: str,
     materialized_root: Path,
@@ -1035,25 +1734,38 @@ def cpp_semantic_invocation(
     fallback_clang: str | None,
     fallback_include_args: tuple[str, ...] | list[str],
 ) -> tuple[list[str], Path] | None:
-    """Resolve one TU semantic-provider command without changing native build truth.
+    """Resolve a compiler-backed C++ semantic command without changing native build truth.
+
+    Native Clang commands are consumed unchanged. GCC commands may use the separately
+    identified Clang semantic provider only when the authored command declares C++20+
+    and the only removed language switch is the GCC-only, C++20-redundant ``-fconcepts``;
+    diagnostic-only warning switches are excluded. Unknown flags are never guessed.
 
     Args:
-        relative_path: Repository-relative translation-unit path.
+        relative_path: Repository-relative translation-unit source path.
         materialized_root: Immutable source snapshot used by the provider.
         build_specs: Authoritative compilation-database contracts keyed by TU path.
-        fallback_clang: 保留已有私有调用形态；未声明构建契约时禁止用启发式 Clang 代替。
-        fallback_include_args: 保留调用形态；不再猜测编译 flags。
+        fallback_clang: Best-effort provider used only for explicitly exploratory units.
+        fallback_include_args: Include arguments for exploratory units without build contracts.
 
     Returns:
-        Semantic-provider command and working directory, or ``None`` when authoritative
-        build truth exists but no compatible provider is available.
+        Semantic-provider command and working directory, or ``None`` when no compatible
+        compiler-backed provider is available.
     """
     if relative_path not in build_specs:
-        # 未知项目标准与编译选项：返回显式 UNKNOWN，不能猜一个 -std 再宣称语义正确。
         return None
-    return clang_ast_invocation(
-        build_specs[relative_path], materialized_root, relative_path
-    )
+    spec = build_specs[relative_path]
+    if spec.family is CompilerFamily.CLANG:
+        return clang_ast_invocation(spec, materialized_root, relative_path)
+    if spec.family is not CompilerFamily.GCC:
+        return None
+    clang = shutil.which("clang++") or shutil.which("clang")
+    if clang is None:
+        return None
+    translated = _gcc_clang_semantic_spec(spec, clang)
+    if translated is None:
+        return None
+    return clang_ast_invocation(translated, materialized_root, relative_path)
 
 
 def _cpp_metric_declaration(
@@ -1127,6 +1839,16 @@ def _collect_cpp_metric_stream(
     location_file: Path | None = None
     for raw_line in stream:
         text = raw_line.rstrip("\n")
+        # Clang emits a file-qualified source location on the first AST node
+        # after a file transition, then abbreviates later locations to
+        # ``line:``/``col:``.  That first node is often a VarDecl or another
+        # non-function node, so file context must be updated independently of
+        # function-declaration parsing.
+        location = re.search(r"<([^<>]+)>", text)
+        if location is not None:
+            updated_file, _, _ = clang_line_range(location.group(1), location_file)
+            if updated_file is not None:
+                location_file = updated_file
         declaration = _cpp_metric_declaration(
             text, location_file, source_path, relative_path
         )
@@ -1160,83 +1882,158 @@ def _cpp_metric_invocation(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    stream = process.stdout
-    if stream is None:
-        process.kill()
-        process.wait()
-        return None
-    with stream:
-        metrics = _collect_cpp_metric_stream(
-            stream, relative_path, source_path.resolve()
-        )
-    return metrics if process.wait() == 0 else None
+    register_owned_child_process(process)
+    try:
+        stream = process.stdout
+        if stream is None:
+            process.kill()
+            process.wait()
+            return None
+        with stream:
+            metrics = _collect_cpp_metric_stream(
+                stream, relative_path, source_path.resolve()
+            )
+        return metrics if process.wait() == 0 else None
+    finally:
+        unregister_owned_child_process(process)
 
 
 def _cpp_metrics(
     snapshot: RepositoryAnalysisSnapshot,
     paths: list[str],
     fallback_clang: str | None,
+    materialized_root: Path | None = None,
 ) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str]]:
     """提取 C++ 结构指标，并显式返回语义 provider 可用的 TU。"""
     metrics: dict[tuple[str, str], dict[str, Any]] = {}
     available_paths: set[str] = set()
-    with tempfile.TemporaryDirectory(prefix="rqg-cpp-") as directory:
-        root = Path(directory)
-        for path, unit in snapshot.language_units.items():
-            if unit.language == "cpp":
-                destination = root / path
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(unit.source, encoding="utf-8")
-        include_args_by_path = clang_include_args(snapshot, root, paths)
+    temporary = (
+        tempfile.TemporaryDirectory(prefix="rqg-cpp-")
+        if materialized_root is None
+        else None
+    )
+    try:
+        root = materialized_root or Path(temporary.name)
+        if temporary is not None:
+            for path, unit in snapshot.language_units.items():
+                if unit.language in {"c", "cpp"}:
+                    destination = root / path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text(unit.source, encoding="utf-8")
         build_specs = load_compilation_database(snapshot)
+        header_paths = [
+            path
+            for path in paths
+            if path not in build_specs
+            and PurePosixPath(path).suffix in {".h", ".hpp", ".hh", ".hxx"}
+        ]
+        header_consumers = _cpp_header_consumers(snapshot, header_paths)
+        command_paths = sorted(
+            {
+                command_path
+                for path in paths
+                for command_path in (
+                    (path,) if path in build_specs else header_consumers.get(path, ())
+                )
+                if command_path in build_specs
+            }
+        )
+        include_args_by_path = clang_include_args(snapshot, root, command_paths)
         for relative_path in paths:
             source = root / relative_path
             if not source.is_file():
                 continue
-            invocation = cpp_semantic_invocation(
-                relative_path,
-                root,
-                build_specs,
-                fallback_clang,
-                include_args_by_path[relative_path],
+            command_paths = (
+                (relative_path,)
+                if relative_path in build_specs
+                else tuple(
+                    path
+                    for path in header_consumers.get(relative_path, ())
+                    if path in build_specs
+                )
             )
-            if invocation is None:
+            if not command_paths:
                 continue
-            command, cwd = invocation
-            collected = _cpp_metric_invocation(command, cwd, relative_path, source)
-            if collected is None:
+            contexts: list[dict[tuple[str, str], dict[str, Any]]] = []
+            for command_path in command_paths:
+                invocation = cpp_semantic_invocation(
+                    command_path,
+                    root,
+                    build_specs,
+                    fallback_clang,
+                    include_args_by_path[command_path],
+                )
+                if invocation is None:
+                    contexts = []
+                    break
+                command, cwd = invocation
+                collected = _cpp_metric_invocation(command, cwd, relative_path, source)
+                if collected is None:
+                    contexts = []
+                    break
+                contexts.append(collected)
+            if not contexts or any(context != contexts[0] for context in contexts[1:]):
                 continue
-            metrics.update(collected)
+            metrics.update(contexts[0])
             available_paths.add(relative_path)
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
     return metrics, available_paths
 
 
-def multilang_findings(
+def _multilang_findings_prepared(
     target: RepositoryAnalysisSnapshot,
     config: GuardConfig,
-    base: RepositoryAnalysisSnapshot | None = None,
+    base: RepositoryAnalysisSnapshot | None,
+    trusted_java_compile: bool,
+    target_build_preparation: dict[str, object],
+    base_build_preparation: dict[str, object] | None,
+    target_materialized_root: Path | None,
+    base_materialized_root: Path | None,
 ) -> tuple[list[Finding], dict[str, Any]]:
-    """从统一仓库快照生成 JS/TS/CSS/HTML/C++ 结构事实和发现。
-
-    Args:
-        target: 当前比较目标的统一仓库分析快照。
-        config: 当前 Repository Quality Guard 扫描配置。
-        base: 可选 Git 基线快照；存在时额外生成跨版本结构差分。
-
-    Returns:
-        多语言发现列表，以及稳定的文件计数与 parser 摘要。
-    """
-    target_facts = node_facts(target)
+    """从已准备的统一源码快照生成 JS/TS/CSS/HTML/C/C++ 结构事实和发现。"""
+    snapshots = [target] if base is None else [target, base]
+    receipts = []
+    facts_by_snapshot = _node_facts_batch(
+        snapshots, graph_facts=False, work_receipts=receipts
+    )
+    target_facts = facts_by_snapshot[0]
     scripts = [item for item in target_facts if item["language"] in SCRIPT_LANGUAGES]
-    findings = _definition_findings(scripts, config)
+    aggregate = _ScriptAggregateIndex(target.root, "target")
+    aggregate.update(target_facts)
+    base_aggregate = None
+    if base is not None:
+        base_aggregate = _ScriptAggregateIndex(target.root, "base")
+        base_aggregate.update(facts_by_snapshot[1])
+    from .cpp_contracts import cpp_contracts
+
+    findings = _definition_findings(scripts, config, aggregate)
+    cpp_reviews, cpp_observations = cpp_contracts(target, config)
+    findings.extend(cpp_reviews)
+    java_findings, java_method_count = _java_definition_findings(target, config)
+    findings.extend(java_findings)
+    c_findings, c_function_count = _c_definition_findings(target, config)
+    findings.extend(c_findings)
+    go_findings, go_function_count = _go_definition_findings(target, config)
+    findings.extend(go_findings)
+    rust_findings, rust_function_count = _rust_definition_findings(target, config)
+    findings.extend(rust_findings)
     findings.extend(_script_architecture_findings(scripts))
     findings.extend(_css_findings(target_facts))
     findings.extend(_html_findings(target))
 
     if base is not None:
-        base_facts = node_facts(base)
-        findings.extend(_script_diff_findings(base_facts, target_facts))
-        findings.extend(_cpp_changed_findings(base, target, config))
+        findings.extend(aggregate.delta_findings(base_aggregate))
+        findings.extend(
+            _cpp_changed_findings(
+                base,
+                target,
+                config,
+                base_materialized_root,
+                target_materialized_root,
+            )
+        )
 
     findings.sort(
         key=lambda finding: (
@@ -1248,22 +2045,45 @@ def multilang_findings(
         )
     )
     counts = Counter(unit.language for unit in target.language_units.values())
-    cpp_build_specs = load_compilation_database(target)
+    counts.update(unit.language for unit in target.syntax_candidate_units.values())
+    counts["python"] += len(target.units)
+    unsupported_counts = Counter(language for _, language in target.unsupported_sources)
+    cpp_build_variants = load_compilation_database_variants(target)
+    cpp_build_specs = {
+        path: variants[0]
+        for path, variants in cpp_build_variants.items()
+        if len(variants) == 1
+    }
+    native_build_discovery = discover_native_build_contracts(target, cpp_build_specs)
     compiler_families = Counter(spec.family.value for spec in cpp_build_specs.values())
     cpp_translation_units = tuple(
         path
         for path in target.language_paths
-        if Path(path).suffix.lower() in {".cpp", ".cc", ".cxx"}
-        and target.language_units[path].language == "cpp"
+        if Path(path).suffix.lower() in {".c", ".cpp", ".cc", ".cxx"}
+        and target.language_units[path].language in {"c", "cpp"}
         and not any(
             part.lower() in {"3rd_party", "third_party", "vendor", "vendored"}
             for part in PurePosixPath(path).parts[:-1]
         )
     )
+    for path in cpp_translation_units:
+        unit = target.language_units[path]
+        findings.extend(
+            ModuleLineLimitRule().evaluate(
+                NormalizedModuleSizeContext(
+                    path=path,
+                    lines=unit.source.count("\n") + 1,
+                    config=config,
+                    language=unit.language,
+                    source=_SOURCE,
+                )
+            )
+        )
     missing_cpp_contracts = tuple(
         path for path in cpp_translation_units if path not in cpp_build_specs
     )
     native_counts: Counter[str] = Counter()
+    native_states: dict[str, NativeSyntaxState] = {}
     native_failures: list[dict[str, object]] = []
     native_unavailable: list[str] = []
     # 编译数据库由项目构建系统生成；按原始语言标准和编译器验证，绝不凭文件名猜测 -std。
@@ -1282,6 +2102,7 @@ def multilang_findings(
             continue
         result = check_native_syntax(spec)
         native_counts[result.state.value] += 1
+        native_states[path] = result.state
         if result.state is NativeSyntaxState.UNAVAILABLE:
             native_unavailable.append(path)
         if result.state is NativeSyntaxState.FAIL:
@@ -1296,13 +2117,6 @@ def multilang_findings(
                     "stderr": result.stderr[:4000],
                 }
             )
-    findings.extend(
-        NativeCppCoverageRule().evaluate(
-            NativeCoverageContext(
-                tuple(native_unavailable), missing_cpp_contracts, cpp_translation_units
-            )
-        )
-    )
     findings.sort(
         key=lambda finding: (
             finding.path,
@@ -1312,20 +2126,136 @@ def multilang_findings(
             finding.symbol,
         )
     )
+    language_coverage = language_coverage_rows(
+        target,
+        config,
+        cpp_translation_units,
+        cpp_build_specs,
+        native_states,
+        target_facts,
+    )
+    java_compilation = None
+    if trusted_java_compile:
+        from .relation_graph import RepositoryRelationGraph
+
+        graph = RepositoryRelationGraph(target)
+        java_compilation = graph.observe_java_compiler(trusted_compile=True)
     summary = {
         "files": dict(sorted(counts.items())),
+        "language_coverage": language_coverage,
+        "language_coverage_verdict": language_coverage_verdict(language_coverage),
+        "zero_config_native_capabilities": zero_config_native_capabilities(
+            target,
+            language_coverage,
+            cpp_build_specs,
+            native_states,
+            target_facts,
+            java_compilation,
+        ),
         "total_files": sum(counts.values()),
+        "unsupported_source_candidates": dict(sorted(unsupported_counts.items())),
+        "unsupported_source_candidate_files": len(target.unsupported_sources),
+        "language_detection_basis": "repository paths and exact suffixes; not runtime/compiler proof",
         "findings": len(findings),
+        "java_method_count": java_method_count,
+        "c_function_count": c_function_count,
+        "go_function_count": go_function_count,
+        "rust_function_count": rust_function_count,
         "parser": (
-            "bundled TypeScript/PostCSS + HTMLParser; C++ build contract + optional Clang AST"
+            "bundled TypeScript/PostCSS + HTMLParser + Tree-sitter C/Java/Go/Rust; C/C++ build contract + optional Clang AST"
         ),
         "cpp_build_contracts": len(cpp_build_specs),
+        "cpp_multi_target_contracts": {
+            path: tuple(
+                {
+                    "variant_id": compilation_variant_identity(spec),
+                    "database": spec.database.relative_to(target.root).as_posix(),
+                    "compiler": spec.compiler,
+                    "compiler_family": spec.family.value,
+                    "arguments": spec.arguments,
+                    "semantic_binding": "UNKNOWN",
+                }
+                for spec in variants
+            )
+            for path, variants in cpp_build_variants.items()
+            if len(variants) > 1
+        },
+        "cpp_build_systems": native_build_discovery["build_systems"],
+        "cpp_build_discovery_state": native_build_discovery["status"],
         "cpp_compiler_families": dict(sorted(compiler_families.items())),
         "cpp_translation_units": len(cpp_translation_units),
         "cpp_missing_native_build_contracts": len(missing_cpp_contracts),
         "cpp_semantic_coverage": "NOT_MEASURED",
+        "cpp_contract_observations": cpp_observations,
         "cpp_native_syntax": dict(sorted(native_counts.items())),
         "cpp_native_failures": native_failures,
         "cpp_native_unavailable": len(native_unavailable),
+        "cpp_native_unavailable_paths": sorted(native_unavailable),
+        "cpp_missing_build_paths": sorted(missing_cpp_contracts),
+        "cpp_build_preparation": target_build_preparation,
+        "cpp_baseline_build_preparation": base_build_preparation,
     }
+    if java_compilation is not None:
+        summary["java_compiler_source_set"] = java_compilation
+    aggregate.save()
+    if base_aggregate is not None:
+        base_aggregate.save()
+    if (
+        scripts
+        or base_aggregate is not None
+        and any(item["language"] in SCRIPT_LANGUAGES for item in facts_by_snapshot[1])
+    ):
+        # 工作量回执与确定性的语义报告分离，避免暖态改变 Finding 身份。
+        identity = hashlib.sha256(str(target.root.resolve()).encode()).hexdigest()
+        receipt = {
+            "schema": "rqg.script-work.v1",
+            "snapshots": [
+                {
+                    "label": snapshot.label,
+                    "projects": work.get("projects", []),
+                    "evaluated_buckets": index.evaluated_buckets,
+                }
+                for snapshot, work, index in zip(
+                    snapshots, receipts, [aggregate, base_aggregate]
+                )
+            ],
+        }
+        store_content_bytes(
+            private_cache_directory("script-work") / (identity + ".json"),
+            json.dumps(receipt, sort_keys=True).encode(),
+        )
     return findings, summary
+
+
+def multilang_findings(
+    target: RepositoryAnalysisSnapshot,
+    config: GuardConfig,
+    base: RepositoryAnalysisSnapshot | None = None,
+    trusted_java_compile: bool = False,
+) -> tuple[list[Finding], dict[str, Any]]:
+    """准备快照自己的 CMake 编译合同，再运行统一多语言生产扫描。
+
+    CMake 生成的数据库只在本次扫描生命周期内有效；基线与目标分别从
+    各自快照物化，不能共享当前工作树的构建配置。
+    """
+    with ExitStack() as stack:
+        target, target_preparation, target_root = stack.enter_context(
+            prepare_cmake_build_contract(target)
+        )
+        if base is not None:
+            base, base_preparation, base_root = stack.enter_context(
+                prepare_cmake_build_contract(base)
+            )
+        else:
+            base_preparation = None
+            base_root = None
+        return _multilang_findings_prepared(
+            target,
+            config,
+            base,
+            trusted_java_compile,
+            target_preparation,
+            base_preparation,
+            target_root,
+            base_root,
+        )

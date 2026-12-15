@@ -1,0 +1,1232 @@
+#[cfg(feature = "flow")]
+mod async_usage_cli;
+mod calls_cli;
+#[cfg(feature = "flow")]
+mod contract_evidence_calls;
+mod contract_evidence_cli;
+#[cfg(feature = "flow")]
+mod contract_evidence_closure;
+#[cfg(feature = "flow")]
+mod contract_evidence_flow;
+#[cfg(feature = "flow")]
+mod contract_evidence_guards;
+#[cfg(feature = "flow")]
+mod contract_evidence_observations;
+mod entry_coverage;
+mod exports_cli;
+#[cfg(feature = "flow")]
+mod flow_state_cli;
+mod imports_cli;
+mod inheritance_cli;
+#[cfg(feature = "flow")]
+mod native_semantics_cli;
+mod references_cli;
+mod session_image;
+
+use session_image::SessionImage;
+use brokk_bifrost_analysis::analyzer::workspace::WorkspaceProjectionLease;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::env;
+use std::error::Error;
+use std::ffi::OsString;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use brokk_bifrost_analysis::analyzer::usages::{DEFAULT_MAX_FILES, DEFAULT_MAX_USAGES};
+use brokk_bifrost_analysis::analyzer::packs_document::{WorkspacePacksConfig, load_workspace_packs_config_at};
+use brokk_bifrost_core::analyzer::code_unit_index::CodeUnitIndex;
+use brokk_bifrost_core::analyzer::model::{CodeUnit, Range};
+use brokk_bifrost_core::analyzer::project::Project;
+use brokk_bifrost_core::gitblob::has_object_database;
+use brokk_bifrost_core::retention_budget::RetentionBudget;
+use rqg_graph::provenance::{
+    BIFROST_COMMIT, BIFROST_VERSION, ProviderRun, QueryBudget, QueryTermination, SourceSnapshot,
+    SessionSourceSnapshot, StoreIdentity,
+};
+use rqg_graph::{AnalyzerConfig, FactsAdapter, FilesystemProject, WorkspaceAnalyzer};
+use serde_json::{Value, json};
+
+const DECLARATIONS_SCHEMA: &str = "rqg.graph.declarations.v1";
+
+thread_local! {
+    static SESSION_IMAGE: RefCell<Option<SessionImage>> = const { RefCell::new(None) };
+    static SESSION_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static SESSION_WORKSPACE: RefCell<Option<(PathBuf, bool, AnalyzerConfig, Option<WorkspacePacksConfig>, Arc<WorkspaceAnalyzer>, Option<WorkspaceProjectionLease>)>> = const { RefCell::new(None) };
+    static SESSION_VERIFIED_SNAPSHOT: RefCell<Option<Arc<SourceSnapshot>>> = const { RefCell::new(None) };
+    static SESSION_MODEL_CONTEXT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+static PROVIDER_PANICS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+fn install_provider_panic_observer() {
+    let previous_hook = std::panic::take_hook();
+    let print_backtrace = env::var_os("RQG_GRAPH_BACKTRACE").is_some();
+    std::panic::set_hook(Box::new(move |info| {
+        let diagnostic = info.to_string();
+        PROVIDER_PANICS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .expect("provider panic diagnostics mutex")
+            .push(diagnostic.clone());
+        eprintln!(
+            "[Bifrost panic] {}",
+            diagnostic.lines().next().unwrap_or("provider panic")
+        );
+        if print_backtrace {
+            previous_hook(info);
+        }
+    }));
+}
+
+pub(crate) fn provider_panic_diagnostics() -> Vec<String> {
+    PROVIDER_PANICS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .expect("provider panic diagnostics mutex")
+        .clone()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    ModelInputs,
+    Declarations,
+    References,
+    Imports,
+    Exports,
+    Calls,
+    Inheritance,
+    FlowState,
+    AsyncUsage,
+    ContractEvidence,
+}
+
+struct Arguments {
+    command: Command,
+    repository: PathBuf,
+    pretty: bool,
+    target_fqn: Option<String>,
+    target_id: Option<String>,
+    file: Option<PathBuf>,
+    max_files: usize,
+    max_usages: usize,
+    direction: Option<String>,
+    max_sites: usize,
+    contracts_json: Option<PathBuf>,
+    local_origins: bool,
+    python_only: bool,
+}
+
+fn usage() -> &'static str {
+    "Usage:\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins]] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
+}
+
+fn next_value(
+    arguments: &mut impl Iterator<Item = OsString>,
+    option: &str,
+) -> Result<OsString, String> {
+    arguments
+        .next()
+        .ok_or_else(|| format!("{option} requires a value"))
+}
+
+fn parse_positive_usize(value: OsString, option: &str) -> Result<usize, String> {
+    let text = value
+        .into_string()
+        .map_err(|_| format!("{option} value must be UTF-8"))?;
+    let parsed = text
+        .parse::<usize>()
+        .map_err(|_| format!("{option} must be a positive integer"))?;
+    if parsed == 0 {
+        return Err(format!("{option} must be greater than zero"));
+    }
+    Ok(parsed)
+}
+
+fn parse_arguments() -> Result<Option<Arguments>, String> {
+    parse_arguments_from(env::args_os().skip(1))
+}
+
+fn parse_arguments_from(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<Option<Arguments>, String> {
+    let mut arguments = arguments;
+    let Some(command) = arguments.next() else {
+        return Err(usage().to_owned());
+    };
+    if command == OsString::from("--help") || command == OsString::from("-h") {
+        println!("{}", usage());
+        return Ok(None);
+    }
+    let command = match command.to_str() {
+        Some("model-inputs") => Command::ModelInputs,
+        Some("declarations") => Command::Declarations,
+        Some("references") => Command::References,
+        Some("imports") => Command::Imports,
+        Some("exports") => Command::Exports,
+        Some("calls") => Command::Calls,
+        Some("inheritance") => Command::Inheritance,
+        Some("flow-state") => Command::FlowState,
+        Some("async-usage") => Command::AsyncUsage,
+        Some("contract-evidence") => Command::ContractEvidence,
+        Some(other) => return Err(format!("unknown command: {other}\n{}", usage())),
+        None => return Err("command name is not valid UTF-8".to_owned()),
+    };
+
+    let mut repository = None;
+    let mut pretty = false;
+    let mut target_fqn = None;
+    let mut target_id = None;
+    let mut file = None;
+    let mut max_files = DEFAULT_MAX_FILES;
+    let mut max_usages = DEFAULT_MAX_USAGES;
+    let mut max_sites = DEFAULT_MAX_USAGES;
+    let mut direction = None;
+    let mut max_files_seen = false;
+    let mut max_usages_seen = false;
+    let mut max_sites_seen = false;
+    let mut direction_seen = false;
+    let mut contracts_json = None;
+    let mut local_origins = false;
+    let mut python_only = false;
+    let mut query_options_seen = false;
+
+    while let Some(argument) = arguments.next() {
+        match argument.to_str() {
+            Some("--repo") => {
+                if repository.is_some() {
+                    return Err("--repo may be supplied only once".to_owned());
+                }
+                repository = Some(PathBuf::from(next_value(&mut arguments, "--repo")?));
+            }
+            Some("--format") => {
+                let value = next_value(&mut arguments, "--format")?;
+                if value != OsString::from("json") {
+                    return Err(format!(
+                        "unsupported format: {} (expected json)",
+                        value.to_string_lossy()
+                    ));
+                }
+            }
+            Some("--local-origins") if !local_origins => local_origins = true,
+            Some("--pretty") => pretty = true,
+            Some("--language") => {
+                if python_only {
+                    return Err("--language may be supplied only once".to_owned());
+                }
+                if next_value(&mut arguments, "--language")? != OsString::from("python") {
+                    return Err("--language supports only python".to_owned());
+                }
+                python_only = true;
+            }
+            Some("--target-fqn") => {
+                query_options_seen = true;
+                if target_fqn.is_some() {
+                    return Err("--target-fqn may be supplied only once".to_owned());
+                }
+                target_fqn = Some(
+                    next_value(&mut arguments, "--target-fqn")?
+                        .into_string()
+                        .map_err(|_| "--target-fqn must be UTF-8".to_owned())?,
+                );
+            }
+            Some("--target-id") => {
+                query_options_seen = true;
+                if target_id.is_some() {
+                    return Err("--target-id may be supplied only once".to_owned());
+                }
+                target_id = Some(
+                    next_value(&mut arguments, "--target-id")?
+                        .into_string()
+                        .map_err(|_| "--target-id must be UTF-8".to_owned())?,
+                );
+            }
+            Some("--file") => {
+                query_options_seen = true;
+                if file.is_some() {
+                    return Err("--file may be supplied only once".to_owned());
+                }
+                file = Some(PathBuf::from(next_value(&mut arguments, "--file")?));
+            }
+            Some("--max-files") => {
+                query_options_seen = true;
+                if max_files_seen {
+                    return Err("--max-files may be supplied only once".to_owned());
+                }
+                max_files_seen = true;
+                max_files = parse_positive_usize(
+                    next_value(&mut arguments, "--max-files")?,
+                    "--max-files",
+                )?;
+            }
+            Some("--max-usages") => {
+                query_options_seen = true;
+                if max_usages_seen {
+                    return Err("--max-usages may be supplied only once".to_owned());
+                }
+                max_usages_seen = true;
+                max_usages = parse_positive_usize(
+                    next_value(&mut arguments, "--max-usages")?,
+                    "--max-usages",
+                )?;
+            }
+            Some("--contracts-json") => {
+                if contracts_json.is_some() {
+                    return Err("--contracts-json may be supplied only once".to_owned());
+                }
+                contracts_json = Some(PathBuf::from(next_value(
+                    &mut arguments,
+                    "--contracts-json",
+                )?));
+            }
+            Some("--direction") => {
+                query_options_seen = true;
+                if direction_seen {
+                    return Err("--direction may be supplied only once".to_owned());
+                }
+                direction_seen = true;
+                direction = Some(
+                    next_value(&mut arguments, "--direction")?
+                        .into_string()
+                        .map_err(|_| "--direction must be UTF-8".to_owned())?,
+                );
+            }
+            Some("--max-sites") => {
+                query_options_seen = true;
+                if max_sites_seen {
+                    return Err("--max-sites may be supplied only once".to_owned());
+                }
+                max_sites_seen = true;
+                max_sites = parse_positive_usize(
+                    next_value(&mut arguments, "--max-sites")?,
+                    "--max-sites",
+                )?;
+            }
+            Some("--help") | Some("-h") => {
+                println!("{}", usage());
+                return Ok(None);
+            }
+            Some(option) => return Err(format!("unknown option: {option}\n{}", usage())),
+            None => return Err("command-line option is not valid UTF-8".to_owned()),
+        }
+    }
+
+    let repository = repository.ok_or_else(|| format!("--repo is required\n{}", usage()))?;
+    if command != Command::ContractEvidence && contracts_json.is_some() {
+        return Err("--contracts-json is valid only for contract-evidence".to_owned());
+    }
+    if local_origins && (command != Command::FlowState || !python_only) {
+        return Err("--local-origins requires flow-state --language python".into());
+    }
+    if python_only && !matches!(
+        command,
+        Command::Declarations | Command::References | Command::Imports | Command::FlowState | Command::AsyncUsage
+    ) {
+        return Err("--language is valid only for declarations, references, imports, flow-state or async-usage".to_owned());
+    }
+    match command {
+        Command::ModelInputs => {
+            if query_options_seen || file.is_some() {
+                return Err("model-inputs accepts only --repo and JSON formatting options".to_owned());
+            }
+        }
+        Command::References => {
+            if target_fqn.is_some() == target_id.is_some() {
+                return Err(
+                    "references requires exactly one of --target-id or --target-fqn".to_owned(),
+                );
+            }
+            if target_id.is_some() && file.is_none() {
+                return Err(
+                    "--target-id requires --file with the declaration's relative source path"
+                        .to_owned(),
+                );
+            }
+            if file.is_some() && target_fqn.is_none() && target_id.is_none() {
+                return Err("--file requires --target-id or --target-fqn".to_owned());
+            }
+            if direction_seen || max_sites_seen {
+                return Err("--direction and --max-sites are valid only for calls".to_owned());
+            }
+        }
+        Command::Calls => {
+            match direction.as_deref() {
+                Some("incoming" | "outgoing") => {}
+                Some(value) => {
+                    return Err(format!(
+                        "unsupported calls direction: {value} (expected incoming or outgoing)"
+                    ));
+                }
+                None => return Err("calls requires --direction incoming|outgoing".to_owned()),
+            }
+            if target_fqn.is_some() == target_id.is_some() {
+                return Err("calls requires exactly one of --target-id or --target-fqn".to_owned());
+            }
+            if target_id.is_some() && file.is_none() {
+                return Err(
+                    "--target-id requires --file with the declaration's relative source path"
+                        .to_owned(),
+                );
+            }
+            if file.is_some() && target_fqn.is_none() && target_id.is_none() {
+                return Err("--file requires --target-id or --target-fqn".to_owned());
+            }
+            if max_usages_seen {
+                return Err("--max-usages is valid only for references".to_owned());
+            }
+            if direction.as_deref() == Some("outgoing") && max_files_seen {
+                return Err("--max-files is valid only for incoming calls".to_owned());
+            }
+        }
+        Command::Inheritance => {
+            match direction.as_deref() {
+                Some("ancestors" | "descendants" | "member-family") => {}
+                Some(value) => {
+                    return Err(format!(
+                        "unsupported inheritance direction: {value} (expected ancestors, descendants or member-family)"
+                    ));
+                }
+                None => {
+                    return Err(
+                        "inheritance requires --direction ancestors|descendants|member-family"
+                            .to_owned(),
+                    );
+                }
+            }
+            if target_fqn.is_some() == target_id.is_some() {
+                return Err(
+                    "inheritance requires exactly one of --target-id or --target-fqn".to_owned(),
+                );
+            }
+            if target_id.is_some() && file.is_none() {
+                return Err(
+                    "--target-id requires --file with the declaration's relative source path"
+                        .to_owned(),
+                );
+            }
+            if max_files_seen || max_usages_seen || max_sites_seen {
+                return Err("query budgets are not configurable for inheritance".to_owned());
+            }
+        }
+        Command::Imports | Command::Exports => {
+            if target_fqn.is_some() || target_id.is_some() || max_files_seen || max_usages_seen {
+                return Err(
+                    "references selectors and budgets are valid only for the references command"
+                        .to_owned(),
+                );
+            }
+            if direction_seen || max_sites_seen {
+                return Err("--direction and --max-sites are valid only for calls".to_owned());
+            }
+        }
+        Command::ContractEvidence => {
+            if target_id.is_none()
+                || target_fqn.is_some()
+                || file.is_none()
+                || contracts_json.is_none()
+            {
+                return Err(
+                    "contract-evidence requires --target-id, --file and --contracts-json"
+                        .to_owned(),
+                );
+            }
+            if direction_seen || max_files_seen || max_usages_seen || max_sites_seen {
+                return Err(
+                    "contract-evidence does not accept graph traversal budgets or direction"
+                        .to_owned(),
+                );
+            }
+        }
+        Command::FlowState | Command::AsyncUsage => {
+            let operation = if command == Command::FlowState { "flow-state" } else { "async-usage" };
+            if file.is_none() {
+                return Err(format!("{operation} requires --file REL_PATH"));
+            }
+            if target_fqn.is_some() || target_id.is_some() || max_files_seen || max_usages_seen {
+                return Err(format!("{operation} accepts only a file-scoped query"));
+            }
+            if direction_seen || max_sites_seen {
+                return Err("--direction and --max-sites are valid only for calls".to_owned());
+            }
+        }
+        Command::Declarations
+            if query_options_seen
+                && (target_fqn.is_some()
+                    || target_id.is_some()
+                    || direction_seen
+                    || max_files_seen
+                    || max_sites_seen
+                    || max_usages_seen) =>
+        {
+            return Err(
+                "query selectors and budgets are valid only for references, calls or inheritance"
+                    .to_owned(),
+            );
+        }
+        Command::Declarations => {}
+    }
+
+    Ok(Some(Arguments {
+        command,
+        repository,
+        pretty,
+        target_fqn,
+        target_id,
+        file,
+        max_files,
+        max_usages,
+        direction,
+        max_sites,
+        contracts_json,
+        local_origins,
+        python_only,
+    }))
+}
+
+pub(crate) fn source_range(range: &Range) -> Value {
+    json!({
+        "start_byte": range.start_byte,
+        "end_byte": range.end_byte,
+        "start_line": range.start_line,
+        "end_line": range.end_line,
+    })
+}
+
+pub(crate) fn source_span_record(
+    span: brokk_bifrost_analysis::analyzer::semantic::SourceSpan,
+) -> Value {
+    json!({
+        "start_byte": span.start_byte(),
+        "end_byte": span.end_byte(),
+        "start_line": span.start().line() + 1,
+        "end_line": span.end().line() + 1,
+    })
+}
+
+pub(crate) fn declaration_record(unit: &CodeUnit, workspace: &dyn CodeUnitIndex) -> Value {
+    let mut ranges = workspace.ranges_of(unit);
+    ranges.sort();
+    ranges.dedup();
+    let primary_range = ranges.first().map(source_range);
+    json!({
+        "declaration_id": unit.declaration_id().to_string(),
+        "kind": unit.kind().identity_label(),
+        "name": unit.terminal_name(),
+        "qualified_name": unit.fq_name_str(),
+        "qualified_name_segments": unit.fq_segment_texts(),
+        "signature": unit.signature(),
+        "language": unit.source().declaration_language().config_label(),
+        "source_path": unit.source().rel_path().to_string_lossy(),
+        "source_range": primary_range,
+        "source_ranges": ranges.iter().map(source_range).collect::<Vec<_>>(),
+        "synthetic": unit.is_synthetic(),
+    })
+}
+
+/// 复用本次 Session 请求已校验的完整源码快照，避免重复遍历源码。
+/// 独立 CLI 每次重新取快照，Session 每次请求仍执行完整校验。
+pub(crate) fn source_snapshot_for_query(project: &dyn Project) -> io::Result<Arc<SourceSnapshot>> {
+    if SESSION_ACTIVE.with(Cell::get) {
+        if let Some(snapshot) = SESSION_VERIFIED_SNAPSHOT.with(|slot| slot.borrow().clone()) {
+            return Ok(snapshot);
+        }
+    }
+    SourceSnapshot::capture(project).map(Arc::new)
+}
+
+fn activate_query_models(
+    workspace: &WorkspaceAnalyzer,
+    config: &AnalyzerConfig,
+    root: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    SESSION_IMAGE.with(|slot| {
+        let image = slot.borrow();
+        let origin = image.as_ref().map_or(root, |image| image.origin.as_path());
+        // 冻结视图决定选择文档，原仓持有 catalog；不以实时配置替换历史配置。
+        rqg_graph::workspace::activate_installed_python_models_from(workspace, config, root, origin)
+    })
+}
+
+fn query_store(root: &std::path::Path) -> StoreIdentity {
+    SESSION_IMAGE.with(|slot| {
+        if let Some(image) = slot.borrow().as_ref().filter(|image| image.persistent) {
+            StoreIdentity::persistent(&image.origin)
+        } else if has_object_database(root) {
+            StoreIdentity::persistent(root)
+        } else {
+            StoreIdentity::ephemeral(root)
+        }
+    })
+}
+
+pub(crate) fn open_workspace_with_progress(
+    project: Arc<dyn Project>,
+    config: AnalyzerConfig,
+) -> Result<Arc<WorkspaceAnalyzer>, Box<dyn Error>> {
+    open_workspace_with_language_scope(project, config, false)
+}
+
+pub(crate) fn open_workspace_with_language_scope(
+    project: Arc<dyn Project>,
+    config: AnalyzerConfig,
+    python_only: bool,
+) -> Result<Arc<WorkspaceAnalyzer>, Box<dyn Error>> {
+    let packs_config = match load_workspace_packs_config_at(project.root()) {
+        Ok(config) => config,
+        Err(error) => {
+            SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+            return Err(error.into());
+        }
+    };
+    if let Some(cached) = SESSION_ACTIVE
+        .with(Cell::get)
+        .then(|| {
+            SESSION_WORKSPACE.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .filter(|(root, scope, selected, packs, _, _)| root == project.root() && *scope == python_only && selected == &config && packs == &packs_config)
+                    .map(|(_, _, _, _, workspace, _)| Arc::clone(workspace))
+            })
+        })
+        .flatten()
+    {
+        if let Err(error) = activate_query_models(&cached, &config, project.root()) {
+            SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+            return Err(error);
+        }
+        return Ok(cached);
+    }
+    // A different scope must be rebuilt; release the prior workspace before
+    // constructing it so mixed-language sessions do not retain both at once.
+    if SESSION_ACTIVE.with(Cell::get) {
+        SESSION_WORKSPACE.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+    let budget = RetentionBudget::new(config.retention_budget_bytes());
+    let revision = SESSION_IMAGE.with(|slot| {
+        let image = slot.borrow();
+        let image = image.as_ref().filter(|image| image.persistent)?;
+        Some(SESSION_VERIFIED_SNAPSHOT.with(|source| {
+            let source = source.borrow();
+            image.workspace(Arc::clone(&project), config.clone(), python_only,
+                source.as_deref().ok_or("unverified revision image")?, &budget)
+        }))
+    }).transpose()?;
+    let mut projection = None;
+    let workspace = if let Some((workspace, lease)) = revision {
+        projection = Some(lease);
+        workspace
+    } else if python_only {
+        use brokk_bifrost_core::analyzer::Language;
+        let languages = std::collections::BTreeSet::from([Language::Python]);
+        if has_object_database(project.root()) {
+            WorkspaceAnalyzer::build_persisted_for_languages_with_budget(
+                Arc::clone(&project),
+                config.clone(),
+                &languages,
+                &budget,
+            )?
+        } else {
+            WorkspaceAnalyzer::build_ephemeral_for_languages_footgun_with_budget(
+                Arc::clone(&project),
+                config.clone(),
+                &languages,
+                &budget,
+            )?
+        }
+    } else if has_object_database(project.root()) {
+        let current_progress = Arc::new(Mutex::new(None));
+        let progress_state = Arc::clone(&current_progress);
+        let workspace = WorkspaceAnalyzer::build_persisted_with_budget_and_progress(
+            Arc::clone(&project),
+            config.clone(),
+            &budget,
+            move |event| {
+                let mut current = progress_state.lock().expect("Bifrost progress mutex");
+                let phase = (event.phase, event.language);
+                if *current != Some(phase) {
+                    if current.is_some() {
+                        eprintln!();
+                    }
+                    *current = Some(phase);
+                }
+                let total = event.total.max(1);
+                let completed = event.completed.min(total);
+                let width = 20usize;
+                let filled = completed.saturating_mul(width) / total;
+                let bar = format!("{}{}", "#".repeat(filled), "-".repeat(width - filled));
+                let percent = completed.saturating_mul(100) / total;
+                eprint!(
+                    "\r[Bifrost] {:?} {} [{bar}] {percent:>3}% {}/{}",
+                    event.phase,
+                    event.language.config_label(),
+                    event.completed,
+                    event.total,
+                );
+                if let Some(file) = event.file.as_ref() {
+                    eprint!(" {}", file.rel_path().display());
+                }
+                let _ = io::stderr().flush();
+            },
+        )?;
+        eprintln!();
+        workspace
+    } else {
+        WorkspaceAnalyzer::build_ephemeral_footgun_with_budget(
+            Arc::clone(&project),
+            config.clone(),
+            &budget,
+        )?
+    };
+    activate_query_models(&workspace, &config, project.root())?;
+    let workspace = Arc::new(workspace);
+    if SESSION_ACTIVE.with(Cell::get) {
+        SESSION_WORKSPACE.with(|slot| {
+            *slot.borrow_mut() = Some((
+                project.root().to_path_buf(),
+                python_only,
+                config,
+                packs_config,
+                Arc::clone(&workspace),
+                projection,
+            ));
+        });
+    }
+    Ok(workspace)
+}
+
+fn declarations_document(
+    repository: PathBuf,
+    selected_file: Option<PathBuf>,
+    python_only: bool,
+) -> Result<Value, Box<dyn Error>> {
+    let profile = env::var_os("RQG_GRAPH_PROFILE").is_some();
+    let mut stage_start = std::time::Instant::now();
+    let mut phase = |label: &str| {
+        if profile {
+            eprintln!(
+                "[RQG-PROFILE] {label}: {:.3}s",
+                stage_start.elapsed().as_secs_f64()
+            );
+        }
+        stage_start = std::time::Instant::now();
+    };
+    let project = FilesystemProject::new(repository)?;
+    let source_snapshot = source_snapshot_for_query(&project)?;
+    phase("source_snapshot");
+    let store = crate::query_store(project.root());
+    let (files, omissions) = project.all_files_with_omissions()?;
+    // 文件选择只收窄声明与语义投影；跨文件身份及 Session 仍使用完整快照。
+    // 无文件选择时维持工作区声明索引，不额外派生各文件的 FlowState。
+    let files = files.iter().filter(|file| {
+        selected_file.as_ref().is_none_or(|path| file.rel_path() == path.as_path())
+    }).collect::<Vec<_>>();
+    phase("file_listing");
+    let project: Arc<dyn Project> = Arc::new(project);
+    let workspace = open_workspace_with_language_scope(
+        Arc::clone(&project), AnalyzerConfig::default(), python_only,
+    )?;
+    phase("workspace_build_or_open");
+
+    let analyzer = workspace.analyzer();
+    let adapter = FactsAdapter::new(analyzer);
+    let mut file_declaration_counts = BTreeMap::<String, usize>::new();
+    let mut declarations = files
+        .iter()
+        .filter(|file| analyzer.is_analyzed(file))
+        .flat_map(|file| adapter.declarations(file))
+        .map(|unit| {
+            let first_range = analyzer.ranges_of(&unit).into_iter().min();
+            (unit, first_range)
+        })
+        .collect::<Vec<_>>();
+    phase("declaration_collect");
+    // 每条声明预计算一次 Store 源码范围，避免 O(n log n) 排序比较反复查询。
+    declarations.sort_by(|(left, left_range), (right, right_range)| {
+        left.source()
+            .rel_path()
+            .cmp(right.source().rel_path())
+            .then_with(|| left_range.cmp(right_range))
+            .then_with(|| {
+                left.kind()
+                    .identity_label()
+                    .cmp(right.kind().identity_label())
+            })
+            .then_with(|| left.fq_name_str().cmp(right.fq_name_str()))
+    });
+
+    phase("declaration_sort");
+
+    let declaration_rows = declarations
+        .iter()
+        .map(|(unit, _)| {
+            let path = unit.source().rel_path().to_string_lossy().into_owned();
+            *file_declaration_counts.entry(path).or_default() += 1;
+            declaration_record(unit, analyzer)
+        })
+        .collect::<Vec<_>>();
+    phase("declaration_rows");
+
+    let mut partial_files = 0usize;
+    let mut unsupported_files = 0usize;
+    let mut analyzed_files = 0usize;
+    let file_rows = files
+        .iter()
+        .map(|file| {
+            let path = file.rel_path().to_string_lossy().into_owned();
+            let language = file.language().config_label();
+            let status = if !analyzer.is_analyzed(file) {
+                unsupported_files += 1;
+                "unsupported"
+            } else {
+                analyzed_files += 1;
+                if adapter.parse_completeness(file).label() == "partial" {
+                    partial_files += 1;
+                    "partial"
+                } else {
+                    "complete"
+                }
+            };
+            json!({
+                "path": path,
+                "language": language,
+                "status": status,
+                "declarations": file_declaration_counts.get(&path).copied().unwrap_or(0),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    phase("file_rows");
+    let omission_rows = omissions
+        .iter()
+        .map(|omission| {
+            json!({
+                "path": omission.path.to_string_lossy(),
+                "reason": format!("{:?}", omission.reason),
+            })
+        })
+        .collect::<Vec<_>>();
+
+    // 文件语义查询也属于同一次 provider；先执行再采集 panic ledger，
+    // 避免其内部捕获的 panic 被较早生成的 complete 状态掩盖。
+    let native_semantics: Option<Value> = if let Some(path) = selected_file.as_ref() {
+        #[cfg(feature = "flow")]
+        {
+            let file = files.iter().find(|file| file.rel_path() == path.as_path())
+                .ok_or_else(|| format!("source file not found in workspace: {}", path.display()))?;
+            if python_only && file.language() != brokk_bifrost_core::analyzer::Language::Python {
+                return Err("Python analysis scope requires a Python source file".into());
+            }
+            Some(crate::native_semantics_cli::declarations_projection(
+                &workspace, file, &source_snapshot,
+            ))
+        }
+        #[cfg(not(feature = "flow"))]
+        {
+            let _ = path;
+            return Err("file-scoped declarations requires the Graph 'flow' feature".into());
+        }
+    } else {
+        None
+    };
+    #[cfg(feature = "flow")]
+    let native_failure = native_semantics.as_ref().and_then(crate::native_semantics_cli::query_failure);
+    #[cfg(not(feature = "flow"))]
+    let native_failure: Option<QueryTermination> = None;
+    let provider_panics = provider_panic_diagnostics();
+    let termination = if !provider_panics.is_empty() {
+        QueryTermination::Failed("native declarations provider panicked".to_owned())
+    } else if let Some(failure) = native_failure {
+        failure
+    } else if partial_files > 0
+        || unsupported_files > 0
+        || !omission_rows.is_empty()
+    {
+        QueryTermination::Partial("workspace_coverage_incomplete".to_owned())
+    } else {
+        QueryTermination::Complete
+    };
+    let status = match &termination {
+        QueryTermination::Complete => "complete",
+        QueryTermination::Failed(_) => "failed",
+        QueryTermination::Cancelled => "cancelled",
+        QueryTermination::BudgetExhausted(_) => "budget_exhausted",
+        QueryTermination::Partial(_) => "partial",
+    };
+
+    let query_scope = selected_file.as_ref().map_or_else(
+        || "declarations:workspace".to_owned(),
+        |path| format!("declarations:file:{}", path.display()),
+    );
+    let query_scope = if python_only {
+        format!("{query_scope}:language:python")
+    } else {
+        query_scope
+    };
+    let provider_run = ProviderRun::capture(
+        project.as_ref(),
+        &AnalyzerConfig::default(),
+        store,
+        query_scope,
+        QueryBudget::default(),
+        termination,
+        None,
+        None,
+    ).with_semantic_models(&workspace);
+    phase("provider_run");
+    let source_snapshot_record = json!({
+        "sha256": source_snapshot.sha256,
+        "root_kind": source_snapshot.root_kind,
+        "git_head": source_snapshot.git_head,
+        "git_tree": source_snapshot.git_tree,
+        "analysis_generation": source_snapshot.analysis_generation,
+        "files": source_snapshot.files.len(),
+        "coverage": source_snapshot.coverage,
+    });
+
+    let mut document = json!({
+        "schema": DECLARATIONS_SCHEMA,
+        "provider": "bifrost-native",
+        "provider_version": BIFROST_VERSION,
+        "provider_commit": BIFROST_COMMIT,
+        "status": status,
+        "workspace": {
+            "files_total": files.len(),
+            "files_analyzed": analyzed_files,
+            "files_partial": partial_files,
+            "files_unsupported": unsupported_files,
+            "files_omitted": omission_rows.len(),
+            "declarations": declaration_rows.len(),
+        },
+        "files": file_rows,
+        "declarations": declaration_rows,
+        "omissions": omission_rows,
+        "provider_panics": provider_panics,
+        "source_snapshot": source_snapshot_record,
+        "provider_run": provider_run,
+    });
+    if let Some(native_semantics) = native_semantics {
+        document["workspace"]["coverage_scope"] = json!("selected_file");
+        document["native_semantics"] = native_semantics;
+    }
+    Ok(document)
+}
+
+fn clear_provider_panic_diagnostics() {
+    if let Some(diagnostics) = PROVIDER_PANICS.get() {
+        diagnostics
+            .lock()
+            .expect("provider panic diagnostics mutex")
+            .clear();
+    }
+}
+
+fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
+    clear_provider_panic_diagnostics();
+    let document = match arguments.command {
+        Command::ModelInputs => {
+            let repository = arguments.repository.canonicalize()?;
+            let (_, catalog_root) = SESSION_IMAGE.with(|slot| {
+                let image = slot.borrow();
+                let owner = image
+                    .as_ref()
+                    .map_or(repository.as_path(), |image| image.origin.as_path());
+                rqg_graph::workspace::installed_python_model_inputs_from(&repository, owner)
+            })?;
+            // 仅确认输入是否存在；存在时由原激活路径验证并计算模型身份。
+            let catalog_present = catalog_root.try_exists()?;
+            json!({
+                "schema": "rqg.graph.model-inputs.v1",
+                "repository": repository,
+                "catalog_root": catalog_root,
+                "catalog_present": catalog_present,
+            })
+        }
+        Command::Declarations => declarations_document(
+            arguments.repository,
+            arguments.file,
+            arguments.python_only,
+        )?,
+        Command::References => references_cli::document(references_cli::Arguments {
+            repository: arguments.repository,
+            target_fqn: arguments.target_fqn,
+            target_id: arguments.target_id,
+            file: arguments.file,
+            max_files: arguments.max_files,
+            max_usages: arguments.max_usages,
+            python_only: arguments.python_only,
+        })?,
+        Command::Imports => imports_cli::document(imports_cli::Arguments {
+            python_only: arguments.python_only,
+            repository: arguments.repository,
+            file: arguments.file,
+        })?,
+        Command::Exports => exports_cli::document(exports_cli::Arguments {
+            repository: arguments.repository,
+            file: arguments.file,
+        })?,
+        Command::Calls => calls_cli::document(calls_cli::Arguments {
+            repository: arguments.repository,
+            direction: calls_cli::Direction::parse(
+                arguments
+                    .direction
+                    .as_deref()
+                    .expect("calls direction validated"),
+            )?,
+            target_fqn: arguments.target_fqn,
+            target_id: arguments.target_id,
+            file: arguments.file,
+            max_files: arguments.max_files,
+            max_sites: arguments.max_sites,
+        })?,
+        Command::Inheritance => inheritance_cli::document(inheritance_cli::Arguments {
+            repository: arguments.repository,
+            direction: inheritance_cli::Direction::parse(
+                arguments
+                    .direction
+                    .as_deref()
+                    .expect("inheritance direction validated"),
+            )?,
+            target_fqn: arguments.target_fqn,
+            target_id: arguments.target_id,
+            file: arguments.file,
+        })?,
+        Command::ContractEvidence => {
+            contract_evidence_cli::document(contract_evidence_cli::Arguments {
+                repository: arguments.repository,
+                target_id: arguments
+                    .target_id
+                    .expect("contract-evidence target validated"),
+                file: arguments.file.expect("contract-evidence file validated"),
+                contracts_json: arguments
+                    .contracts_json
+                    .expect("contract-evidence request validated"),
+            })?
+        }
+        #[cfg(feature = "flow")]
+        Command::FlowState => flow_state_cli::document(flow_state_cli::Arguments {
+            repository: arguments.repository,
+            file: arguments.file.expect("flow-state file validated"),
+            python_only: arguments.python_only,
+        }, arguments.local_origins)?,
+        #[cfg(not(feature = "flow"))]
+        Command::FlowState => return Err("flow-state requires the Graph 'flow' feature".into()),
+        #[cfg(feature = "flow")]
+        Command::AsyncUsage => async_usage_cli::document(flow_state_cli::Arguments {
+            repository: arguments.repository,
+            file: arguments.file.expect("async-usage file validated"),
+            python_only: arguments.python_only,
+        })?,
+        #[cfg(not(feature = "flow"))]
+        Command::AsyncUsage => return Err("async-usage requires the Graph 'flow' feature".into()),
+    };
+    Ok(document)
+}
+
+/// Keep a single Bifrost workspace alive for the complete stdin JSONL session.
+/// Existing six one-shot commands and their JSON schemas remain unchanged.
+fn run_session() -> Result<(), Box<dyn Error>> {
+    let mut options = env::args_os().skip(2);
+    if options.next().as_deref() != Some(std::ffi::OsStr::new("--repo")) {
+        return Err("session requires --repo PATH".into());
+    }
+    let repository = PathBuf::from(options.next().ok_or("session requires a repository path")?);
+    if options.next().is_some() {
+        return Err("session accepts only --repo PATH".into());
+    }
+    let repository = repository.canonicalize()?;
+    let image = SessionImage::open(&repository)?;
+    let mut baseline = {
+        let _profile = brokk_bifrost_core::profiling::scope("rqg.session.capture_source");
+        SessionSourceSnapshot::capture(&FilesystemProject::new(repository.clone())?)?
+    };
+    if let Some(view) = &image {
+        view.verify()?;
+        baseline.bind_image(&view.origin, &view.scope)?;
+    }
+    SESSION_IMAGE.with(|slot| *slot.borrow_mut() = image);
+    SESSION_ACTIVE.with(|flag| flag.set(true));
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut writer = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parsed = serde_json::from_str::<Value>(&line);
+        let request_id = parsed
+            .as_ref()
+            .ok()
+            .and_then(|x| x.get("id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let result = (|| -> Result<Value, Box<dyn Error>> {
+            let request = parsed?;
+            let args = request
+                .get("argv")
+                .and_then(Value::as_array)
+                .ok_or("session request requires argv string array")?;
+            let mut argv = Vec::<OsString>::with_capacity(args.len() + 2);
+            for arg in args {
+                argv.push(OsString::from(
+                    arg.as_str().ok_or("argv elements must be strings")?,
+                ));
+            }
+            if argv
+                .iter()
+                .any(|argument| argument == "--help" || argument == "-h")
+            {
+                return Err("help output is unavailable in JSONL session requests".into());
+            }
+            argv.push(OsString::from("--repo"));
+            argv.push(repository.as_os_str().to_os_string());
+            let arguments = parse_arguments_from(argv.into_iter())
+                .map_err(io::Error::other)?
+                .ok_or("session requests must execute a Graph command")?;
+            let verified = {
+                let _profile = brokk_bifrost_core::profiling::scope("rqg.session.verify_source");
+                SESSION_IMAGE.with(|slot| -> Result<_, Box<dyn Error>> {
+                    #[cfg(unix)]
+                    if let Some(image) = slot.borrow().as_ref() {
+                        image.verify()?;
+                        return Ok(Some(baseline.captured()));
+                    }
+                    Ok(baseline.verify(&FilesystemProject::new(repository.clone())?)?)
+                })?
+            };
+            let Some(current) = verified else {
+                if let Err(error) = load_workspace_packs_config_at(&repository) {
+                    SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+                    return Err(error.into());
+                }
+                return Err("source snapshot changed: restart the Graph session".into());
+            };
+            SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
+            let metadata_only = arguments.command == Command::ModelInputs;
+            let document = document_for(arguments)?;
+            SESSION_IMAGE.with(|slot| slot.borrow().as_ref().map(SessionImage::verify).transpose())?;
+            // 只读元数据不发布模型，不改变该会话的已激活身份。
+            if metadata_only {
+                return Ok(document);
+            }
+            let models = document["provider_run"]["semantic_model_sha256"].as_str().map(str::to_owned);
+            let changed = SESSION_MODEL_CONTEXT.with(|slot| {
+                let mut previous = slot.borrow_mut();
+                match previous.as_ref() {
+                    Some(previous) => previous != &models,
+                    None => { *previous = Some(models); false }
+                }
+            });
+            if changed {
+                SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+                return Err("semantic model context changed: restart the Graph session".into());
+            }
+            Ok(document)
+        })();
+        SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
+        if result.is_err() {
+            SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+        }
+        let response = match result {
+            Ok(document) => {
+                json!({"schema":"rqg.graph.session.v1", "id":request_id, "result":document})
+            }
+            Err(error) => {
+                json!({"schema":"rqg.graph.session.v1", "id":request_id, "error":error.to_string()})
+            }
+        };
+        serde_json::to_writer(&mut writer, &response)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+    }
+    SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
+    Ok(())
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1) == Some(OsString::from("session")) {
+        return run_session();
+    }
+    let Some(arguments) = parse_arguments().map_err(io::Error::other)? else {
+        return Ok(());
+    };
+    let pretty = arguments.pretty;
+    let document = document_for(arguments)?;
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    if pretty {
+        serde_json::to_writer_pretty(&mut output, &document)?;
+    } else {
+        serde_json::to_writer(&mut output, &document)?;
+    }
+    output.write_all(b"\n")?;
+    Ok(())
+}
+
+fn main() {
+    install_provider_panic_observer();
+    if let Err(error) = run() {
+        eprintln!("rqg-graph: {error}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_for_does_not_reuse_provider_panics_from_a_previous_query() {
+        let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("declarations-12lang");
+        let previous_query_diagnostics = [
+            vec!["previous provider panic".to_owned()],
+            vec![
+                "first previous provider panic".to_owned(),
+                "second previous provider panic".to_owned(),
+            ],
+        ];
+
+        for stale_diagnostics in previous_query_diagnostics {
+            *PROVIDER_PANICS
+                .get_or_init(|| Mutex::new(Vec::new()))
+                .lock()
+                .expect("provider panic diagnostics mutex") = stale_diagnostics;
+
+            let document = document_for(Arguments {
+                command: Command::Declarations,
+                repository: repository.clone(),
+                pretty: false,
+                target_fqn: None,
+                target_id: None,
+                file: None,
+                max_files: DEFAULT_MAX_FILES,
+                max_usages: DEFAULT_MAX_USAGES,
+                direction: None,
+                max_sites: 1000,
+                contracts_json: None,
+                python_only: false,
+            })
+            .expect("build declarations document");
+
+            assert_eq!(
+                document["provider_panics"],
+                json!([]),
+                "previous request's provider panic diagnostics leaked into this query"
+            );
+            assert_eq!(document["status"], "complete");
+        }
+
+        PROVIDER_PANICS
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .expect("provider panic diagnostics mutex")
+            .clear();
+    }
+}

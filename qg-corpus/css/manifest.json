@@ -1,0 +1,22 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "css",
+  "projects": [
+    {
+      "case_id": "css-qg201-neo-ai-chat-positive",
+      "root": "projects/css-qg201-neo-ai-chat-positive/source",
+      "oracle": "projects/css-qg201-neo-ai-chat-positive/expected.json",
+      "source_sha256": {
+        "projects/css-qg201-neo-ai-chat-positive/source/src/chat.css": "a8339d1250d7b586b877a762d3ea2eaa41e80e06ed631ba1f0af4191885e8631"
+      }
+    },
+    {
+      "case_id": "css-qg201-neo-ai-login-negative",
+      "root": "projects/css-qg201-neo-ai-login-negative/source",
+      "oracle": "projects/css-qg201-neo-ai-login-negative/expected.json",
+      "source_sha256": {
+        "projects/css-qg201-neo-ai-login-negative/source/src/login.css": "0b3c0c93b9aaf1381e95e0d65aafa27365b403b2ccb71718b58e5e96bbb2a832"
+      }
+    }
+  ]
+}

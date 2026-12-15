@@ -10,7 +10,9 @@ from __future__ import annotations
 import ast
 from functools import lru_cache
 
+from .ast_utils import parent_nodes
 from .facts import ModuleFacts
+from .state_boundary_rules import resolve_lexical_call_identity
 
 # The public synchronous module-level APIs have known timeout/blocking semantics.
 # Instance methods need certified receiver types; their names alone are insufficient.
@@ -173,6 +175,18 @@ def bound_external_api(
     target = _cached_bindings(facts.tree).get(root)
     if target is None:
         return None
+    qualified = f"{target}{suffix}"
+    if qualified not in KNOWN_APIS:
+        return None
+    # The module import is only a candidate. A closure or comprehension can
+    # bind the spelling in a nearer scope, which invalidates this API policy.
+    if (
+        resolve_lexical_call_identity(
+            call, facts, parent_nodes(facts.tree), frozenset()
+        )
+        != qualified
+    ):
+        return None
     dependency_root = target.split(".", 1)[0]
     # An authored module can shadow a third-party/stdlib import. Without the
     # resolver's dependency identity, that binding is not a certified API.
@@ -187,5 +201,4 @@ def bound_external_api(
         ).exists() or (repository_root / dependency_root / "__init__.py").exists()
     if local_modules[dependency_root]:
         return None
-    qualified = f"{target}{suffix}"
-    return qualified if qualified in KNOWN_APIS else None
+    return qualified

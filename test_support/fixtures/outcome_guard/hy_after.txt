@@ -1,0 +1,243 @@
+#ifndef _visual_draw_vdcreatetextimage_hpp__
+#define _visual_draw_vdcreatetextimage_hpp__
+
+namespace v
+{
+class STBTT
+{
+public:
+    static std::string fontfile;
+private:
+	STBTT()
+		:Img(400, 300, 1, vPCOLOR(0), gsp::HOST)
+		, DrawRect(0, 0, 0, 0)
+	{
+		int			offset;
+#ifdef LGWIN
+        std::vector<std::string> fontfiles = { R"(font)",
+            R"(C:\Windows\Fonts\msyh.ttc)",
+            R"(C:\Windows\Fonts\simsun.ttc)",
+        };
+#endif
+#ifdef LGLINUX
+        std::vector<std::string> fontfiles;
+		if (!fontfile.empty() && g::Exist(fontfile)){
+			fontfiles.push_back(fontfile);
+		}
+        const char *font_file = getenv("HY_ALGORITHM_FREETYPE_TTF");
+        fontfiles.emplace_back(font_file);
+#endif
+        for (const std::string &strfile: fontfiles)
+		{
+			if (gExsit(strfile))
+			{
+				_lgpostmsg("use font file '%s'", strfile.c_str());
+				fontfilecontent = gReadBinFile(strfile);
+				break;
+			}
+		}
+
+		offset = stbtt_GetFontOffsetForIndex(fontfilecontent.byteptr(), 0);
+		stbtt_InitFont(&font, fontfilecontent.byteptr(), offset);
+		sh = stbtt_ScaleForPixelHeight(&font, 40);
+		sizeH = 40;
+		memset(glyphs, 0, sizeof(glyphs));
+	}
+
+    void ListFont(std::string dir, std::vector<std::string> &fontfiles)
+	{
+		auto items = gListDir(dir, true);
+		for (auto item : items)
+		{
+			if (item.isdir) {
+				ListFont(item.name, fontfiles);
+			}
+			else {
+                std::string suf = gfp(item.name).suf;
+				if (suf == ".ttc" || suf == ".ttf") {
+					fontfiles.push_back(item.name);
+				}
+			}
+		}
+	}
+public:
+	~STBTT()
+	{
+	}
+	static STBTT& getins()
+	{
+		thread_local static _staticptr<STBTT> obj(new STBTT, "STBTT");
+		return obj.object();
+	}
+
+	void SetSize(int size)
+	{
+		sizeH = size;
+		sh = stbtt_ScaleForPixelHeight(&font, static_cast<float>(size));
+		for (auto& var : glyphs) {
+			var.inited2 = 0;
+		}
+	}
+
+    Image CreateImage(const std::wstring &text, gsp sp = gsp::host)
+	{
+		Image result;
+		_CreateImage(text);
+		result = vSelect(Img, DrawRect);
+		if (sp != gsp::HOST) {
+			vSwitchStorgePlatform(result, result, sp);
+		}
+		return result;
+	}
+
+private:
+    void _CreateImage(const std::wstring &text)
+	{
+		if (DrawRect.w > 0 && DrawRect.h > 0)
+		{
+			vSet(Img, DrawRect, vPCOLOR(0));
+			DrawRect = gRect(0, 0, 0, 0);
+		}
+
+		int		ofstx = 0;
+		int		ofsty = 0;
+		int		nstep = Img.lstep();
+
+	
+		for (auto character : text)
+		{
+			if (DrawRect.h <= 0) { DrawRect.h = sizeH; }
+
+			if (character == L'\r')
+			{
+				ofstx = 0;
+			}
+			else if (character == L'\t')
+			{
+				ofstx = _tap(ofstx);
+			}
+			else if (character == L'\n')
+			{
+				ofstx = 0;
+				ofsty += sizeH;
+				DrawRect.h += sizeH;
+			}
+			else if (character == L' ')
+			{
+				int cw = sizeH * 1 / 3;
+				_AdjustCanves(ofstx + cw, ofsty + sizeH);
+				ofstx += cw + 1;
+				if (ofstx + cw > DrawRect.w) { DrawRect.w = ofstx + cw; }
+			}
+			else
+			{
+				byt* canvptr;
+				int		cw, ch;
+				Glyph& glyph = glyphs[character];
+
+				if (!glyph.inited1)
+				{
+					glyph.glyph = stbtt_FindGlyphIndex(&font, character);
+					glyph.inited1 = 1;
+				}
+				if (!glyph.inited2)
+				{
+					int ix0, iy0, ix1, iy1;
+					stbtt_GetGlyphBitmapBoxSubpixel(&font, glyph.glyph, sh, sh, 0, 0, &ix0, &iy0, &ix1, &iy1);
+					glyph.w = ix1 - ix0;
+					glyph.h = iy1 - iy0;
+					glyph.inited2 = 1;
+				} 
+				cw = glyph.w;
+				ch = glyph.h;
+
+				_AdjustCanves(ofstx + cw, ofsty + sizeH);
+				canvptr = Img.dataptr(ofstx, _alignY(ofsty, ch, character));
+				nstep = Img.lstep();
+				stbtt_MakeGlyphBitmapSubpixel(&font, canvptr, cw, ch, nstep, sh, sh, 0.0f, 0.0f, glyph.glyph);
+				ofstx += cw + 1;
+				if (ofstx + cw > DrawRect.w) { DrawRect.w = ofstx + cw; }
+			}
+		}
+	}
+	int _alignY(int ofsty, int ch, int character)
+	{
+		int result;
+		if (character == L'g' || character == L'j' || character == L'y' || character == L'p' || character == L'q')
+		{
+			result = ofsty + (sizeH - ch) - sizeH * 0.05f;
+		}
+		else if (character == L'+' || character == L'*' || character == L'=')
+		{
+			result = static_cast<int>(ofsty + (sizeH - ch) - sizeH * 0.3f);
+		}
+		else if (character == L'-')
+		{
+			result = static_cast<int>(ofsty + (sizeH - ch) - sizeH * 0.45f);
+		}
+		else if (character == L'\'' || character == L'\"' || character == L'~'
+			|| character == 0x201c || character == 0x201d || character == 0x2018 || character == 0x2019)
+		{
+			result = static_cast<int>(ofsty + (sizeH - ch) - sizeH * 0.7f);
+		}
+		else
+		{
+			result = static_cast<int>(ofsty + (sizeH - ch) - sizeH * 0.2f);
+		}
+		if (result < 0) { result = 0; }
+		return result;
+	}
+	void _AdjustCanves(int NW, int NH)
+	{
+		int		OW = Img.width();
+		int		OH = Img.height();
+		int		AW = OW, AH = OH;
+
+		while (NW > AW) {
+			AW = static_cast<int>(AW * 1.5f);
+		}
+		while (NH > AH) {
+			AH = static_cast<int>(AH * 1.5f);
+		}
+
+		if (AW != OW || AH != OH)
+		{
+			Image tmp = Image(AW, AH, 1, vPCOLOR(0), gsp::HOST);
+			DrawImage(tmp, Img, gPoint(0, 0));
+			Img = tmp;
+		}
+	}
+
+	int _tap(int v)
+	{
+		int a = sizeH * 2;
+		return ((v / a) + 1) * a;
+	}
+
+private:
+	gBuffer			fontfilecontent;
+	stbtt_fontinfo	font;
+	float			sh;
+	int				sizeH;
+	struct Glyph
+	{
+		int		glyph;
+		short	w;
+		short	h;
+		short	inited1;
+		short	inited2;
+	}				glyphs[256 * 256];
+
+
+	Image	Img;
+	gRect	DrawRect;
+};
+
+    std::string STBTT::fontfile;
+    NVXAPI void SetFontFile(std::string fontfile)
+{
+	STBTT::fontfile = fontfile;
+}
+}
+#endif // _visual_draw_vdcreatetextimage_hpp__
+

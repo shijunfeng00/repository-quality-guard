@@ -1,0 +1,138 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "typescript",
+  "projects": [
+    {
+      "case_id": "ts-qg016-nested-five",
+      "root": "projects/ts-qg016-nested-five/source",
+      "oracle": "projects/ts-qg016-nested-five/expected.json",
+      "source_sha256": {
+        "projects/ts-qg016-nested-five/source/sample.ts": "c2a3ba103c2c1a1ab3cb0751500e16be59e709a5d658dcf476b03e7b8ab8e02e"
+      }
+    },
+    {
+      "case_id": "ts-qg016-nested-four",
+      "root": "projects/ts-qg016-nested-four/source",
+      "oracle": "projects/ts-qg016-nested-four/expected.json",
+      "source_sha256": {
+        "projects/ts-qg016-nested-four/source/sample.ts": "eaa1589fa996b2df3cadabebddbe05851eb0f31f2d0165b66c84dc662281a716"
+      }
+    },
+    {
+      "case_id": "ts-qg200-neo-ai-real-positive",
+      "root": "projects/ts-qg200-neo-ai-real-positive/source",
+      "oracle": "projects/ts-qg200-neo-ai-real-positive/expected.json",
+      "source_sha256": {
+        "projects/ts-qg200-neo-ai-real-positive/source/apps/web/src/app/api/experts/[id]/route.ts": "63ca5868df89b288e97e78ea8ff5b4ac72ec7dd761a37ef12dac7d595cb4fd15",
+        "projects/ts-qg200-neo-ai-real-positive/source/apps/web/src/app/api/experts/route.ts": "bd2d057ff27a85a1fb2f680460489fdcaa4a3bec8ec5499e8032e6b2a71ea753",
+        "projects/ts-qg200-neo-ai-real-positive/source/packages/pi-server/src/experts.ts": "f9fa80fb47822e4c49d2676ea71251c426320f53002db9152c1d74e0cc6d8cf2"
+      }
+    },
+    {
+      "case_id": "ts-qg200-neo-ai-real-negative",
+      "root": "projects/ts-qg200-neo-ai-real-negative/source",
+      "oracle": "projects/ts-qg200-neo-ai-real-negative/expected.json",
+      "source_sha256": {
+        "projects/ts-qg200-neo-ai-real-negative/source/apps/web/src/lib/market/definition.ts": "58aab4ff5db7a34eba5cbf80ed31eecd4c8c26f503e432e41d7ed1573ea69851"
+      }
+    },
+    {
+      "case_id": "ty-qg001-qg010-qg195-qg200-positive",
+      "root": "projects/ty-qg001-qg010-qg195-qg200-positive/source",
+      "oracle": "projects/ty-qg001-qg010-qg195-qg200-positive/expected.json",
+      "source_sha256": {
+        "projects/ty-qg001-qg010-qg195-qg200-positive/source/sample.ts": "b381b940ca4e420e2992572325cf1be25ec66ecad2daf7376ab64111d96ce3a1"
+      }
+    },
+    {
+      "case_id": "ty-qg001-qg010-qg195-qg200-negative",
+      "root": "projects/ty-qg001-qg010-qg195-qg200-negative/source",
+      "oracle": "projects/ty-qg001-qg010-qg195-qg200-negative/expected.json",
+      "source_sha256": {
+        "projects/ty-qg001-qg010-qg195-qg200-negative/source/sample.ts": "a68a7a333219ab182202ceae5339cbc51270525650428447173e15f03863e8ee"
+      }
+    },
+    {
+      "case_id": "ty-qg198-qg199-qg207-positive",
+      "root": "projects/ty-qg198-qg199-qg207-positive/source",
+      "oracle": "projects/ty-qg198-qg199-qg207-positive/expected.json",
+      "source_sha256": {
+        "projects/ty-qg198-qg199-qg207-positive/source/bag-a.ts": "670452cee2b1078ed228b371a62be12a0d9ba087990689c49071c98cdbb3b58e",
+        "projects/ty-qg198-qg199-qg207-positive/source/bag-b.ts": "35d38a4d3cbc062a29643d3020226edf0d5b4a8c7fe22e1bf7e4d7834852c4ee",
+        "projects/ty-qg198-qg199-qg207-positive/source/bag-c.ts": "1006758134ce8b4357744f3001653149a0fe21e0583fc12d6cd2e3185b0c57ea",
+        "projects/ty-qg198-qg199-qg207-positive/source/bag-d.ts": "cbf55ffe8bdfe9b1cfbab8f15a1651ef133610b325be9b0798d5097d0a9edc8e",
+        "projects/ty-qg198-qg199-qg207-positive/source/bag-e.ts": "ee4f3c5c17bfaa2dc278f1f17c81e9a49d7fbf0e773ba0cba8c13db1f4cab7cf",
+        "projects/ty-qg198-qg199-qg207-positive/source/controller.ts": "4061e2827daa4693da0278d058536ca91a34793d76e2208f491d8613ce91eb33"
+      }
+    },
+    {
+      "case_id": "ty-qg198-qg199-qg207-negative",
+      "root": "projects/ty-qg198-qg199-qg207-negative/source",
+      "oracle": "projects/ty-qg198-qg199-qg207-negative/expected.json",
+      "source_sha256": {
+        "projects/ty-qg198-qg199-qg207-negative/source/bag-a.ts": "c8ea5e8a58c5d746f83b5b8818f7c93d0edf97e382b8fb8f8c9c6ca674901428",
+        "projects/ty-qg198-qg199-qg207-negative/source/bag-b.ts": "827febe9615af500280678c05dfe71e77b1615a7397b297ceb8c136e3c744f9f",
+        "projects/ty-qg198-qg199-qg207-negative/source/bag-c.ts": "c3a8a1ccfd86dc7935a549ce567367d7e11c9e6fc359cbd4f32961102f094db5",
+        "projects/ty-qg198-qg199-qg207-negative/source/bag-d.ts": "98f3c2d6e6a973a0aa7ea52361e197fafbf57fbc248c66feaade64ca8616a51b",
+        "projects/ty-qg198-qg199-qg207-negative/source/bag-e.ts": "80b43e74336f28969584d714af0fee1e40a13f248d862a95ed36d8a57405e9b2",
+        "projects/ty-qg198-qg199-qg207-negative/source/controller.ts": "89af9d411943f392a5b3f1853b1ac9adaed39df53c953041a2750eb24e0499d0"
+      }
+    },
+    {
+      "case_id": "ty-qg195-duplicate-implementation-positive",
+      "root": "projects/ty-qg195-duplicate-implementation-positive/source",
+      "oracle": "projects/ty-qg195-duplicate-implementation-positive/expected.json",
+      "source_sha256": {
+        "projects/ty-qg195-duplicate-implementation-positive/source/sample.ts": "e09baf84a9194658030e3f50668b15d100b039536e8ba103b14ad020efe7a789"
+      }
+    },
+    {
+      "case_id": "ty-qg195-valid-overload-negative",
+      "root": "projects/ty-qg195-valid-overload-negative/source",
+      "oracle": "projects/ty-qg195-valid-overload-negative/expected.json",
+      "source_sha256": {
+        "projects/ty-qg195-valid-overload-negative/source/sample.ts": "3da68453de7d841579408051f43c8ea6371fc785a4d11f852c35cf09687c1409"
+      }
+    },
+    {
+      "case_id": "ts-qg196-growth-positive",
+      "baseline": "projects/ts-qg196-growth-positive/baseline",
+      "target": "projects/ts-qg196-growth-positive/target",
+      "oracle": "projects/ts-qg196-growth-positive/expected.json",
+      "source_sha256": {
+        "projects/ts-qg196-growth-positive/baseline/src/owner.ts": "140af281da5d29a387f22ad50998d0fa86990fc990fe34b96ef25e71c195ed46",
+        "projects/ts-qg196-growth-positive/target/src/owner.ts": "a460b9c4d477ef634ce9a85056c3ba49f1a4f557a882bc9d48ccd42ebe1153bb"
+      }
+    },
+    {
+      "case_id": "ts-qg196-growth-negative",
+      "baseline": "projects/ts-qg196-growth-negative/baseline",
+      "target": "projects/ts-qg196-growth-negative/target",
+      "oracle": "projects/ts-qg196-growth-negative/expected.json",
+      "source_sha256": {
+        "projects/ts-qg196-growth-negative/baseline/src/owner.ts": "140af281da5d29a387f22ad50998d0fa86990fc990fe34b96ef25e71c195ed46",
+        "projects/ts-qg196-growth-negative/target/src/owner.ts": "140af281da5d29a387f22ad50998d0fa86990fc990fe34b96ef25e71c195ed46"
+      }
+    },
+    {
+      "case_id": "ts-qg197-helper-growth-positive",
+      "baseline": "projects/ts-qg197-helper-growth-positive/baseline",
+      "target": "projects/ts-qg197-helper-growth-positive/target",
+      "oracle": "projects/ts-qg197-helper-growth-positive/expected.json",
+      "source_sha256": {
+        "projects/ts-qg197-helper-growth-positive/baseline/src/owner.ts": "588997e8450d8490826becb125e7693057833dda2d4c21c7e4884c9f3971d2ae",
+        "projects/ts-qg197-helper-growth-positive/target/src/owner.ts": "4ec8fae5efe4a26d17d2e560fa22ca5fd3c13ebe45670b2d19b3c59d3bb14806"
+      }
+    },
+    {
+      "case_id": "ts-qg197-helper-growth-negative",
+      "baseline": "projects/ts-qg197-helper-growth-negative/baseline",
+      "target": "projects/ts-qg197-helper-growth-negative/target",
+      "oracle": "projects/ts-qg197-helper-growth-negative/expected.json",
+      "source_sha256": {
+        "projects/ts-qg197-helper-growth-negative/baseline/src/owner.ts": "588997e8450d8490826becb125e7693057833dda2d4c21c7e4884c9f3971d2ae",
+        "projects/ts-qg197-helper-growth-negative/target/src/owner.ts": "588997e8450d8490826becb125e7693057833dda2d4c21c7e4884c9f3971d2ae"
+      }
+    }
+  ]
+}

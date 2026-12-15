@@ -1,0 +1,70 @@
+{
+  "schema": "rqg.task_candidate_performance.v1",
+  "purpose": "Frozen performance input data; not executable tests or semantic acceptance",
+  "baseline_report": "maintainer/development/validation/20261211-implementation/task-candidate-performance-before.json",
+  "baseline_report_sha256": "9353b2b27be1f73b26b418a45eb1521d844b7ffe595927a9e7873e3756f1fe3e",
+  "source_bytes": 237850,
+  "request_order": "Same order as old_full_semantic_declarations first pass",
+  "files": [
+    {
+      "source_path": "runtime/src/scan_snapshot.py",
+      "fixture_path": "runtime/src/scan_snapshot.py.txt",
+      "sha256": "d3efb3cf8d3f89b5e5dc17595df54cdc2c17bedcdfe108084b42bf2925a4b5b6",
+      "bytes": 35660
+    },
+    {
+      "source_path": "runtime/src/native_async_usage.py",
+      "fixture_path": "runtime/src/native_async_usage.py.txt",
+      "sha256": "0bafb369fd86d34028779867087ab7df8af8a0d8442168e142b782c9b542b58f",
+      "bytes": 17230
+    },
+    {
+      "source_path": "runtime/src/analysis_snapshot.py",
+      "fixture_path": "runtime/src/analysis_snapshot.py.txt",
+      "sha256": "d3afbeece450510df8b4adf4f3af9eaacabe26d229ec411d477a2b1d4c5fc5d6",
+      "bytes": 16110
+    },
+    {
+      "source_path": "runtime/src/audit_target.py",
+      "fixture_path": "runtime/src/audit_target.py.txt",
+      "sha256": "dea5943f670a3d62f81cf4473a75c46517662cb7ba059982b362f75c1c0695f9",
+      "bytes": 23405
+    },
+    {
+      "source_path": "runtime/src/call_chain_rules.py",
+      "fixture_path": "runtime/src/call_chain_rules.py.txt",
+      "sha256": "e9fa8704b9887622843cfe54dfc050a724d9099119337b0daede1936ffebcbad",
+      "bytes": 9146
+    },
+    {
+      "source_path": "runtime/src/config.py",
+      "fixture_path": "runtime/src/config.py.txt",
+      "sha256": "a5fda52bbeff914f3667a4193a66fccbd187c79e4f0440de2725381214de3fd3",
+      "bytes": 17515
+    },
+    {
+      "source_path": "runtime/src/topology_policy.py",
+      "fixture_path": "runtime/src/topology_policy.py.txt",
+      "sha256": "3022c363220994163cd136a9e5c4d8ad6bba94e41aa80d262b484be8b73242f6",
+      "bytes": 9670
+    },
+    {
+      "source_path": "runtime/src/topology_facts.py",
+      "fixture_path": "runtime/src/topology_facts.py.txt",
+      "sha256": "0c09a96efde81f1fabea80ba4aefc45a40c23e8cd2f1042f7e59df5ed37195c3",
+      "bytes": 38250
+    },
+    {
+      "source_path": "runtime/src/signature_rules.py",
+      "fixture_path": "runtime/src/signature_rules.py.txt",
+      "sha256": "4e6f683b348d53d55d8bff6e9da4bf0439bb042a34a7629c80883537cc976d6b",
+      "bytes": 39035
+    },
+    {
+      "source_path": "runtime/src/scanner.py",
+      "fixture_path": "runtime/src/scanner.py.txt",
+      "sha256": "d5cb5e4c7e0903909ac82785a5833a9e609abb1e4b5ca28f1dfd02e851f35eb6",
+      "bytes": 31829
+    }
+  ]
+}

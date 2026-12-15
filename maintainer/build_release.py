@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
-import json
 import os
 import shutil
 import stat
@@ -33,8 +32,17 @@ _FILE_EXCLUDES = {"修改说明.md"}
 def _ignore_source(directory: str, names: list[str]) -> set[str]:
     """Exclude only regenerable/session-local artifacts from the full snapshot."""
     ignored = _DIR_EXCLUDES.intersection(names)
+    if (Path(directory) / "metadata" / "RELEASE.lock").is_file():
+        ignored.update({"offline", "target", "node_modules", "dist", "build"})
+    if Path(directory).name == "development":
+        ignored.add("validation")
+    if Path(directory).name == "crates":
+        ignored.add(".git")
     ignored.update(_FILE_EXCLUDES.intersection(names))
     ignored.update(name for name in names if name.endswith((".pyc", ".pyo")))
+    if Path(directory).name == ".bifrost":
+        # Tracked project configuration lives beside the regenerable database.
+        ignored.update({"cache"}.intersection(names))
     if Path(directory).name == ".git":
         ignored.update({"COMMIT_EDITMSG", "index.lock"}.intersection(names))
     return ignored
@@ -62,27 +70,6 @@ def _load_integrity(root: Path):
     return module
 
 
-def _validate_offline_payload(source: Path) -> None:
-    """Require the local ignored payload that makes the canonical ZIP self-contained."""
-    node_archive = source / "offline" / "node_modules.zip"
-    wheelhouse = source / "offline" / "wheelhouse"
-    missing: list[str] = []
-    if not node_archive.is_file():
-        missing.append("offline/node_modules.zip")
-    lock_path = source / "runtime" / "dependencies.lock.json"
-    lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    packages = lock["python"]
-    if not isinstance(packages, dict):
-        raise RuntimeError("offline release payload dependency lock is invalid")
-    wheels = tuple(wheelhouse.glob("*.whl")) if wheelhouse.is_dir() else ()
-    for package, version in sorted(packages.items()):
-        prefix = f"{str(package).replace('-', '_')}-{version}-"
-        if not any(path.name.startswith(prefix) for path in wheels):
-            missing.append(f"offline/wheelhouse/{prefix}*.whl")
-    if missing:
-        raise RuntimeError("offline release payload missing: " + ", ".join(missing))
-
-
 def _validate_source(source: Path) -> None:
     """Validate that the source is a sealed, self-contained repository snapshot.
 
@@ -90,7 +77,7 @@ def _validate_source(source: Path) -> None:
         source: Repository root that will be copied byte-for-byte into the ZIP.
 
     Returns:
-        None after repository metadata, Profile catalog, offline media, and release
+        None after repository metadata, Profile catalog and release
         integrity have all been validated.
 
     Raises:
@@ -113,9 +100,6 @@ def _validate_source(source: Path) -> None:
         "assert profile is not None; "
         "profile.build()"
     )
-    # Reject an incomplete offline release before launching independent Profile
-    # interpreters.  No later validation can make the missing media valid.
-    _validate_offline_payload(source)
     profile_dirs = tuple(
         path
         for path in sorted(profiles.iterdir())
@@ -174,6 +158,47 @@ def _validate_source(source: Path) -> None:
         )
 
 
+
+def _make_git_self_contained(tree: Path) -> Path:
+    """Freeze all Git objects into the released tree, never external alternates.
+
+    Git clone --shared and worktree staging can leave a usable build workspace
+    whose objects live in another repository. Copying only its .git
+    directory silently creates a nonportable release. Repack in staging, then
+    verify every advertised ref without access to the external object store.
+
+    Returns:
+        The validated staged repository root.
+    """
+    git_dir = tree / ".git"
+    if (git_dir / "shallow").exists():
+        raise RuntimeError("full repository ZIP must not contain shallow Git history")
+    if any(path.is_symlink() for path in git_dir.rglob("*")):
+        raise RuntimeError("full repository ZIP must not contain linked Git metadata")
+    alternates = git_dir / "objects/info/alternates"
+    if alternates.exists():
+        repack = subprocess.run(
+            ["git", "-C", str(tree), "repack", "-a", "-d", "--quiet"],
+            text=True, capture_output=True, check=False, timeout=300,
+        )
+        if repack.returncode:
+            raise RuntimeError(
+                "cannot internalize Git alternate object history: "
+                + repack.stderr[-1600:]
+            )
+        alternates.unlink()
+    check = subprocess.run(
+        ["git", "-C", str(tree), "fsck", "--full", "--connectivity-only", "--no-reflogs"],
+        text=True, capture_output=True, check=False, timeout=120,
+    )
+    if check.returncode:
+        raise RuntimeError(
+            "release Git history is not self-contained: "
+            + (check.stderr + "\n" + check.stdout)[-2400:]
+        )
+    return tree
+
+
 def _zip_tree(tree: Path, destination: Path) -> None:
     """Write one deterministic ZIP from an already validated staging tree.
 
@@ -223,7 +248,7 @@ def build(source: Path, destination: Path) -> Path:
     """Build the canonical full-repository ZIP from a sealed source tree.
 
     Args:
-        source: Sealed repository root including `.git`, Profiles and offline media.
+        source: Sealed repository root including `.git`, Profiles and locked dependency specifications.
         destination: Output ZIP path.
 
     Returns:
@@ -234,6 +259,7 @@ def build(source: Path, destination: Path) -> Path:
     with tempfile.TemporaryDirectory(prefix="rqg-full-repo-") as temp:
         tree = Path(temp) / ROOT_NAME
         shutil.copytree(source, tree, ignore=_ignore_source, symlinks=True)
+        _make_git_self_contained(tree)
         _zip_tree(tree, destination.resolve())
     return destination.resolve()
 

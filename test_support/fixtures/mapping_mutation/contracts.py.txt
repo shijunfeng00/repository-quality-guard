@@ -1,0 +1,29 @@
+from typing import TypedDict, NotRequired
+
+class Payload(TypedDict):
+    amount: int
+    note: NotRequired[int]
+
+def required_insert(payload: Payload) -> int:
+    return payload.setdefault('amount', 0)
+
+def required_remove(payload: Payload) -> int:
+    return payload.pop('amount', 0)
+
+def optional_insert(payload: Payload) -> int:
+    return payload.setdefault('note', 0)
+
+def optional_remove(payload: Payload) -> int:
+    return payload.pop('note', 0)
+
+def guarded_insert(payload: dict[str,int]) -> int:
+    if 'amount' not in payload:
+        raise KeyError('amount')
+    return payload.setdefault('amount', 0)
+
+def rebound(payload: Payload, other: dict[str,int]) -> int:
+    payload = other
+    return payload.setdefault('amount', 0)
+
+def unknown_remove(payload: dict[str,int], key: str) -> int:
+    return payload.pop(key, 0)

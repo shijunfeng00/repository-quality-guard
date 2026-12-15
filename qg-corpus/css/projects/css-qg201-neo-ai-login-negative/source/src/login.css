@@ -1,0 +1,363 @@
+/* =========================================================================
+   登录 / 注册页
+   左侧品牌区（canvas-ui Liquid 流体层 + 细网格）
+   右侧白色表单区。仅登录路由加载，不影响其它页面。
+   ========================================================================= */
+
+.neo-login {
+  /* 品牌色局部覆盖：只作用于本页，Semi 的按钮 / 聚焦态跟着走 */
+  --semi-color-primary: #4f46e5;
+  --semi-color-primary-hover: #4338ca;
+  --semi-color-primary-active: #3730a3;
+  --semi-color-primary-light-default: #eef2ff;
+  --semi-color-primary-light-active: #e0e7ff;
+  --semi-color-focus-border: #6366f1;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  min-height: 100vh;
+  background: #ffffff;
+}
+
+/* -------------------------------- 品牌区 -------------------------------- */
+
+.neo-login-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(28px, 3.6vw, 56px);
+  background:
+    radial-gradient(120% 90% at 6% 0%, rgba(99, 102, 241, 0.38), transparent 58%),
+    radial-gradient(80% 70% at 100% 100%, rgba(56, 189, 248, 0.16), transparent 62%),
+    linear-gradient(158deg, #0a0f24 0%, #0b1128 46%, #060814 100%);
+}
+
+/* 细网格：只在左上区域显影，避免整屏变成方格纸；压在流体层之上做质感 */
+.neo-login-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: radial-gradient(85% 75% at 22% 12%, #000 0%, transparent 76%);
+  mask-image: radial-gradient(85% 75% at 22% 12%, #000 0%, transparent 76%);
+  pointer-events: none;
+}
+
+/* canvas-ui Liquid 流体层：铺满品牌区，只做视觉。
+   组件自身在 window 上按输出画布矩形筛事件，因此这里可以整体屏蔽指针命中。 */
+.neo-login-fluid {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Liquid 的可捕获内容：一块深色画布般的底。
+   流体在鼠标静止时会衰减停下，这里用极慢的位移动画保证首屏不呆板。 */
+.neo-login-fluid-base {
+  min-height: 100%;
+  background:
+    radial-gradient(92% 76% at 18% 4%, rgba(99, 102, 241, 0.55), transparent 62%),
+    radial-gradient(72% 62% at 88% 92%, rgba(14, 165, 233, 0.3), transparent 66%),
+    radial-gradient(50% 44% at 62% 44%, rgba(139, 92, 246, 0.26), transparent 70%),
+    linear-gradient(160deg, #0c1230 0%, #0a0f24 55%, #060814 100%);
+  background-size:
+    140% 140%,
+    140% 140%,
+    130% 130%,
+    100% 100%;
+  animation: neo-login-sheen 26s ease-in-out infinite alternate;
+}
+
+@keyframes neo-login-sheen {
+  from {
+    background-position:
+      0% 0%,
+      100% 100%,
+      50% 50%,
+      0 0;
+  }
+  to {
+    background-position:
+      14% 10%,
+      82% 88%,
+      62% 38%,
+      0 0;
+  }
+}
+
+.neo-login-hero-inner {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 40px;
+  height: 100%;
+  min-height: 480px;
+  color: #ffffff;
+}
+
+.neo-login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.neo-login-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 6px 18px rgba(4, 8, 24, 0.35);
+}
+
+.neo-login-brand-mark img {
+  display: block;
+  border-radius: 8px;
+}
+
+.neo-login-hero-copy {
+  max-width: 460px;
+  animation: neo-login-rise 640ms cubic-bezier(0.22, 0.68, 0.24, 1) both;
+}
+
+.neo-login-eyebrow {
+  display: inline-block;
+  margin: 0 0 18px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.neo-login-headline {
+  margin: 0;
+  font-size: clamp(28px, 2.6vw, 38px);
+  font-weight: 600;
+  line-height: 1.32;
+  letter-spacing: -0.01em;
+}
+
+.neo-login-lede {
+  margin: 16px 0 0;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.neo-login-hero-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  animation: neo-login-rise 640ms cubic-bezier(0.22, 0.68, 0.24, 1) 90ms both;
+}
+
+.neo-login-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.neo-login-chips li {
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.neo-login-foot {
+  margin: 0;
+  color: rgba(255, 255, 255, 0.34);
+  font-size: 12px;
+}
+
+@keyframes neo-login-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* -------------------------------- 表单区 -------------------------------- */
+
+.neo-login-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(28px, 4vw, 64px);
+  background: #ffffff;
+}
+
+.neo-login-card {
+  width: 100%;
+  max-width: 380px;
+  animation: neo-login-rise 520ms cubic-bezier(0.22, 0.68, 0.24, 1) 60ms both;
+}
+
+.neo-login-head h2 {
+  margin: 0;
+  color: #14161d;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.neo-login-head p {
+  margin: 8px 0 0;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.neo-login-form {
+  margin-top: 26px;
+}
+
+/* 输入区：更轻的底、更明确的聚焦环 */
+.neo-login .semi-form-field-label-text {
+  color: #3c4050;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.neo-login .semi-input-wrapper {
+  border-color: #e4e5ef;
+  border-radius: 10px;
+  background: #fbfbfe;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+.neo-login .semi-input-wrapper:hover {
+  background: #ffffff;
+  border-color: #d6d8e6;
+}
+
+.neo-login .semi-input-wrapper-focus,
+.neo-login .semi-input-wrapper:focus-within {
+  border-color: #6366f1;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
+}
+
+.neo-login .semi-input-prefix {
+  color: #9aa0b4;
+}
+
+.neo-login .semi-input {
+  background: transparent;
+}
+
+/* 密码可见切换按钮由 Semi 渲染成 .semi-input-modebtn，
+   这里按真实类名调色，与输入框前缀图标的灰调保持一致。 */
+.neo-login .semi-input-modebtn {
+  border-radius: 6px;
+  color: #9aa0b4;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+.neo-login .semi-input-modebtn:hover {
+  background: #f0f1f7;
+  color: #4f46e5;
+}
+
+.neo-login-submit {
+  height: 42px;
+  border-radius: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  box-shadow: 0 8px 20px rgba(79, 70, 229, 0.22);
+}
+
+/* 提交按钮上方留出与最后一个字段的间距（Form 默认 16px 偏紧） */
+.neo-login-form .semi-form-field:last-of-type {
+  padding-bottom: 20px;
+}
+
+.neo-login-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  margin-top: 22px;
+  color: var(--semi-color-text-2);
+  font-size: 13px;
+}
+
+/* -------------------------------- 响应式 -------------------------------- */
+
+@media (max-width: 980px) {
+  .neo-login {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  .neo-login-hero {
+    padding: 24px 24px 28px;
+  }
+
+  .neo-login-hero-inner {
+    min-height: 0;
+    gap: 24px;
+  }
+
+  .neo-login-hero-copy {
+    max-width: none;
+  }
+
+  .neo-login-headline {
+    font-size: 26px;
+  }
+
+  .neo-login-lede,
+  .neo-login-chips,
+  .neo-login-foot {
+    display: none;
+  }
+
+  .neo-login-panel {
+    align-items: flex-start;
+    padding: 28px 20px 48px;
+  }
+
+  .neo-login-card {
+    max-width: 420px;
+    margin: 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neo-login-fluid-base,
+  .neo-login-hero-copy,
+  .neo-login-hero-bottom,
+  .neo-login-card {
+    animation: none;
+  }
+}

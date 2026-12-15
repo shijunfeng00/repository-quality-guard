@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""解析中转加密的请求级多 Capability 模型配置 Header。"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType
+from typing import Literal
+from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from core.http_contracts import RequestIdentity
+from core.tracing import trace_request_headers
+
+
+MODEL_ROUTE_HEADER = "X-Geek-Model-Route"
+MODEL_CAPABILITY_HEADER = "X-Geek-Model-Capability"
+
+Capability = Literal["llm", "vlm_ocr", "embedding", "reranker", "parser"]
+RouteProtocol = Literal[
+    "openai-chat-completions",
+    "dashscope-text-embedding",
+    "cohere-rerank-v2",
+    "geek-rag-parse",
+]
+
+_CAPABILITY_PROTOCOLS: Mapping[Capability, RouteProtocol] = MappingProxyType(
+    {
+        "llm": "openai-chat-completions",
+        "vlm_ocr": "openai-chat-completions",
+        "embedding": "dashscope-text-embedding",
+        "reranker": "cohere-rerank-v2",
+        "parser": "geek-rag-parse",
+    }
+)
+
+_MODEL_ROUTE_CONTEXT: ContextVar[tuple[str | None, RequestIdentity] | None] = (
+    ContextVar("model_route_context", default=None)
+)
+
+
+class ModelRouteCapability(BaseModel):
+    """单项 Capability 的请求级 Provider 连接配置。
+
+    ``provider_type="builtin"`` 使用服务部署默认值，不覆盖外部 endpoint、模型或 API Key。
+    外部 Provider 必须声明匹配的协议和 HTTP(S) endpoint；除 parser 外还必须声明模型名称。
+    ``api_key`` 可省略，由请求路由或部署配置提供。
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    provider_type: str
+    protocol: RouteProtocol | None = None
+    base_url: str = ""
+    model_name: str = ""
+    api_key: str | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def _validate_provider(self) -> "ModelRouteCapability":
+        """校验外部连接地址；API Key 留待与部署默认凭据合并后判断。"""
+        if not self.provider_type.strip():
+            raise ValueError("模型路由 provider_type 缺失")
+        if self.provider_type == "builtin":
+            if (
+                self.protocol is not None
+                or self.base_url
+                or self.model_name
+                or self.api_key
+            ):
+                raise ValueError(
+                    "builtin 必须使用 config.json 中的默认 Capability 配置"
+                )
+            return self
+        endpoint = urlsplit(self.base_url)
+        if (
+            self.protocol is None
+            or endpoint.scheme not in {"http", "https"}
+            or not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or endpoint.port == 0
+            or endpoint.query
+            or endpoint.fragment
+        ):
+            raise ValueError("外部模型路由连接配置无效")
+        return self
+
+
+class ModelRoute(BaseModel):
+    """一次请求的完整、身份绑定的多 Capability 路由快照；API Key 不进入 repr。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    tenant_id: str
+    user_id: str
+    capabilities: Mapping[Capability, ModelRouteCapability]
+
+    @field_validator("capabilities", mode="after")
+    @classmethod
+    def _freeze_capabilities(
+        cls,
+        value: Mapping[Capability, ModelRouteCapability],
+    ) -> Mapping[Capability, ModelRouteCapability]:
+        """冻结 capability 映射，避免 frozen model 内部仍可被修改。"""
+        return MappingProxyType(dict(value))
+
+    @model_validator(mode="after")
+    def _validate_capabilities(self) -> "ModelRoute":
+        """校验身份快照及每项 Capability 的固定协议。"""
+        if not self.capabilities:
+            raise ValueError("模型路由至少需要一项 Capability")
+        if not self.tenant_id.strip() or not self.user_id.strip():
+            raise ValueError("模型路由身份字段不能为空")
+        for capability, route in self.capabilities.items():
+            if route.provider_type == "builtin":
+                continue
+            if route.protocol != _CAPABILITY_PROTOCOLS[capability]:
+                raise ValueError(f"模型路由 capability={capability} 与 protocol 不匹配")
+            if capability != "parser" and not route.model_name.strip():
+                raise ValueError(f"模型路由 capability={capability} 缺少 model_name")
+        return self
+
+
+def decrypt_model_route(ciphertext: str, identity: RequestIdentity) -> ModelRoute:
+    """解密并校验身份绑定的 AES-256-GCM 多 Capability ModelRoute。
+
+    Args:
+        ciphertext: ``X-Geek-Model-Route`` Header 的 Base64 密文。
+        identity: 当前请求从 Higress Header 解析的身份快照。
+
+    Returns:
+        完成结构、Capability 协议和请求身份校验的 ModelRoute。
+
+    Raises:
+        HTTPException: 密钥无效、密文或载荷结构错误、Capability 不匹配或身份不匹配。
+    """
+    from core.nacos.runtime_context import config
+
+    secret = config("geek.ai.secret-key")
+    if not isinstance(secret, str) or len(secret.encode("utf-8")) != 32:
+        raise HTTPException(status_code=503, detail="模型路由密钥未配置或长度无效")
+    try:
+        combined = base64.b64decode(ciphertext, validate=True)
+        if len(combined) < 28:
+            raise ValueError("模型路由密文长度无效")
+        plaintext = AESGCM(secret.encode("utf-8")).decrypt(
+            combined[:12], combined[12:], None
+        )
+        payload = json.loads(plaintext.decode("utf-8"))
+        route = ModelRoute.model_validate(payload)
+    except (binascii.Error, InvalidTag, ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="模型路由 Header 无效") from None
+
+    if route.tenant_id != identity.tenant_id or route.user_id != identity.user_id:
+        raise HTTPException(status_code=403, detail="模型路由身份与请求身份不一致")
+    return route
+
+
+@contextmanager
+def model_route_scope(
+    ciphertext: str | None,
+    identity: RequestIdentity,
+) -> Iterator[ModelRoute | None]:
+    """校验请求路由并在当前执行上下文传播加密 Header 与身份快照。
+
+    Args:
+        ciphertext: 可选的 AES-256-GCM ModelRoute Header 原文。
+        identity: 当前 HTTP 请求解析得到的不可变身份快照。
+
+    Yields:
+        解密并完成身份校验的 ModelRoute；没有路由 Header 时为 None。
+    """
+    token = _MODEL_ROUTE_CONTEXT.set((ciphertext, identity))
+    try:
+        yield (
+            decrypt_model_route(ciphertext, identity)
+            if ciphertext is not None
+            else None
+        )
+    finally:
+        _MODEL_ROUTE_CONTEXT.reset(token)
+
+
+def model_route_request_headers(
+    capability: Capability, *, doc_id: str | None = None
+) -> dict[str, str]:
+    """为内部 Gateway 调用构造当前请求的 Capability 路由和身份 Header。
+
+    Args:
+        capability: 下游 Gateway 请求选择的能力名称。
+        doc_id: 可选的文档标识，传递给内部 Trace Header。
+
+    Returns:
+        包含 capability selector，以及当前请求可用的加密路由和身份 Header。
+    """
+    headers = {MODEL_CAPABILITY_HEADER: capability}
+    headers.update(trace_request_headers(doc_id))
+    context = _MODEL_ROUTE_CONTEXT.get()
+    if context is None:
+        return headers
+
+    ciphertext, identity = context
+    if ciphertext is not None:
+        headers[MODEL_ROUTE_HEADER] = ciphertext
+    if identity.user_id is not None:
+        headers["X-User-ID"] = identity.user_id
+    if identity.tenant_id is not None:
+        headers["X-Geek-Tenant-Id"] = identity.tenant_id
+    if identity.workspace_id is not None:
+        headers["X-Workspace-ID"] = identity.workspace_id
+    if identity.auth_scopes is not None:
+        headers["X-Auth-Scopes"] = identity.auth_scopes
+    if identity.consumer is not None:
+        headers["X-Mse-Consumer"] = identity.consumer
+    if identity.request_id is not None:
+        headers["X-Request-ID"] = identity.request_id
+    return headers

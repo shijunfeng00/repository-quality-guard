@@ -1,0 +1,29 @@
+{
+  "schema": "rqg.graph.contract-evidence-oracles.v1",
+  "cases": [
+    {
+      "case_id": "C07-17",
+      "fixture": "c07-17/sample.py",
+      "source_sha256": "6cebb2ce26c63e65c915438511f75e3889fef1ba93960b725b06079cc4d5554b",
+      "target": "sample.consume",
+      "producer": "sample.payload",
+      "consumer": "sample.consume",
+      "boundary": "CALL_ARGUMENT_BINDING",
+      "parameter": "data",
+      "must_not_claim": ["MUST", "runtime_execution", "durable_persistence", "container_consumption"]
+    },
+    {
+      "case_id": "C07-18",
+      "fixture": "c07-18/sample.py",
+      "source_sha256": "4aee69fdebe06aaba8a71bcea1d2e49fdd9f35db5287d1f538dfb42dcc8adeea",
+      "target": "sample.consume",
+      "producer": "sample.payload",
+      "consumer": "sample.consume",
+      "boundary": "FIELD_READ",
+      "field": "id",
+      "line": 11,
+      "column": 29,
+      "must_not_claim": ["MUST", "runtime_execution", "durable_persistence", "container_consumption"]
+    }
+  ]
+}

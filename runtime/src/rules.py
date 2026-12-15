@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .core_rule_contract import CoreQualityRule
 
@@ -15,7 +15,6 @@ from .definition_rule_objects import (
     EphemeralHelperRule,
     OvergrownClassRule,
     FragmentedOwnerRule,
-    DuplicateBodyRule,
     UnusedPrivateRule,
     ImportCycleRule,
     OversizedFunctionRule,
@@ -30,10 +29,13 @@ from .definition_rule_objects import (
     UndocumentedParametersRule,
     MissingReturnsSectionRule,
 )
+from .duplicate_partitions import duplicate_findings
 from .facts import ModuleFacts
 from .docstring_inheritance import documented_override_ids
 from .model import Definition, Finding
+from .local_material import FindingPartitions
 from .topology_facts import RepositoryTopology, UsageEdge, UsageKind, Visibility
+from .topology_policy import symbol_usage_evidence
 
 BOOLEAN_FLAG_THRESHOLD = 3
 DUPLICATE_BODY_MIN_COUNT = 2
@@ -257,50 +259,108 @@ class RuleEvaluator:
         self._documented_overrides = documented_override_ids(
             definitions, self.topology, self.config
         )
-        findings: list[Finding] = []
+        ledger = FindingPartitions(
+            "definition-graph-rules",
+            (
+                "rules",
+                "definition_rule_objects",
+                "topology_policy",
+                "model",
+                "config",
+                "core_rule_contract",
+            ),
+            asdict(self.config),
+        )
+        groups: dict[str, list[Definition]] = defaultdict(list)
+        owners: dict[str, list[Definition]] = defaultdict(list)
         for definition in definitions:
-            findings.extend(self._docstring_findings(definition))
-            if definition.kind == "class":
+            groups[definition.path.as_posix()].append(definition)
+            if definition.kind in {"function", "method"}:
+                usage = self._usage_topology(definition)
+                owners[str(usage["owner_id"])].append(definition)
+        findings: list[Finding] = []
+        inputs = {
+            id(item): self._definition_partition_inputs(item) for item in definitions
+        }
+        for path, members in groups.items():
+            findings.extend(
+                ledger.evaluate(
+                    "definitions:" + path,
+                    [inputs[id(item)] for item in members],
+                    lambda: self._definition_group_findings(members),
+                )
+            )
+        repository = self._repository_definition_context(definitions)
+        if self.topology is not None:
+            for owner, members in sorted(owners.items()):
                 findings.extend(
-                    SmallLowUseClassRule().evaluate(
-                        self._definition_context(definition)
+                    ledger.evaluate(
+                        "owner:" + owner,
+                        [inputs[id(item)] for item in members],
+                        lambda: FragmentedOwnerRule().evaluate(
+                            replace(repository, definitions=members)
+                        ),
                     )
                 )
-                findings.extend(
-                    OvergrownClassRule().evaluate(self._definition_context(definition))
-                )
-            elif definition.kind in {"function", "method"}:
-                findings.extend(
-                    EphemeralHelperRule().evaluate(self._definition_context(definition))
-                )
-                ctx = self._definition_context(definition)
-                findings.extend(self._wrapper_findings(definition))
-                findings.extend(OversizedFunctionRule().evaluate(ctx))
-                findings.extend(DeepNestingRule().evaluate(ctx))
-                findings.extend(HighBranchCountRule().evaluate(ctx))
-                findings.extend(WideFunctionInterfaceRule().evaluate(ctx))
-                findings.extend(BooleanModeMatrixRule().evaluate(ctx))
-        findings.extend(
-            FragmentedOwnerRule().evaluate(
-                self._repository_definition_context(definitions)
-            )
-        )
         for module in facts:
             context = ModuleRuleContext(module, self.config)
             findings.extend(ModuleLineLimitRule().evaluate(context))
             if module.tree is not None:
                 findings.extend(SuppressionMarkerRule().evaluate(context))
         findings.extend(
-            DuplicateBodyRule().evaluate(
-                self._repository_definition_context(definitions)
+            duplicate_findings(
+                self._repository_definition_context(definitions),
+                facts[0].repository_root if facts else None,
             )
         )
-        findings.extend(
-            UnusedPrivateRule().evaluate(
-                self._repository_definition_context(definitions)
+        for path, members in groups.items():
+            findings.extend(
+                ledger.evaluate(
+                    "unused:" + path,
+                    [inputs[id(item)] for item in members],
+                    lambda: UnusedPrivateRule().evaluate(
+                        replace(repository, definitions=members)
+                    ),
+                )
             )
-        )
         findings.extend(ImportCycleRule().evaluate(RepositoryModuleContext(facts)))
+        return findings
+
+    def _definition_partition_inputs(self, definition: Definition) -> tuple:
+        """投影原规则的完整输入：源码定义、实际复用、包装目标和继承文档裁决。"""
+        payload = {**asdict(definition), "path": definition.path.as_posix()}
+        usage = self._usage_topology(definition)
+        wrapper = (
+            self._wrapper_contract(definition)
+            if definition.kind in {"function", "method"}
+            else None
+        )
+        return (
+            payload,
+            usage,
+            wrapper,
+            definition.symbol_id in self._documented_overrides,
+        )
+
+    def _definition_group_findings(
+        self, definitions: list[Definition]
+    ) -> list[Finding]:
+        """只在实际定义分区失效后执行原有定义规则，保留其原顺序。"""
+        findings = []
+        for definition in definitions:
+            findings.extend(self._docstring_findings(definition))
+            ctx = self._definition_context(definition)
+            if definition.kind == "class":
+                findings.extend(SmallLowUseClassRule().evaluate(ctx))
+                findings.extend(OvergrownClassRule().evaluate(ctx))
+            elif definition.kind in {"function", "method"}:
+                findings.extend(EphemeralHelperRule().evaluate(ctx))
+                findings.extend(self._wrapper_findings(definition))
+                findings.extend(OversizedFunctionRule().evaluate(ctx))
+                findings.extend(DeepNestingRule().evaluate(ctx))
+                findings.extend(HighBranchCountRule().evaluate(ctx))
+                findings.extend(WideFunctionInterfaceRule().evaluate(ctx))
+                findings.extend(BooleanModeMatrixRule().evaluate(ctx))
         return findings
 
     def _docstring_findings(self, definition: Definition) -> list[Finding]:
@@ -416,7 +476,9 @@ class RuleEvaluator:
                 if edge.kind in {UsageKind.PROTOCOL_HOOK, UsageKind.OVERRIDE}
             )
             direct_callers = len({edge.source_id for edge in direct})
-            direct_call_sites = len(direct)
+            # The relation graph may coalesce same-line calls from one owner;
+            # the scanner's resolved Definition.calls retains every source callsite.
+            direct_call_sites = max(len(direct), definition.calls)
             callable_consumers = len({edge.source_id for edge in callable_edges})
             protocol_edges = len(protocol)
             incoming_overrides = sum(
@@ -444,6 +506,27 @@ class RuleEvaluator:
             "nested": nested,
             "topology_resolution": resolution,
         }
+        if (
+            self.topology is not None
+            and symbol_id is not None
+            and (
+                self.topology.deferred_async_calls or self.topology.async_usage_queries
+            )
+        ):
+            # QG001/013 与 QG168 消费同一份原生交付事实，不按 API 拼写豁免。
+            shared = symbol_usage_evidence(
+                self._symbols[symbol_id], self.topology
+            ).as_dict()
+            if "async_usage" in shared:
+                evidence["async_usage"] = shared["async_usage"]
+            if "independent_task_sites" in shared:
+                evidence["independent_task_sites"] = shared["independent_task_sites"]
+        if (
+            self.topology is not None
+            and symbol_id is not None
+            and self._symbols[symbol_id].external_decorator_consumer
+        ):
+            evidence["external_decorator_consumer"] = True
         self._usage_evidence_cache[cache_key] = (definition, evidence)
         return evidence
 

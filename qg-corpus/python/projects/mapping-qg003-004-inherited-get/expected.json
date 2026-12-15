@@ -1,0 +1,9 @@
+{
+  "case_id": "mapping-qg003-004-inherited-get",
+  "present": [
+    "QG003"
+  ],
+  "absent": [
+    "QG004"
+  ]
+}

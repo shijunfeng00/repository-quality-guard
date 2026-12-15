@@ -1,0 +1,233 @@
+[
+  {
+    "name": "generic_bad",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import consume\n\n\ndef run() -> int:\n    values: list[str] = [\"bad\"]\n    return consume(values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.consume",
+        "line": 6,
+        "column": 20,
+        "conflict_kind": "argument_type",
+        "parameter": "values",
+        "annotation": "list[int]",
+        "actual_text": "values",
+        "source_evidence": false
+      }
+    ]
+  },
+  {
+    "name": "generic_legal",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import consume\n\n\ndef run() -> int:\n    values: list[int] = [1, 2]\n    return consume(values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": []
+  },
+  {
+    "name": "unicode_multiline_bad",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import collect\n\n\ndef run_unicode() -> int:\n    数值: list[str] = [\"bad\"]\n    return collect(\"🧪\", 数值)\n\n\ndef run_multiline() -> int:\n    return collect(\n        \"文本\",\n        [\n            \"错误\",\n            \"类型\",\n        ],\n    )\n"
+    },
+    "source_expected": [],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.collect",
+        "line": 6,
+        "column": 28,
+        "conflict_kind": "argument_type",
+        "parameter": "values",
+        "annotation": "list[int]",
+        "actual_text": "数值",
+        "source_evidence": false
+      },
+      {
+        "symbol": "contracts.collect",
+        "line": 12,
+        "column": 9,
+        "conflict_kind": "argument_type",
+        "parameter": "values",
+        "annotation": "list[int]",
+        "actual_text": "[\n            \"错误\",\n            \"类型\",\n        ]",
+        "source_evidence": false
+      }
+    ]
+  },
+  {
+    "name": "parameter_shadow_unknown",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from collections.abc import Callable\nfrom contracts import consume\n\n\ndef run(consume: Callable[[list[int]], int]) -> int:\n    values: list[str] = [\"bad\"]\n    return consume(values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": []
+  },
+  {
+    "name": "reassigned_target_unknown",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import consume\n\n\ndef alternate(values: list[int]) -> int:\n    return len(values)\n\n\nconsume = alternate\n\n\ndef run() -> int:\n    values: list[str] = [\"bad\"]\n    return consume(values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": []
+  },
+  {
+    "name": "arity_bad",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import pair\n\n\ndef run() -> int:\n    return pair(1)\n"
+    },
+    "source_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 12,
+        "conflict_kind": "argument_binding",
+        "signature_conflict": "missing a required argument: 'second'",
+        "source_evidence": false
+      }
+    ],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 12,
+        "conflict_kind": "argument_binding",
+        "signature_conflict": "missing a required argument: 'second'",
+        "source_evidence": true
+      }
+    ]
+  },
+  {
+    "name": "star_expansion_unknown",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import consume\n\n\ndef run(values: list[str]) -> int:\n    return consume(*values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": []
+  },
+  {
+    "name": "nested_generic_bad",
+    "sources": {
+      "contracts.py": "def consume(values: dict[str, list[int]]) -> int:\n    return len(values)\n",
+      "caller.py": "from contracts import consume\n\n\ndef run() -> int:\n    values: dict[str, list[str]] = {\"bad\": [\"value\"]}\n    return consume(values)\n"
+    },
+    "source_expected": [],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.consume",
+        "line": 6,
+        "column": 20,
+        "conflict_kind": "argument_type",
+        "parameter": "values",
+        "annotation": "dict[str, list[int]]",
+        "actual_text": "values",
+        "source_evidence": false
+      }
+    ]
+  },
+  {
+    "name": "two_formals_bad",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import pair\n\n\ndef run() -> int:\n    return pair(\"bad\", b\"x\")\n"
+    },
+    "source_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 17,
+        "conflict_kind": "argument_type",
+        "parameter": "first",
+        "annotation": "int",
+        "actual_text": "\"bad\"",
+        "source_evidence": false
+      },
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 24,
+        "conflict_kind": "argument_type",
+        "parameter": "second",
+        "annotation": "int",
+        "actual_text": "b\"x\"",
+        "source_evidence": false
+      }
+    ],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 17,
+        "conflict_kind": "argument_type",
+        "parameter": "first",
+        "annotation": "int",
+        "actual_text": "\"bad\"",
+        "source_evidence": true
+      },
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 24,
+        "conflict_kind": "argument_type",
+        "parameter": "second",
+        "annotation": "int",
+        "actual_text": "b\"x\"",
+        "source_evidence": true
+      }
+    ]
+  },
+  {
+    "name": "distinct_conflicts_bad",
+    "sources": {
+      "contracts.py": "def consume(values: list[int]) -> int:\n    return len(values)\n\n\ndef pair(first: int, second: int) -> int:\n    return first + second\n\n\ndef collect(label: str, values: list[int]) -> int:\n    return len(label) + len(values)\n",
+      "caller.py": "from contracts import pair\n\n\ndef run() -> int:\n    return pair(\"bad\", 1) + pair(1)\n"
+    },
+    "source_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 17,
+        "conflict_kind": "argument_type",
+        "parameter": "first",
+        "annotation": "int",
+        "actual_text": "\"bad\"",
+        "source_evidence": false
+      },
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 29,
+        "conflict_kind": "argument_binding",
+        "signature_conflict": "missing a required argument: 'second'",
+        "source_evidence": false
+      }
+    ],
+    "compiler_expected": [
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 17,
+        "conflict_kind": "argument_type",
+        "parameter": "first",
+        "annotation": "int",
+        "actual_text": "\"bad\"",
+        "source_evidence": true
+      },
+      {
+        "symbol": "contracts.pair",
+        "line": 5,
+        "column": 29,
+        "conflict_kind": "argument_binding",
+        "signature_conflict": "missing a required argument: 'second'",
+        "source_evidence": true
+      }
+    ]
+  }
+]

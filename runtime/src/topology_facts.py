@@ -10,8 +10,37 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+import re
 
+from .closed_world_witness import ClosedWorldWitness
 from .model import Confidence, Definition, Usage
+
+
+@dataclass(slots=True, frozen=True)
+class RelationNode:
+    """描述统一 Graph 的模块、定义与源证据节点。
+
+    这是 Graph 可复用的不可变记录，不引入独立于 Graph 的所有权。
+    语法及 LLVM 位置观察通过 kind 标注，不自动成为已绑定的调用关系。
+    """
+
+    node_id: str
+    kind: str
+    path: str
+    module: str
+    qualname: str
+    name: str
+    line: int
+    end_line: int
+    lines: int
+    parameter_count: int
+    decorators: tuple[str, ...]
+    bases: tuple[str, ...]
+    owner: str
+    private: bool
+    nested: bool
+    test: bool
+    fingerprint: str
 
 
 class OwnerKind(StrEnum):
@@ -60,6 +89,99 @@ class UsageKind(StrEnum):
     INHERITANCE = "inheritance"
 
 
+class EvidenceCapability(StrEnum):
+    """Describe the source evidence strength without guessing execution.
+
+    UNKNOWN represents missing evidence rather than a verified negative fact.
+    SOURCE_BOUND_MAY preserves compiler-resolved bindings without proving that
+    the operation must execute. VERIFIED_MUST is conditional on entry to one
+    explicitly bounded control-flow domain and requires a validated witness.
+    """
+
+    UNKNOWN = "UNKNOWN"
+    SOURCE_BOUND_MAY = "SOURCE_BOUND_MAY"
+    VERIFIED_MUST = "VERIFIED_MUST"
+
+
+class SideEffectState(StrEnum):
+    """Describe API-contract outcomes independently from callsite proof status."""
+
+    ATTEMPT = "ATTEMPT"
+    COMMIT = "COMMIT"
+    FAILURE = "FAILURE"
+    CANCEL = "CANCEL"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(slots=True, frozen=True)
+class SourceEvidence:
+    """Pin a located fact to an exact input and content-addressed provider invocation.
+
+    Provider provenance alone does not establish runtime reachability or
+    exhaustive dispatch. VERIFIED_MUST additionally requires a validated,
+    source-matched ClosedWorldWitness for the declared local control-flow domain.
+    """
+
+    path: Path
+    line: int
+    column: int
+    source_sha256: str
+    provider: str
+    provider_version: str
+    toolchain_id: str
+    invocation_digest: str
+    capability: EvidenceCapability
+    unknown_reason: str = ""
+    closed_world_witness: ClosedWorldWitness | None = None
+
+    def __post_init__(self) -> None:
+        """Reject malformed source identities and unsupported certainty upgrades.
+
+        Returns:
+            None; validates pinned provider and input identity invariants.
+        """
+        if (
+            not isinstance(self.path, Path)
+            or type(self.line) is not int
+            or type(self.column) is not int
+            or not isinstance(self.source_sha256, str)
+            or not isinstance(self.provider, str)
+            or not isinstance(self.provider_version, str)
+            or not isinstance(self.toolchain_id, str)
+            or not isinstance(self.invocation_digest, str)
+            or not isinstance(self.capability, EvidenceCapability)
+            or not isinstance(self.unknown_reason, str)
+            or self.path.is_absolute()
+            or ".." in self.path.parts
+            or not self.path.parts
+            or self.line < 1
+            or self.column < 1
+            or not re.fullmatch(r"[0-9a-f]{64}", self.source_sha256)
+            or not re.fullmatch(r"[0-9a-f]{64}", self.invocation_digest)
+            or not self.provider
+            or not self.provider_version
+            or not self.toolchain_id
+        ):
+            raise ValueError(
+                "semantic evidence requires a located, pinned provider source"
+            )
+        if self.capability is EvidenceCapability.VERIFIED_MUST:
+            if not isinstance(self.closed_world_witness, ClosedWorldWitness):
+                raise ValueError("VERIFIED_MUST requires a closed-world witness")
+            self.closed_world_witness.validate_for(
+                self.source_sha256,
+                self.line,
+                self.column,
+                self.invocation_digest,
+            )
+        elif self.closed_world_witness is not None:
+            raise ValueError("closed-world witness is reserved for VERIFIED_MUST")
+        if self.capability is EvidenceCapability.UNKNOWN and not self.unknown_reason:
+            raise ValueError("UNKNOWN evidence must state the missing proof")
+        if self.capability is not EvidenceCapability.UNKNOWN and self.unknown_reason:
+            raise ValueError("resolved evidence must not carry an UNKNOWN reason")
+
+
 class ContractOwnership(StrEnum):
     """Classify who owns a runtime contract inspected by a quality rule.
 
@@ -101,6 +223,9 @@ class SymbolFact:
     fingerprint: str = ""
     generated: bool = False
     foreign: bool = False
+    evidence: SourceEvidence | None = None
+    signature: str = ""
+    external_decorator_consumer: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -115,6 +240,7 @@ class OwnerFact:
     kind: OwnerKind
     path: Path
     line: int
+    evidence: SourceEvidence | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -130,6 +256,209 @@ class UsageEdge:
     path: Path
     line: int
     confidence: Confidence = "high"
+    evidence: SourceEvidence | None = None
+    column: int = 1
+
+
+@dataclass(slots=True, frozen=True)
+class UnresolvedCallFact:
+    """Preserve an unresolved callsite without inventing a target.
+
+    This evidence records the source location, unresolved callee expression,
+    explicit uncertainty cause and any available source provenance. It is not
+    a proven negative edge or evidence of an absent runtime dispatch.
+    """
+
+    source_id: str
+    path: Path
+    line: int
+    column: int
+    callee_expression: str
+    reason: str
+    evidence: SourceEvidence | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AsyncResultUseFact:
+    """保存原生值流证明的协程结果使用点，不推断调度或执行结果。
+
+    point/source/evidence 标识均属于同一次原生 procedure 投影。
+    call_argument 额外保留 consumer call site 与实际参数位置；
+    await 和 return 不借用这些端口表示独立 Task 执行。
+    """
+
+    kind: str
+    point_id: int
+    source_mapping_id: int
+    evidence_id: int
+    consumer_call_site_id: int = -1
+    argument_position: int = -1
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredTaskSchedulingFact:
+    """保留已认证 Task 所有权边界及其模型适用前提。
+
+    回执只在精确 scheduler 调用正常返回且满足 reviewed 模型的默认
+    event-loop 前提时成立。模型内容、manifest、configuration 与 provider
+    摘要保持分离；它不证明 body 已进入、完成或不会取消。
+    """
+
+    scheduler_call_site_id: int
+    payload_value_id: int
+    argument_position: int
+    formal_ordinal: int
+    alias_event_ids: tuple[int, ...]
+    model_id: str
+    model_contract_version: int
+    model_content_sha256: str
+    model_manifest_sha256: str
+    model_configuration_sha256: str
+    provider_model_sha256: str
+    toolchain_name: str
+    toolchain_version: str
+    stdlib_module_path: str
+    source_scope: str
+    model_preconditions: tuple[str, ...]
+
+
+@dataclass(slots=True, frozen=True)
+class AsyncUsageOpenBoundary:
+    """保存原生未闭合原因及其 procedure/call 范围，不推断受影响目标。
+
+    缺少 procedure 或 call 身份表示上层查询上下文，不允许匹配任意调用。
+    """
+
+    scope: str
+    outcome: str
+    reason: str
+    caller_procedure_id: str = ""
+    call_site_id: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AsyncUsageQueryFact:
+    """保留单次异步查询的身份与覆盖，不把空正证集解释为未使用。
+
+    call_targets 只投影原生已证明且源码匹配的候选，三元组分别为
+    procedure、call site 与本仓库符号。它用于选择证据的显示范围，
+    不构造调用图，不为 UNKNOWN 候选补目标或产生 Task 豁免。
+    """
+
+    path: Path
+    source_sha256: str
+    source_snapshot_sha256: str
+    provider_run_sha256: str | None
+    semantic_model_sha256: str | None
+    status: str
+    outcome: str
+    flow_analysis: str
+    call_targets: tuple[tuple[str, int, str], ...] = ()
+    open_boundaries: tuple[AsyncUsageOpenBoundary, ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        """呈现来源身份和选定调用的覆盖；不输出未使用或未调度结论。
+
+        Returns:
+            可供所有 helper Finding 共用的身份、范围和 OPEN 原因。
+        """
+        return {
+            "path": self.path.as_posix(),
+            "source_sha256": self.source_sha256,
+            "source_snapshot_sha256": self.source_snapshot_sha256,
+            "provider_run_sha256": self.provider_run_sha256,
+            "semantic_model_sha256": self.semantic_model_sha256,
+            "status": self.status,
+            "outcome": self.outcome,
+            "flow_analysis": self.flow_analysis,
+            "scope": "selected_file_async_usage",
+            "boundary_selection": "query_context_and_related_native_calls",
+            "call_targets": [
+                {
+                    "caller_procedure_id": procedure,
+                    "call_site_id": site,
+                    "target": target,
+                }
+                for procedure, site, target in self.call_targets
+            ],
+            "open_boundaries": [
+                {
+                    "scope": row.scope,
+                    "outcome": row.outcome,
+                    "reason": row.reason,
+                    "caller_procedure_id": row.caller_procedure_id or None,
+                    "call_site_id": row.call_site_id,
+                }
+                for row in self.open_boundaries
+            ],
+        }
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredAsyncCallFact:
+    """保存同快照的协程构造、交付与可选 Task 回执。
+
+    构造和交付只在原生局部值身份范围内关联；caller 与 target 的
+    源码摘要分别保留。没有 task_scheduling 不证明从未调度，普通 await、
+    参数交付、return 和认证调度均不证明 helper 的业务必要性。
+    """
+
+    caller_symbol_id: str
+    target_symbol_id: str
+    path: Path
+    line: int
+    column: int
+    caller_procedure_id: str
+    call_site_id: int
+    value_id: int
+    source_sha256: str
+    target_source_sha256: str
+    uses: tuple[AsyncResultUseFact, ...] = ()
+    task_scheduling: tuple[DeferredTaskSchedulingFact, ...] = ()
+
+    def __setstate__(self, state: list[object]) -> None:
+        """旧构造/交付缓存没有 Task 证明；只接受两种已知字段布局。"""
+        if len(state) == 11:
+            restored = [*state, ()]
+        elif len(state) == 12:
+            restored = state
+        else:
+            raise ValueError("unsupported deferred async fact schema")
+        DeferredAsyncCallFact.__init__(self, *restored)
+
+
+@dataclass(slots=True, frozen=True)
+class ScriptCallableSignatureFact:
+    """Compiler-observed script callable shape; never a closed runtime contract.
+
+    ``UNKNOWN`` means one or more signature types is ``any``/``unknown`` or
+    unresolved. A named export is a compiler module binding, not an invocation.
+    """
+
+    symbol_id: str
+    parameter_types: tuple[str, ...]
+    return_type: str
+    exported_names: tuple[str, ...]
+    module_directives: tuple[str, ...]
+    function_directives: tuple[str, ...]
+    next_route_candidate: bool
+    async_declared: bool
+    contains_jsx: bool
+    evidence: SourceEvidence
+
+
+@dataclass(slots=True, frozen=True)
+class ScriptAttributeBindingFact:
+    """JSX prop function binding, distinct from proven runtime event dispatch.
+
+    The attribute may be a callable prop without being a React DOM event.
+    TypeChecker contextual-type absence is recorded as UNKNOWN, never as a TN.
+    """
+
+    source_id: str
+    target_id: str | None
+    attribute: str
+    evidence: SourceEvidence
 
 
 @dataclass(slots=True, frozen=True)
@@ -211,6 +540,7 @@ class FieldInitializationFact:
     verdict: str
     witness_lines: tuple[int, ...]
     capability: str = "BOUNDED_SOURCE_NORMAL_CFG_OPEN_RUNTIME"
+    value_domain: str = "UNKNOWN"
 
 
 @dataclass(slots=True, frozen=True)
@@ -333,6 +663,31 @@ class ExceptionHandlerReadFact:
 
 
 @dataclass(slots=True, frozen=True)
+class SideEffectFact:
+    """Source-located API effect contract; a callsite is not runtime execution.
+
+    ``proof_status`` authenticates the API contract, ``witness`` identifies its
+    source/type basis, and ``effect_states`` records conditional API outcomes.
+    ``execution_certainty`` remains MAY unless a separate runtime trace exists.
+    """
+
+    caller_symbol_id: str
+    path: Path
+    line: int
+    column: int
+    source_sha256: str
+    receiver: str
+    receiver_type: str
+    api_id: str
+    operation: str
+    proof_status: str
+    execution_certainty: str
+    effect_states: tuple[SideEffectState, ...]
+    witness: tuple[str, ...] = ()
+    capability: str = "SOURCE_BOUND_API_EFFECT_CONTRACT"
+
+
+@dataclass(slots=True, frozen=True)
 class RepositoryTopology:
     """Hold the repository-level normalized ownership and reuse graph.
 
@@ -342,6 +697,7 @@ class RepositoryTopology:
     symbols: tuple[SymbolFact, ...]
     owners: tuple[OwnerFact, ...]
     edges: tuple[UsageEdge, ...]
+    unresolved_calls: tuple[UnresolvedCallFact, ...] = ()
     contracts: tuple[ContractFact, ...] = ()
     compiler_diagnostics: tuple[CompilerDiagnosticFact, ...] = ()
     instance_field_accesses: tuple[InstanceFieldAccessFact, ...] = ()
@@ -358,6 +714,51 @@ class RepositoryTopology:
     _outgoing_index: dict[str, tuple[UsageEdge, ...]] = field(
         init=False, repr=False, compare=False
     )
+    # Append new facts after legacy serialized slots; never shift their positions.
+    script_signatures: tuple[ScriptCallableSignatureFact, ...] = ()
+    script_attribute_bindings: tuple[ScriptAttributeBindingFact, ...] = ()
+    side_effects: tuple[SideEffectFact, ...] = ()
+    deferred_async_calls: tuple[DeferredAsyncCallFact, ...] = ()
+    async_usage_queries: tuple[AsyncUsageQueryFact, ...] = ()
+
+    def __setstate__(self, state: list[object]) -> None:
+        """Restore only explicitly recognized legacy/current positional pickle layouts.
+
+        Frozen test fixtures preserve the original 15-field layout. IR01 added
+        unresolved calls, the TS provider appended two collections, and contract analysis appends
+        source-bound side-effect and async delivery facts. Unknown layouts are
+        never inferred/coerced.
+
+        Args:
+            state: Positional pickle payload from one recognized schema version.
+
+        Returns:
+            None; restores typed fields and regenerates derived edge indices.
+        """
+        slots = type(self).__slots__
+        if len(state) == 15:
+            # Original frozen fixtures predate unresolved calls and later facts.
+            restored = [*state[:3], (), *state[3:], (), (), (), (), ()]
+        elif len(state) == 16:
+            # Layout with unresolved calls but before script/effect projections.
+            restored = [*state, (), (), (), (), ()]
+        elif len(state) == 18:
+            # Current script projections before side-effect facts were appended.
+            restored = [*state, (), (), ()]
+        elif len(state) == 19:
+            # Source-bound effect facts before native async delivery projection.
+            restored = [*state, (), ()]
+        elif len(state) == 20:
+            # 协程正证旧缓存尚未携带查询覆盖；不能补造闭合状态。
+            restored = [*state, ()]
+        elif len(state) == len(slots):
+            restored = state
+        else:
+            raise ValueError("unsupported serialized topology schema")
+        # Recreate typed dataclass fields through its generated constructor.
+        # Both edge indices are derived, so legacy serialized index values are
+        # intentionally recomputed rather than reflectively assigned.
+        RepositoryTopology.__init__(self, *restored[:14], *restored[16:])
 
     def __post_init__(self) -> None:
         """Build stable source/target indices from the immutable edge collection.
@@ -489,6 +890,9 @@ def merge_topologies(topologies: tuple[RepositoryTopology, ...]) -> RepositoryTo
     symbols: dict[str, SymbolFact] = {}
     owners: dict[str, OwnerFact] = {}
     edges: set[UsageEdge] = set()
+    unresolved_calls: set[UnresolvedCallFact] = set()
+    script_signatures: set[ScriptCallableSignatureFact] = set()
+    script_attribute_bindings: set[ScriptAttributeBindingFact] = set()
     contracts: set[ContractFact] = set()
     compiler_diagnostics: set[CompilerDiagnosticFact] = set()
     instance_field_accesses: set[InstanceFieldAccessFact] = set()
@@ -499,6 +903,9 @@ def merge_topologies(topologies: tuple[RepositoryTopology, ...]) -> RepositoryTo
     typed_consumers: set[TypedConsumerFact] = set()
     parameter_forwardings: set[ParameterForwardingFact] = set()
     exception_handler_reads: set[ExceptionHandlerReadFact] = set()
+    side_effects: set[SideEffectFact] = set()
+    deferred_async_calls: set[DeferredAsyncCallFact] = set()
+    async_usage_queries: set[AsyncUsageQueryFact] = set()
 
     for topology in topologies:
         for symbol in topology.symbols:
@@ -510,6 +917,9 @@ def merge_topologies(topologies: tuple[RepositoryTopology, ...]) -> RepositoryTo
                 raise ValueError(f"conflicting normalized owner: {owner.owner_id}")
             owners[owner.owner_id] = owner
         edges.update(topology.edges)
+        unresolved_calls.update(topology.unresolved_calls)
+        script_signatures.update(topology.script_signatures)
+        script_attribute_bindings.update(topology.script_attribute_bindings)
         contracts.update(topology.contracts)
         compiler_diagnostics.update(topology.compiler_diagnostics)
         instance_field_accesses.update(topology.instance_field_accesses)
@@ -520,6 +930,9 @@ def merge_topologies(topologies: tuple[RepositoryTopology, ...]) -> RepositoryTo
         typed_consumers.update(topology.typed_consumers)
         parameter_forwardings.update(topology.parameter_forwardings)
         exception_handler_reads.update(topology.exception_handler_reads)
+        side_effects.update(topology.side_effects)
+        deferred_async_calls.update(topology.deferred_async_calls)
+        async_usage_queries.update(topology.async_usage_queries)
 
     return RepositoryTopology(
         symbols=tuple(sorted(symbols.values(), key=lambda item: item.symbol_id)),
@@ -530,10 +943,66 @@ def merge_topologies(topologies: tuple[RepositoryTopology, ...]) -> RepositoryTo
                 key=lambda item: (
                     item.path.as_posix(),
                     item.line,
+                    item.column,
                     item.source_id,
                     item.target_id,
                     item.kind,
                 ),
+            )
+        ),
+        script_signatures=tuple(
+            sorted(script_signatures, key=lambda item: item.symbol_id)
+        ),
+        script_attribute_bindings=tuple(
+            sorted(
+                script_attribute_bindings,
+                key=lambda item: (
+                    item.evidence.path.as_posix(),
+                    item.evidence.line,
+                    item.evidence.column,
+                    item.source_id,
+                    item.attribute,
+                ),
+            )
+        ),
+        side_effects=tuple(
+            sorted(
+                side_effects,
+                key=lambda item: (
+                    item.path.as_posix(),
+                    item.line,
+                    item.column,
+                    item.caller_symbol_id,
+                    item.api_id,
+                ),
+            )
+        ),
+        deferred_async_calls=tuple(
+            sorted(
+                deferred_async_calls,
+                key=lambda item: (
+                    item.path.as_posix(),
+                    item.line,
+                    item.column,
+                    item.caller_procedure_id,
+                    item.call_site_id,
+                ),
+            )
+        ),
+        async_usage_queries=tuple(
+            sorted(
+                async_usage_queries,
+                key=lambda item: (
+                    item.path.as_posix(),
+                    item.source_snapshot_sha256,
+                    item.provider_run_sha256 or "",
+                ),
+            )
+        ),
+        unresolved_calls=tuple(
+            sorted(
+                unresolved_calls,
+                key=lambda x: (x.path.as_posix(), x.line, x.column, x.source_id),
             )
         ),
         contracts=tuple(
@@ -671,6 +1140,7 @@ def python_usage_edge(usage: Usage, target: Definition) -> UsageEdge:
         kind=(UsageKind.DIRECT_CALL if usage.is_call else UsageKind.CALLABLE_REFERENCE),
         path=usage.path,
         line=usage.line,
+        column=usage.column,
     )
 
 

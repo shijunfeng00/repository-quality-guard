@@ -13,6 +13,8 @@ _ALLOWED_KEYS = frozenset(
         "subject_example",
         "min_body_bullets",
         "body_bullet_regex",
+        "author_name",
+        "author_email",
     }
 )
 DEFAULT_COMMIT_POLICY: Mapping[str, Any] = MappingProxyType(
@@ -21,6 +23,8 @@ DEFAULT_COMMIT_POLICY: Mapping[str, Any] = MappingProxyType(
         "subject_example": "",
         "min_body_bullets": 0,
         "body_bullet_regex": "",
+        "author_name": "",
+        "author_email": "",
     }
 )
 
@@ -62,6 +66,10 @@ def parse_commit_policy(raw: object) -> Mapping[str, Any]:
         )
     if not isinstance(body_bullet_regex, str):
         raise ValueError("profile commit_policy.body_bullet_regex must be a string")
+    name, email = values["author_name"], values["author_email"]
+    if (not isinstance(name, str) or not isinstance(email, str) or
+            bool(name) != bool(email)):
+        raise ValueError("profile commit_policy requires author_name and author_email together")
     for field, pattern in (
         ("subject_regex", subject_regex),
         ("body_bullet_regex", body_bullet_regex),

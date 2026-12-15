@@ -1,0 +1,6 @@
+{
+  "repository": "rag-replay",
+  "path": "engine/knowledge_graph_query.py",
+  "before": {"commit": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29", "sha256": "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861", "fixture": "rag-before.py.txt"},
+  "after": {"commit": "9574a5f556063609b5e024573c4d3f624c23e756", "sha256": "ed3217745a2a357ee81a31540f922e1a812b05f35a94856f9c904a412d2a0887", "fixture": "rag-after.py.txt"}
+}

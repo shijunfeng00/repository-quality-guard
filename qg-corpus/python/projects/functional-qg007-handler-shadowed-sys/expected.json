@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-shadowed-sys",
+  "present": [
+    "QG007"
+  ],
+  "absent": []
+}

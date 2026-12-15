@@ -61,7 +61,7 @@ class ExceptionHandlerReadRule(CoreQualityRule[ExceptionReadRuleContext]):
                     "try_line": fact.try_line,
                     "handler_line": fact.handler_line,
                 },
-                source="source-bound-r1",
+                source="source-bound-handler-read",
             )
             for fact in context.topology.exception_handler_reads
             if fact.path.as_posix() in context.audited_paths

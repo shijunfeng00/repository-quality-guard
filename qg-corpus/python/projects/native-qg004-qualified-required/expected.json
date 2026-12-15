@@ -1,0 +1,9 @@
+{
+  "case_id": "native-qg004-qualified-required",
+  "present": [
+    "QG004"
+  ],
+  "absent": [
+    "QG003"
+  ]
+}

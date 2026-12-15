@@ -290,24 +290,47 @@ class UnknownMappingOwnerRule(CoreQualityRule[CallRuleContext]):
         ]
 
 
-class MappingSetdefaultRule(CoreQualityRule[CallRuleContext]):
-    """QG012: implicit read/write/default state fusion.
+def _mapping_mutation_evidence(context: CallRuleContext) -> dict[str, object]:
+    """区分声明必需性、实际 Guard 与尚待裁决的变更义务。"""
+    evidence = context.mapping_evidence()
+    evidence.update(
+        {
+            "operation": context.full_name,
+            "presence_guard": context.established_key_guard,
+            "default_role": (
+                "REDUNDANT_UNDER_DECLARED_SCHEMA"
+                if context.required_schema_key
+                else "REDUNDANT_ON_GUARDED_PATH"
+                if context.established_key_guard
+                else "UNRESOLVED"
+            ),
+            # 声明/Guard 支持默认值必要性命题，不证明默认表达式无副作用，
+            # 也不证明删除/写入后所有下游状态义务仍成立。
+            "quality_claim": "UNRESOLVED",
+            "unproven_obligation": (
+                "按已声明必需键或同对象 Guard 核对默认表达式副作用、变更后的对象所有权及消费者义务。"
+                if context.required_schema_key or context.established_key_guard
+                else "尚未证明缺键违反字段合同，或变更破坏状态所有者的不变量。"
+            ),
+        }
+    )
+    return evidence
 
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
+
+class MappingSetdefaultRule(CoreQualityRule[CallRuleContext]):
+    """QG012：按照键合同区分合法填充与必需键默认写入候选。"""
 
     code = "QG012"
 
     def evaluate(self, context: CallRuleContext) -> list[Finding]:
-        """Evaluate QG012 using the supplied rule evidence.
-
-        Args:
-            context: Precollected typed analysis facts for this rule.
-
-        Returns:
-            Findings backed by the supplied evidence, or an empty list."""
-        if context.full_name != "setdefault" or context.is_aggregation:
+        """报告待核实的缺键写入，保留明确可缺字段与合法聚合。"""
+        if context.full_name != "setdefault" or not (
+            context.confirmed_mapping or context.strict_get
+        ):
             return []
-        if not (context.confirmed_mapping or context.strict_get):
+        if context.optional_schema_key or (
+            context.is_aggregation and not context.required_schema_key
+        ):
             return []
         return [
             context.finding(
@@ -315,34 +338,27 @@ class MappingSetdefaultRule(CoreQualityRule[CallRuleContext]):
                 "setdefault() 同时承担读取、兜底和写入，容易隐藏状态归并副作用。",
                 severity="warning" if context.confirmed_mapping else "info",
                 suggestion=(
-                    "不要把 setdefault() 机械展开成 `if key not in mapping: mapping[key] = default`。"
-                    "若缺键是合法的聚合/缓存语义，保留 setdefault 或封装到唯一状态入口；"
-                    "若字段按契约必需，直接索引并让缺失错误暴露。"
+                    "按键的声明合同、默认值求值效果及状态 owner 核对；"
+                    "合法缓存/聚合保留原操作，必需键且默认无独立副作用时直接索引。"
                 ),
                 confidence="high" if context.confirmed_mapping else "medium",
-                evidence={"requiredness": "UNKNOWN", "receiver": context.receiver_name},
+                evidence=_mapping_mutation_evidence(context),
             )
         ]
 
 
 class MappingPopDefaultRule(CoreQualityRule[CallRuleContext]):
-    """QG025: implicit missing-key suppression while deleting a field.
-
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
+    """QG025：依据键合同核对删除时的缺失处理。"""
 
     code = "QG025"
 
     def evaluate(self, context: CallRuleContext) -> list[Finding]:
-        """Evaluate QG025 using the supplied rule evidence.
-
-        Args:
-            context: Precollected typed analysis facts for this rule.
-
-        Returns:
-            Findings backed by the supplied evidence, or an empty list."""
+        """保留明确可缺删除，报告未知或必需键默认删除候选。"""
         if context.full_name != "pop" or len(context.node.args) < 2:
             return []
         if not (context.confirmed_mapping or context.strict_get):
+            return []
+        if context.optional_schema_key:
             return []
         return [
             context.finding(
@@ -350,8 +366,11 @@ class MappingPopDefaultRule(CoreQualityRule[CallRuleContext]):
                 "映射 pop(key, default) 在删除字段时静默忽略缺失。",
                 severity="warning" if context.confirmed_mapping else "info",
                 confidence="high" if context.confirmed_mapping else "medium",
-                suggestion="若字段按契约必须存在，使用 pop(key)；真正可选字段必须在类型中显式声明。",
-                evidence={"receiver": context.receiver_name, "requiredness": "UNKNOWN"},
+                suggestion=(
+                    "明确可缺清理保持原语义；按必需字段合同核对默认值求值及删除后的消费者，"
+                    "确认不存在合法缺键路径后使用 pop(key)。"
+                ),
+                evidence=_mapping_mutation_evidence(context),
             )
         ]
 
@@ -481,6 +500,7 @@ class ExceptionRuleContext(SourceRuleContext):
     exception_names: frozenset[str]
     is_swallowed: bool
     has_fallback_import: bool
+    protected: ast.Try
 
 
 def _unshadowed_source_name(tree: ast.AST, name: str) -> bool:
@@ -740,6 +760,63 @@ def _unconsumed_exception_local(
     return name
 
 
+def _is_queue_full_backpressure_retry(
+    handler: ast.ExceptHandler, tree: ast.AST
+) -> bool:
+    """Recognize a queue.Full put retry that resumes its enclosing wait loop."""
+    if ast.unparse(handler.type) not in {"queue.Full", "Full"}:
+        return False
+
+    def find_path(node: ast.AST, ancestors: tuple[ast.AST, ...] = ()):
+        if node is handler:
+            return ancestors
+        for child in ast.iter_child_nodes(node):
+            result = find_path(child, (*ancestors, node))
+            if result is not None:
+                return result
+        return None
+
+    ancestors = find_path(tree)
+    if ancestors is None:
+        return False
+    try_node = next(
+        (node for node in reversed(ancestors) if isinstance(node, ast.Try)), None
+    )
+    loop_node = next(
+        (
+            node
+            for node in reversed(ancestors)
+            if isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+        ),
+        None,
+    )
+    if try_node is None or loop_node is None:
+        return False
+
+    def calls(statements: list[ast.stmt]):
+        stack = list(statements)
+        while stack:
+            node = stack.pop()
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+            ):
+                continue
+            if isinstance(node, ast.Call):
+                yield node
+            stack.extend(ast.iter_child_nodes(node))
+
+    retries_put = any(
+        isinstance(call.func, ast.Attribute) and call.func.attr in {"put", "put_nowait"}
+        for statement in try_node.body
+        for call in calls([statement])
+    )
+    waits_before_retry = any(
+        isinstance(call.func, ast.Attribute) and call.func.attr in {"sleep", "wait"}
+        for call in calls(loop_node.body)
+    )
+    return retries_put and waits_before_retry
+
+
 class BroadExceptionRule(CoreQualityRule[ExceptionRuleContext]):
     """QG007: require observable exception handling rather than silent catches.
 
@@ -766,6 +843,10 @@ class BroadExceptionRule(CoreQualityRule[ExceptionRuleContext]):
             pass_only = bool(handler.body) and all(
                 isinstance(item, ast.Pass) for item in handler.body
             )
+            if pass_only and _is_queue_full_backpressure_retry(
+                handler, context.facts.tree
+            ):
+                return []
             unused = (
                 None
                 if pass_only
@@ -817,6 +898,53 @@ class BroadExceptionRule(CoreQualityRule[ExceptionRuleContext]):
         ]
 
 
+def _unchecked_conversion_return(context: ExceptionRuleContext) -> str | None:
+    """仅匹配同一返回模板中数值转换失败后原样回填的操作数。"""
+    handler = context.node
+    guarded = context.protected
+    if not isinstance(handler, ast.ExceptHandler) or handler.name or guarded.finalbody:
+        return None
+    if len(guarded.body) != 1 or len(handler.body) != 1:
+        return None
+    normal, alternate = guarded.body[0], handler.body[0]
+    if not isinstance(normal, ast.Return) or not isinstance(alternate, ast.Return):
+        return None
+    if not isinstance(normal.value, ast.JoinedStr) or not isinstance(
+        alternate.value, ast.JoinedStr
+    ):
+        return None
+    left, right = normal.value.values, alternate.value.values
+    if len(left) != len(right):
+        return None
+    changes = [(a, b) for a, b in zip(left, right) if ast.dump(a) != ast.dump(b)]
+    if len(changes) != 1:
+        return None
+    original, fallback = changes[0]
+    if not isinstance(original, ast.FormattedValue) or not isinstance(
+        fallback, ast.FormattedValue
+    ):
+        return None
+    if (
+        original.conversion != fallback.conversion
+        or original.format_spec
+        or fallback.format_spec
+    ):
+        return None
+    call = original.value
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return None
+    if call.func.id not in {"int", "float"} or len(call.args) != 1 or call.keywords:
+        return None
+    if not isinstance(fallback.value, ast.Name) or ast.dump(call.args[0]) != ast.dump(
+        fallback.value
+    ):
+        return None
+    tree = context.facts.tree
+    if tree is None or not _unshadowed_source_name(tree, call.func.id):
+        return None
+    return call.func.id
+
+
 class SwallowedContractExceptionRule(CoreQualityRule[ExceptionRuleContext]):
     """QG023: a caught contract exception is converted into a silent default.
 
@@ -837,8 +965,30 @@ class SwallowedContractExceptionRule(CoreQualityRule[ExceptionRuleContext]):
             "KeyError",
             "TypeError",
         }
-        if not contract_exceptions or not context.is_swallowed:
+        if not contract_exceptions:
             return []
+        if not context.is_swallowed:
+            if "TypeError" not in contract_exceptions:
+                return []
+            conversion = _unchecked_conversion_return(context)
+            if conversion is None:
+                return []
+            return [
+                context.finding(
+                    self.code,
+                    f"{conversion} 转换失败后沿用相同格式返回原值，需确认是否允许未经验证的数据。",
+                    severity="info",
+                    confidence="medium",
+                    suggestion="确认降级契约，身份键等必须保留类型约束的结果应显式拒绝非法输入。",
+                    evidence={
+                        "exceptions": sorted(context.exception_names),
+                        "conversion": conversion,
+                        "semantic_review_required": True,
+                        "semantic_review_kind": "contract-ownership",
+                        "semantic_review_question": "Q4,Q6",
+                    },
+                )
+            ]
         return [
             context.finding(
                 self.code,
@@ -911,10 +1061,10 @@ class ManualMappingProjectionRule(CoreQualityRule[ProjectionRuleContext]):
         if not context.receiver or not context.fields:
             return []
         if context.is_argument:
-            message = f"从映射 `{context.receiver}` 逐字段 .get() 手写构造新 dict，属于重复字段投影。"
+            message = f"从映射 `{context.receiver}` 逐字段 .get() 构造调用实参，需核对下游字段合同。"
             suggestion = (
-                "不要把 metadata/payload 等 dict 字段逐项抄写一遍；若需要完整传递，直接复用原 dict；"
-                "若必须裁剪字段，集中声明字段白名单并用索引或专门模型表达契约。"
+                "核对下游实际需要的字段及缺失语义；只有上下游字段合同相同且无需独立副本时才复用原映射。"
+                "合法裁剪、重命名、边界适配和独立对象所有权应保留并说明证据。"
             )
         else:
             message = f"从映射 `{context.receiver}` 逐字段 .get() 手写构造新 dict，建议核查投影契约。"
@@ -926,7 +1076,12 @@ class ManualMappingProjectionRule(CoreQualityRule[ProjectionRuleContext]):
                 severity="warning",
                 confidence=context.confidence,
                 suggestion=suggestion,
-                evidence={"receiver": context.receiver, "fields": context.fields},
+                evidence={
+                    "receiver": context.receiver,
+                    "fields": context.fields,
+                    "quality_claim": "UNRESOLVED",
+                    "unproven_obligation": "尚未证明上下游字段合同相同，或投影遗漏了消费者必需的字段。",
+                },
             )
         ]
 
@@ -1022,15 +1177,19 @@ class UnsupportedCompatibilityClaimRule(CoreQualityRule[ContractClaimRuleContext
 
 @dataclass(frozen=True)
 class MappingFallbackContext(SourceRuleContext):
-    """Describe a validated missing-key fallback at one source position.
+    """将缺键回退绑定到真实来源所有者及字段必需性。
 
-    Carry the branch mode, receiver, field and confirmed mapping ownership into QG157.
+    仅证明接收者是映射，不能证明读取的字段必需。
     """
 
     receiver: str
     field: str
-    confirmed_mapping: bool
     mode: str
+    ownership: ContractOwnership
+    ownership_confidence: Confidence
+    ownership_evidence: tuple[str, ...]
+    required_schema_key: bool | None
+    established_key_guard: bool = False
 
 
 class GuardedMappingFallbackRule(CoreQualityRule[MappingFallbackContext]):
@@ -1042,15 +1201,21 @@ class GuardedMappingFallbackRule(CoreQualityRule[MappingFallbackContext]):
     code = "QG157"
 
     def evaluate(self, context: MappingFallbackContext) -> list[Finding]:
-        """Check a proven source fallback against the mapping contract.
+        """核对源码回退分支是否与正式映射合同矛盾。
 
-        Choose severity from the precomputed mapping ownership evidence.
+        仅内部正式必需字段能构成已证明的缺键回退违约。
 
         Args:
-            context: Precollected typed analysis facts for this rule.
+            context: 上游收集的来源所有权、字段必需性及已有 Guard 事实。
 
         Returns:
-            Findings backed by the supplied evidence, or an empty list."""
+            有来源证据支撑的 Finding；没有已证矛盾时返回空列表。"""
+        if (
+            context.ownership is not ContractOwnership.INTERNAL_FORMAL
+            or context.required_schema_key is not True
+            or context.established_key_guard
+        ):
+            return []
         if context.mode == "expression":
             message = (
                 f"通过成员判断后读取 `{context.receiver}[{context.field!r}]` 并回退默认值，"
@@ -1085,15 +1250,18 @@ class GuardedMappingFallbackRule(CoreQualityRule[MappingFallbackContext]):
                 self.code,
                 message,
                 severity=(
-                    "warning"
-                    if is_test_path(context.facts.path)
-                    else "critical"
-                    if context.confirmed_mapping
-                    else "error"
+                    "warning" if is_test_path(context.facts.path) else "critical"
                 ),
-                confidence="high" if context.confirmed_mapping else "medium",
+                confidence=context.ownership_confidence,
                 suggestion=suggestion,
-                evidence={"receiver": context.receiver, "field": context.field},
+                evidence={
+                    "receiver": context.receiver,
+                    "field": context.field,
+                    "ownership": context.ownership.value,
+                    "ownership_evidence": list(context.ownership_evidence),
+                    "requiredness": "REQUIRED",
+                    "requiredness_evidence": "local_typed_dict_schema",
+                },
             )
         ]
 

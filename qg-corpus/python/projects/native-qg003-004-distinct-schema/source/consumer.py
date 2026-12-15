@@ -1,0 +1,4 @@
+import other as contracts
+
+def read(data: contracts.Payload):
+    return data.get('id', 0)

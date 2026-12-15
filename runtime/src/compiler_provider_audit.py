@@ -10,20 +10,21 @@ import collections
 import hashlib
 import json
 import pathlib
+import shutil
 import subprocess
 from dataclasses import asdict, dataclass
 
 # These are Pyright's publicly specified diagnostic rule identifiers, not
 # developer-defined source identifiers or substring/name-based heuristics.
 RULE_FAMILIES: dict[str, str] = {
-    "reportCallIssue": "R1_ARGUMENT_BINDING",
-    "reportArgumentType": "R1_ARGUMENT_TYPE",
-    "reportIncompatibleMethodOverride": "R1_OVERRIDE_CONTRACT",
-    "reportUninitializedInstanceVariable": "R2_INSTANCE_LIFECYCLE",
-    "reportTypedDictNotRequiredAccess": "R3_SCHEMA_ACCESS",
-    "reportOptionalMemberAccess": "R3_OPTIONAL_CONSUMER",
-    "reportOptionalSubscript": "R3_OPTIONAL_CONSUMER",
-    "reportOptionalCall": "R3_OPTIONAL_CONSUMER",
+    "reportCallIssue": "CALL_ARGUMENT_BINDING",
+    "reportArgumentType": "CALL_ARGUMENT_TYPE",
+    "reportIncompatibleMethodOverride": "METHOD_OVERRIDE_CONTRACT",
+    "reportUninitializedInstanceVariable": "INSTANCE_LIFECYCLE",
+    "reportTypedDictNotRequiredAccess": "SCHEMA_ACCESS",
+    "reportOptionalMemberAccess": "OPTIONAL_VALUE_ACCESS",
+    "reportOptionalSubscript": "OPTIONAL_VALUE_ACCESS",
+    "reportOptionalCall": "OPTIONAL_VALUE_ACCESS",
     "reportPossiblyUnboundVariable": "CFG_POSSIBLY_UNBOUND",
     "reportUnboundVariable": "CFG_UNBOUND",
     "reportMissingImports": "PROVIDER_MISSING_IMPORT",
@@ -87,8 +88,21 @@ def collect(
     entry = pyright_entry.resolve(strict=True)
     if not root.is_dir() or not entry.is_file():
         raise ValueError("provider entry and source root must exist")
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("INCOMPLETE_PYRIGHT_PROVIDER: Node.js executable missing")
+    node_path = pathlib.Path(node).resolve(strict=True)
+    node_version = subprocess.run(
+        [str(node_path), "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    ).stdout.strip()
+    if not node_version:
+        raise RuntimeError("INCOMPLETE_PYRIGHT_PROVIDER: Node.js version unavailable")
     version_result = subprocess.run(
-        ["node", str(entry), "--version"],
+        [str(node_path), str(entry), "--version"],
         capture_output=True,
         text=True,
         check=True,
@@ -105,7 +119,7 @@ def collect(
             "INCOMPLETE_PYRIGHT_PROVIDER: offline typeshed/builtins.pyi missing"
         )
     command = [
-        "node",
+        str(node_path),
         str(entry),
         "--outputjson",
         "--typeshedpath",
@@ -173,6 +187,8 @@ def collect(
         "schema": "rqg.compiler_observation.v1",
         "provider": "pyright",
         "version": version_result.stdout.strip(),
+        "node_version": node_version,
+        "node_executable_sha256": _sha256(node_path),
         "provider_entry_sha256": _sha256(entry),
         "stdlib_builtins_sha256": _sha256(typeshed / "stdlib" / "builtins.pyi"),
         "source_root": str(root),
@@ -186,9 +202,9 @@ def collect(
         "rqg_blockers": 0,
         "limitations": [
             "TypeChecker errors are not automatically verified runtime defects",
-            "R1 lacks closed entry/callsite dominance and default execution proof",
-            "R2 lacks object identity, constructor and inheritance MUST paths",
-            "R3 lacks authenticated producer-to-consumer-to-effect-sink proof",
+            "Call observations lack closed entry/callsite dominance and default execution proof",
+            "Initialization observations lack object identity, constructor and inheritance MUST paths",
+            "Schema observations lack authenticated producer-to-consumer-to-effect-sink proof",
         ],
         "observations": [asdict(row) for row in observed],
     }

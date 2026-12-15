@@ -1,0 +1,1710 @@
+{
+  "schema": "rqg.tg01.legacy-test-disposition/v1",
+  "source_commit": "8310537e7ccd1ee25ab2f058e8b493eff0c817f9",
+  "source": "tests/qg-corpus/test-ownership-map.json from pre-r21 history",
+  "inventory": {
+    "legacy_test_files": 152,
+    "test_case_classes": 388
+  },
+  "current_tree_commit": "032d3f81957a2f7b61f902c8569bb2662fd5a3cf",
+  "entries": [
+    {
+      "file": "tests/test_absolute_blocker_report_consistency.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_REPORT_CONTRACT"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_api_catalog_incremental.py",
+      "case_classes": 2,
+      "flags": [
+        "NON_QG_SUBSYSTEM"
+      ],
+      "target": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "action": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_api_catalog_multilang.py",
+      "case_classes": 4,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_api_catalog_native.py",
+      "case_classes": 1,
+      "flags": [
+        "NON_QG_SUBSYSTEM"
+      ],
+      "target": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "action": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_api_catalog_shard_lifecycle.py",
+      "case_classes": 1,
+      "flags": [
+        "NON_QG_SUBSYSTEM"
+      ],
+      "target": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "action": "REMOVE_FROM_RQG_QG_SUITE_AFTER_OWNER_DECISION",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_architecture_delta_public.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_WORKFLOW_CONTRACT"
+      ],
+      "target": "KEEP_AS_SEPARATE_PUBLIC_WORKFLOW_CASE",
+      "action": "KEEP_AS_SEPARATE_PUBLIC_WORKFLOW_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_audit_directory_contract.py",
+      "case_classes": 6,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_behavior_family_public.py",
+      "case_classes": 1,
+      "flags": [
+        "INTERNAL_IMPLEMENTATION"
+      ],
+      "target": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "action": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_c_native_provider_cases.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_callback_evidence.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_case_purpose_git_identity.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_commit_author_push.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_commit_policy_contract.py",
+      "case_classes": 2,
+      "flags": [
+        "PUBLIC_REPORT_CONTRACT"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_compiler_observation_contracts.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_compiler_triage.py",
+      "case_classes": 2,
+      "flags": [
+        "PUBLIC_WORKFLOW_CONTRACT"
+      ],
+      "target": "KEEP_AS_SEPARATE_PUBLIC_WORKFLOW_CASE",
+      "action": "KEEP_AS_SEPARATE_PUBLIC_WORKFLOW_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_contract_evidence_public.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_EVIDENCE_CLI"
+      ],
+      "target": "MERGE_INTO_EVIDENCE_CLI_CORPUS",
+      "action": "MERGE_INTO_EVIDENCE_CLI_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_contract_usage_boundary.py",
+      "case_classes": 2,
+      "flags": [
+        "INTERNAL_IMPLEMENTATION"
+      ],
+      "target": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "action": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_contexts.py",
+      "case_classes": 30,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_expanded_objects.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_object_state.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_objects.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_owner_inventory.py",
+      "case_classes": 2,
+      "flags": [
+        "INTERNAL_IMPLEMENTATION"
+      ],
+      "target": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "action": "DELETE_AFTER_PUBLIC_QG_COVERAGE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_qg100_qg103_qg104_qg183_qg184_qg186.py",
+      "case_classes": 6,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_qg150_qg157_qg187_qg010_qg185.py",
+      "case_classes": 6,
+      "flags": [
+        "QG_INTERNAL",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_core_rule_source_calls_constructor_and_regression.py",
+      "case_classes": 6,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_cpp_compdb_functional_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cpp_coverage_functional_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cpp_invalid_compiler_delta.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_cpp_missing_provider_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cpp_native_compiler_gate.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_TOOLCHAIN_WORKFLOW"
+      ],
+      "target": "KEEP_AS_SEPARATE_TOOLCHAIN_CONTRACT",
+      "action": "KEEP_AS_SEPARATE_TOOLCHAIN_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_cpp_native_syntax_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cpp_target_variants.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cpp_topology.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_cross_language_qg_equivalence.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_MULTILANG_QG_CORPUS",
+      "action": "MIGRATE_TO_MULTILANG_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_cleanup_all.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_cli_defaults.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_deferral_survives.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_generic_rejected.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_new_delta.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_no_baseline.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_REPORT_CONTRACT"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_REPORT_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_paid_down.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_qg179_ordinary.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_qg179_test.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_debt_scoped_history.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_definition_rule_contracts.py",
+      "case_classes": 21,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_evidence_workflow_cli.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_exact_finding_oracle_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_exception_handler_contracts.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_external_api_public_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_external_process_failure.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS",
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_external_python_wheels.py",
+      "case_classes": 1,
+      "flags": [
+        "RELEASE_TOOLING"
+      ],
+      "target": "TRANSFER_OUT_OF_QG_SUITE",
+      "action": "TRANSFER_OUT_OF_QG_SUITE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_facts_collector_architecture.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_INTERNAL"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_field_initialization_and_compiler_witnesses.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_flow_analysis.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_flow_ir_contract.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_git_hook_install_source_guard.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_git_source_delta_rules.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_go_semantic_provider_cases.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_call_argument_binding.py",
+      "case_classes": 4,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_callback_topology_and_statistics.py",
+      "case_classes": 4,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_callee_expression_calls.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_constructor_dispatch.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_destructuring_lineage.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_finding_edges_and_typed_contracts.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_graph_flow_state.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_function_local_imports.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_generic_inheritance.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_graph_guard_lifecycle_and_symbols.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_observable_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_projection_functional_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_reachability_measurement.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_graph_rewrite_oracle_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_syntax_llvm_link_cases.py",
+      "case_classes": 4,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_graph_transport_contract.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_handler_mapping_protocol_and_executor_rules.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_inherited_documentation_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_interface_contract_rules.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_interop_contract_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_ir08c_contract_flow.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_java_native_graph_cases.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_java_semantic_provider_cases.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_language_auto_coverage.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_language_repository_capability_matrix.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_llvm_source_evidence_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_mapping_contracts_public.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_mapping_get_finding_case.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_model_protocol_identity.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_multilang_rule_contracts.py",
+      "case_classes": 11,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_INTERNAL"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_multilang_script_topology.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_native_build_discovery_cases.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_native_build_observation.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_native_build_prepare_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_native_release_failure_boundary.py",
+      "case_classes": 1,
+      "flags": [
+        "RELEASE_TOOLING"
+      ],
+      "target": "TRANSFER_OUT_OF_QG_SUITE",
+      "action": "TRANSFER_OUT_OF_QG_SUITE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_observable_findings_and_typed_consumers.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_private_reflection_priority_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_process_lifecycle_parent_death.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS",
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_profile_contract_public.py",
+      "case_classes": 5,
+      "flags": [
+        "PUBLIC_PROFILE_WORKFLOW"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_profile_nonblocking_path_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_profile_provenance_functional_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "PUBLIC_PROFILE_WORKFLOW"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_profile_scoped_public.py",
+      "case_classes": 2,
+      "flags": [
+        "PUBLIC_PROFILE_WORKFLOW"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_profile_selection_public.py",
+      "case_classes": 4,
+      "flags": [
+        "PUBLIC_PROFILE_WORKFLOW"
+      ],
+      "target": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "action": "REWRITE_AS_PUBLIC_AUDIT_PROFILE_CASE",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_project_rule_contracts.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_public_scanner_testunit.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_python_compiler_native_binding.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_python_flow_provider.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_python_lexical_call_binding.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_python_visitor_rules.py",
+      "case_classes": 14,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg019_remediation_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg066_functional_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg155_unreachable_public.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg167_shared_ast_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg190_symbol_binding.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_INTERNAL"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg240_dataloader_contract.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg240_graph_migrated.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_qg240_migrated_contract.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg245_graph.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_qg245_production_contract.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg245_source_scope.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_qg246_runner_contract.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_FINDING_ORACLE"
+      ],
+      "target": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "action": "MIGRATE_TO_PYTHON_QG_CORPUS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_r3_side_effect_contracts.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_reexport_public.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_relation_path_contract.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_release_git_portability.py",
+      "case_classes": 4,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_release_identity_legacy_public.py",
+      "case_classes": 3,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS",
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_release_identity_rules_public.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/workflow/ or rqgtest-owned",
+      "action": "REVIEW_PUBLIC_INTEGRATION_VS_INFRA",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_return_contract_policy.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_rqgtest_protocol_consumer.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/workflow/ or rqgtest-owned",
+      "action": "REVIEW_PUBLIC_INTEGRATION_VS_INFRA",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_ruff_network_fallback.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_WORKFLOW_OR_INTEGRATION"
+      ],
+      "target": "tests/workflow/ or rqgtest-owned",
+      "action": "REVIEW_PUBLIC_INTEGRATION_VS_INFRA",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_rule_finding_behavior.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_rust_semantic_provider_cases.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_scan_performance_contract.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_scan_snapshot_implicit_baseline.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_scan_snapshot_profile_inputs.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_scanner_and_single_use_chain_findings.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_INTERNAL",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_scanner_functional_migration_cases.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_script_callable_signatures.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_semantic_evidence.py",
+      "case_classes": 4,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_semantic_rule_public.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_semantic_topology_public.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_source_pre_push_mode.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_syntax_method_ownership_cases.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_syntax_projection_cases.py",
+      "case_classes": 7,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_topology_trace_public.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_ts_nested_type_evidence.py",
+      "case_classes": 1,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_type_alias_is_not_constant.py",
+      "case_classes": 1,
+      "flags": [
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/ or tests/workflow/",
+      "action": "KEEP_ONLY_PUBLIC_QG_WORKFLOW_CONTRACT",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_typed_guard_flow.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_typescript_binding_public.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_typescript_flow_provider.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_unified_module_size_rule.py",
+      "case_classes": 2,
+      "flags": [
+        "GRAPH_BOUNDARY",
+        "QG_INTERNAL"
+      ],
+      "target": "SPLIT_GRAPH_FACTS_FROM_FINAL_QG_FINDING",
+      "action": "SPLIT_MIXED_TEST",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_unit_test_source_exemptions.py",
+      "case_classes": 2,
+      "flags": [
+        "QG_INTERNAL",
+        "QG_PUBLIC_OR_PROCESS"
+      ],
+      "target": "tests/qg-corpus/",
+      "action": "MIGRATE_SOURCE_AND_ORACLE_OR_DELETE_INTERNAL_ASSERTIONS",
+      "current_status": "REMOVED_FROM_RQG_TREE_DESTINATION_UNVERIFIED",
+      "verification_note": "r21 tree does not contain the legacy test file; its target owner/contract must be verified before this disposition is closed."
+    },
+    {
+      "file": "tests/test_web_compiler_provider_cases.py",
+      "case_classes": 5,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    },
+    {
+      "file": "tests/test_zero_config_native_matrix_cases.py",
+      "case_classes": 3,
+      "flags": [
+        "GRAPH_BOUNDARY"
+      ],
+      "target": "rqg/graph/tests/python/",
+      "action": "MOVE_GRAPH_OWNED_TEST",
+      "current_status": "OWNER_REVIEW_REQUIRED_GRAPH_CLI_BIFROST_OR_RQG_BOUNDARY",
+      "verification_note": "The historical GRAPH_BOUNDARY flag is not sufficient to identify the destination repository. Reclassify by observable contract and ARCH ownership: Graph CLI protocol, Bifrost semantic/analysis algorithm, or RQG public integration. No blanket transfer is claimed."
+    }
+  ]
+}

@@ -11,13 +11,14 @@ import hashlib
 from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
+from .lexical_scope_facts import function_scope_facts
 from .topology_facts import InstanceFieldAccessFact, RepositoryTopology
 
 
 class _LocalAccesses(ast.NodeVisitor):
     """Visit only the immediate method scope; nested closures need alias proof."""
 
-    def __init__(self, receiver: str) -> None:
+    def __init__(self, receiver: str, aliases: dict[str, int]) -> None:
         """Initialize the tracked receiver, rebound flag, and source-located field operations.
 
         Args:
@@ -27,8 +28,16 @@ class _LocalAccesses(ast.NodeVisitor):
             None; updates the collector state or intentionally skips this lexical scope.
         """
         self.receiver = receiver
+        self.aliases = aliases
         self.rebound = False
         self.accesses: list[tuple[ast.Attribute, str]] = []
+
+    def _receiver_at(self, node: ast.AST) -> bool:
+        """仅识别形参与已建立且未重绑的本地别名。"""
+        return isinstance(node, ast.Name) and (
+            node.id == self.receiver
+            or (node.id in self.aliases and node.lineno > self.aliases[node.id])
+        )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         """Reject nested lexical scopes, whose receiver ownership can escape.
@@ -88,11 +97,7 @@ class _LocalAccesses(ast.NodeVisitor):
         Returns:
             None; records receiver identity or field-access facts in the visitor state."""
         target = node.target
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == self.receiver
-        ):
+        if isinstance(target, ast.Attribute) and self._receiver_at(target.value):
             self.accesses.append((target, "READ_WRITE"))
             self.visit(target.value)
         else:
@@ -107,7 +112,7 @@ class _LocalAccesses(ast.NodeVisitor):
 
         Returns:
             None; records receiver identity or field-access facts in the visitor state."""
-        if isinstance(node.value, ast.Name) and node.value.id == self.receiver:
+        if self._receiver_at(node.value):
             operation = (
                 "WRITE"
                 if isinstance(node.ctx, ast.Store)
@@ -167,7 +172,50 @@ def instance_field_accesses(
                 positional = (*method_node.args.posonlyargs, *method_node.args.args)
                 if not positional:
                     continue
-                visitor = _LocalAccesses(positional[0].arg)
+                receiver = positional[0].arg
+                # 单次直接赋值支配其后续源码访问；复杂绑定和嵌套作用域
+                # 仍由原有开放域处理，不凭同名或 MAY-alias 建立身份。
+                aliases: dict[str, int] = {}
+                has_direct_alias = any(
+                    isinstance(statement, ast.Assign)
+                    and isinstance(statement.value, ast.Name)
+                    and statement.value.id == receiver
+                    for statement in method_node.body
+                )
+                if has_direct_alias and not any(
+                    isinstance(
+                        part,
+                        (
+                            ast.FunctionDef,
+                            ast.AsyncFunctionDef,
+                            ast.ClassDef,
+                            ast.Lambda,
+                            ast.Match,
+                            ast.ListComp,
+                            ast.DictComp,
+                            ast.SetComp,
+                            ast.GeneratorExp,
+                        ),
+                    )
+                    for statement in method_node.body
+                    for part in ast.walk(statement)
+                ):
+                    bound, _, _, _, writes = function_scope_facts(method_node)
+                    for statement in method_node.body:
+                        if (
+                            isinstance(statement, ast.Assign)
+                            and len(statement.targets) == 1
+                            and isinstance(statement.targets[0], ast.Name)
+                            and isinstance(statement.value, ast.Name)
+                            and (
+                                statement.value.id == receiver
+                                or statement.value.id in aliases
+                            )
+                        ):
+                            name = statement.targets[0].id
+                            if name in bound and writes[name] == 1 and name != receiver:
+                                aliases[name] = statement.end_lineno or statement.lineno
+                visitor = _LocalAccesses(receiver, aliases)
                 for statement in method_node.body:
                     visitor.visit(statement)
                 if visitor.rebound:

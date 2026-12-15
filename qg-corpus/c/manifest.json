@@ -1,0 +1,22 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "c",
+  "projects": [
+    {
+      "case_id": "c-qg016-nested-five",
+      "root": "projects/c-qg016-nested-five/source",
+      "oracle": "projects/c-qg016-nested-five/expected.json",
+      "source_sha256": {
+        "projects/c-qg016-nested-five/source/sample.c": "59dff0bde8fddb638b0eba47be4013411a2ec3e2d3719de10e0bccff2740cbd3"
+      }
+    },
+    {
+      "case_id": "c-qg016-nested-four",
+      "root": "projects/c-qg016-nested-four/source",
+      "oracle": "projects/c-qg016-nested-four/expected.json",
+      "source_sha256": {
+        "projects/c-qg016-nested-four/source/sample.c": "df65fd434a3c5c897cac070cd473b86575f3380b79f27fd2dc8547d8d150ebe9"
+      }
+    }
+  ]
+}

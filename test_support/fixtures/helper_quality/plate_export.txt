@@ -1,0 +1,357 @@
+import tensorflow as tf
+import tf2onnx
+import os
+from keras import mixed_precision
+import onnxruntime as ort
+import cv2
+import numpy as np
+import matplotlib.pyplot as plt
+from .config import labels_dict
+from .config import input_shape
+from .metrics import license_plate_similarity
+from time import time
+from tqdm.auto import tqdm
+from copy import deepcopy
+
+
+def export(model: tf.keras.models.Model, save_path: str) -> None:
+    """
+    将给定的 Keras 模型转换为 ONNX 格式，并保存到指定路径。
+
+    Args:
+        model (tf.keras.models.Model): 要转换的 Keras 模型。
+        save_path (str): 模型保存路径，支持 .onnx 格式。
+
+    Returns:
+        None: 函数不返回任何值，但会在控制台打印步骤信息。
+    """
+    global input_shape
+    input_shape_copy = deepcopy(input_shape)
+    input = tf.keras.layers.Input(shape=input_shape_copy, dtype=tf.uint8)
+    x = tf.keras.layers.Lambda(lambda x: tf.cast(x, tf.float32))(input)
+    print(model.input.shape, x.shape)
+    x = model(x)
+    x = x[..., :-1]
+    x = tf.keras.layers.Lambda(lambda x: tf.argmax(x, axis=-1))(x)
+    output = tf.keras.layers.Lambda(
+        lambda x: tf.cast(x, tf.float32), name="class_index_seq"
+    )(x)
+    infer_model = tf.keras.models.Model(input, output)
+
+    try:
+        # 打印模型保存路径
+        print(f"开始导出模型，目标路径: {save_path}")
+
+        # 确认模型已经被加载成功
+        print("模型结构检查中...")
+        model.summary()
+        infer_model.summary()
+
+        # 定义模型输入规格
+        input_shape_copy = infer_model.input_shape[1:]
+        spec = (tf.TensorSpec((None,) + input_shape_copy, tf.uint8, name="input"),)
+
+        # 开始进行模型转换
+        print("正在将 Keras 模型转换为 ONNX 模型...")
+        model_proto, _ = tf2onnx.convert.from_keras(
+            infer_model, input_signature=spec, opset=14
+        )
+
+        # 获取保存路径
+        output_path = save_path
+        with open(output_path, "wb") as f:
+            f.write(model_proto.SerializeToString())
+
+        # 完成并确认保存
+        print(f"模型已成功保存为 ONNX 格式: {output_path}")
+
+    except Exception as e:
+        # 打印错误信息
+        print(f"模型导出失败，发生错误: {e}")
+
+
+def export_rknn(model: tf.keras.models.Model, save_path: str) -> None:
+    """
+    将给定的 Keras 模型转换为 ONNX 格式，并保存到指定路径。
+
+    Args:
+        model (tf.keras.models.Model): 要转换的 Keras 模型。
+        save_path (str): 模型保存路径，支持 .onnx 格式。
+
+    Returns:
+        None: 函数不返回任何值，但会在控制台打印步骤信息。
+    """
+    global input_shape
+    input_shape_copy = deepcopy(input_shape)
+    input = tf.keras.layers.Input(
+        shape=[3, input_shape_copy[0], input_shape_copy[1]], dtype=tf.float32
+    )
+    x = tf.keras.layers.Lambda(
+        lambda x: tf.transpose(x, [0, 2, 3, 1]), name="nchw_to_nhwc"
+    )(input)
+    x = tf.keras.layers.Lambda(lambda x: x[..., ::-1], name="bgr2rgb")(x)
+    print(input.shape, x.shape)
+    x = model(x)
+    x = x[..., :-1]
+    x = tf.keras.layers.Lambda(lambda x: tf.argmax(x, axis=-1))(x)
+    output = tf.keras.layers.Lambda(
+        lambda x: tf.cast(x, tf.float32), name="class_index_seq"
+    )(x)
+    infer_model = tf.keras.models.Model(input, output)
+    try:
+        # 打印模型保存路径
+        print(f"开始导出模型，目标路径: {save_path}")
+
+        # 确认模型已经被加载成功
+        print("模型结构检查中...")
+        model.summary()
+        infer_model.summary()
+
+        # 定义模型输入规格
+        input_shape_copy = infer_model.input_shape[
+            1:
+        ]  # 假设模型已经定义了 input_shape_copy
+        spec = (tf.TensorSpec((1,) + input_shape_copy, tf.float32, name="input"),)
+
+        # 开始进行模型转换
+        print("正在将 Keras 模型转换为 ONNX 模型...")
+        model_proto, _ = tf2onnx.convert.from_keras(
+            infer_model, input_signature=spec, opset=14
+        )
+
+        # 获取保存路径
+        output_path = save_path
+        with open(output_path, "wb") as f:
+            f.write(model_proto.SerializeToString())
+
+        # 完成并确认保存
+        print(f"模型已成功保存为 ONNX 格式: {output_path}")
+
+    except Exception as e:
+        # 打印错误信息
+        print(f"模型导出失败，发生错误: {e}")
+
+
+class LicensePlateRecognizerOnnxModel(object):
+    """
+    车牌识别 ONNX 模型封装类，用于加载 ONNX 模型并进行推理。
+    对于该类来说，输入直接为uint8的图片信息，输出直接为argmax之后的分类标签
+    Args:
+        onnx_path (str): ONNX 模型文件的路径。
+
+    Methods:
+        forward(bgr_image: np.ndarray) -> str:
+            对输入的 BGR 图像进行推理，并返回预测的车牌号字符串。
+    """
+
+    def __init__(self, onnx_path: str):
+        """
+        初始化车牌识别模型，加载 ONNX 模型并设置推理环境。
+
+        Args:
+            onnx_path (str): ONNX 模型文件的路径。
+        """
+        self.onnx_path = onnx_path
+        self.size = os.path.getsize(onnx_path) / 1024 / 1024
+        # 定义每个类别数字id对应的汉字，#是作为mask使用
+        # 加载 ONNX 模型，并使用 CUDA 进行推理（如果可用）
+        print(f"加载 ONNX 模型: {onnx_path}")
+        self.sess = ort.InferenceSession(onnx_path, providers=["CUDAExecutionProvider"])
+
+        # 获取模型的输入、输出信息
+        self.input_name = self.sess.get_inputs()[0].name
+        self.output_name = self.sess.get_outputs()[0].name
+
+        # 获取模型的输入图像尺寸
+        self.image_shape = (
+            self.sess.get_inputs()[0].shape[2],
+            self.sess.get_inputs()[0].shape[1],
+        )
+        self.description()
+        print(f"模型输入尺寸: {self.image_shape[::-1]}")
+        print(f"ONNX选择的推理后端为:{self.sess.get_providers()}")
+
+    def description(self):
+        print(f"模型权重路径:{self.onnx_path}\n模型大小:{self.size:.2f}MB")
+
+    def forward(self, bgr_image: np.ndarray) -> str:
+        """
+        对输入的 BGR 图像进行推理，返回车牌识别的结果字符串。
+
+        Args:
+            bgr_image (np.ndarray): 输入的 BGR 图像（OpenCV 读取的图像格式）。
+
+        Returns:
+            str: 模型推理得到的车牌号字符串。
+        """
+        resized_image = bgr_image
+        if bgr_image.shape != (self.image_shape[1], self.image_shape[0], 3):
+            print(
+                f"resized:{bgr_image.shape}->{[self.image_shape[1],self.image_shape[0],3]}"
+            )
+            resized_image = cv2.resize(bgr_image, self.image_shape)
+        input_data = resized_image[None].astype("uint8")
+        output_data = self.sess.run([self.output_name], {self.input_name: input_data})[
+            0
+        ]
+        output_data = output_data[0].astype("int64")
+        result = "".join([labels_dict[i] for i in output_data]).replace("#", "")
+        return result
+
+    def evaluate(self, images: list[np.ndarray], names: list[str]):
+        """
+        测试准确率和推理是速度
+        Args:
+            images:输入的 BGR 图像列表
+            names:每个图片对应的车牌号字符串
+        Return:
+            模糊匹配准确率，精确匹配准确率
+        """
+        fully_acc = 0
+        fuzzy_acc = 0
+        valid_count = 0
+        s = time()
+        outputs = []
+        for name, image in tqdm(list(zip(names, images))):
+            output = self.forward(image)
+            outputs.append(output)
+            if output != "":
+                fully_acc += output == name
+                fuzzy_acc += license_plate_similarity(output, name) > 0.9
+                valid_count += 1
+        t = time()
+        
+        if valid_count!=0:
+            fully_acc /= valid_count
+            fuzzy_acc /= valid_count
+        else:
+            fully_acc = 0
+            fuzzy_acc = 0
+
+        no_plate_names = set(names)
+        for output, name in tqdm(list(zip(outputs, names))):
+            if output !="":
+                try:
+                    no_plate_names.remove(name)
+                except:
+                    pass
+
+        print("-----------------------------------")
+        self.description()
+        print(f"有效车牌率:{100*valid_count/len(images):.2f}%")
+        print(f"模糊匹配准确率:{100*fuzzy_acc:.2f}%")
+        print(f"精确匹配准确率:{100*fully_acc:.2f}%")
+        print(f"推理速度{1000*(t-s)/valid_count:.2f} ms/it")
+        print(f"无有效车牌车辆:{100*len(no_plate_names)/len(set(names)):.2f}%")
+        print("-----------------------------------")
+        return [valid_count/len(images),fuzzy_acc,fully_acc,(t-s)/valid_count,len(no_plate_names)/len(set(names))]
+
+
+class LicensePlateRecognizerRKNNOnnxModel(object):
+    """
+    车牌识别 ONNX 模型封装类，用于加载 ONNX 模型并进行推理。
+    对于该类来说，输入直接为uint8的图片信息，输出直接为argmax之后的分类标签
+    Args:
+        onnx_path (str): ONNX 模型文件的路径。
+
+    Methods:
+        forward(bgr_image: np.ndarray) -> str:
+            对输入的 BGR 图像进行推理，并返回预测的车牌号字符串。
+    """
+
+    def __init__(self, onnx_path: str):
+        """
+        初始化车牌识别模型，加载 ONNX 模型并设置推理环境。
+
+        Args:
+            onnx_path (str): ONNX 模型文件的路径。
+        """
+        self.onnx_path = onnx_path
+        self.size = os.path.getsize(onnx_path) / 1024 / 1024
+        # 加载 ONNX 模型，并使用 CUDA 进行推理（如果可用）
+        print(f"加载 ONNX 模型: {onnx_path}")
+        self.sess = ort.InferenceSession(onnx_path, providers=["CUDAExecutionProvider"])
+
+        # 获取模型的输入、输出信息
+        self.input_name = self.sess.get_inputs()[0].name
+        self.output_name = self.sess.get_outputs()[0].name
+
+        # 获取模型的输入图像尺寸
+        self.image_shape = (
+            self.sess.get_inputs()[0].shape[3],
+            self.sess.get_inputs()[0].shape[2],
+        )
+        self.description()
+        print(f"模型输入尺寸: {self.image_shape[::-1]}")
+        print(f"ONNX选择的推理后端为:{self.sess.get_providers()}")
+
+    def description(self):
+        print(f"模型权重路径:{self.onnx_path}\n模型大小:{self.size:.2f}MB")
+
+    def forward(self, rgb_image: np.ndarray) -> str:
+        """
+        对输入的 BGR 图像进行推理，返回车牌识别的结果字符串。
+
+        Args:
+            bgr_image (np.ndarray): 输入的 BGR 图像（OpenCV 读取的图像格式）。
+
+        Returns:
+            str: 模型推理得到的车牌号字符串。
+        """
+
+        input_data = rgb_image[None]
+        input_data = input_data.transpose([0, 3, 1, 2]).astype("float32")
+        output_data = self.sess.run([self.output_name], {self.input_name: input_data})[
+            0
+        ]
+        output_data = output_data[0].astype("int64")
+        result = "".join([labels_dict[i] for i in output_data]).replace("#", "")
+        return result
+
+    def evaluate(self, images: list[np.ndarray], names: list[str]):
+        """
+        测试准确率和推理是速度
+        Args:
+            images:输入的 BGR 图像列表
+            names:每个图片对应的车牌号字符串
+        Return:
+            模糊匹配准确率，精确匹配准确率
+        """
+        fully_acc = 0
+        fuzzy_acc = 0
+        valid_count = 0
+        s = time()
+        outputs=[]
+        for name, image in tqdm(list(zip(names, images))):
+            output = self.forward(image)
+            outputs.append(outputs)
+            if output != "":
+                fully_acc += output == name
+                fuzzy_acc += license_plate_similarity(output, name) > 0.8
+                valid_count += 1
+        t = time()
+        
+        if valid_count!=0:
+            fully_acc /= valid_count
+            fuzzy_acc /= valid_count
+        else:
+            fully_acc = 0
+            fuzzy_acc = 0
+        no_plate_names = set(names)
+        
+        for output, name in tqdm(list(zip(outputs, names))):
+            if output !="":
+                try:
+                    no_plate_names.remove(name)
+                except:
+                    pass
+                    
+        print("-----------------------------------")
+        self.description()
+        print(f"有效车牌率:{100*valid_count/len(images):.2f}%")
+        print(f"模糊匹配准确率:{100*fuzzy_acc:.2f}%")
+        print(f"精确匹配准确率:{100*fully_acc:.2f}%")
+        print(f"推理速度{1000*(t-s)/valid_count:.2f} ms/it")
+        print(f"无有效车牌车辆:{100*len(no_plate_names)/len(set(names)):.2f}%")
+        print("-----------------------------------")
+        return [valid_count/len(images),fuzzy_acc,fully_acc,(t-s)/valid_count,len(no_plate_names)/len(set(names))]

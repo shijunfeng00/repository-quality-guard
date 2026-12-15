@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -225,26 +226,61 @@ def _translation_unit_spec(
     )
 
 
-def load_compilation_database(
+def load_compilation_database_variants(
     snapshot: RepositoryAnalysisSnapshot,
-) -> dict[str, TranslationUnitBuildSpec]:
-    """Load authoritative TU build contracts for a filesystem-backed snapshot.
+) -> dict[str, tuple[TranslationUnitBuildSpec, ...]]:
+    """Retain each snapshot-owned compiler command for its translation units.
 
     Args:
-        snapshot: Repository snapshot whose authored build contracts should be loaded.
+        snapshot: The source snapshot owning both source bytes and build-contract bytes.
 
     Returns:
-        Stable TU-path mapping of unambiguous build contracts. Immutable Git revisions
-        deliberately return an empty mapping rather than borrowing worktree metadata.
+        Source paths mapped to distinct authoritative compilation commands. Immutable
+        revisions consume only the compilation databases captured in that revision;
+        they never fall back to the current worktree's build configuration.
     """
-    if snapshot.label not in {"WORKTREE", "DIRECTORY"}:
-        return {}
-    specs: dict[str, TranslationUnitBuildSpec] = {}
-    ambiguous: set[str] = set()
-    for database in _database_candidates(snapshot.root):
+    if snapshot.label in {"WORKTREE", "DIRECTORY"}:
+        database_rows = []
+        for path in _database_candidates(snapshot.root):
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            database_rows.append((path, source))
+        databases = tuple(database_rows)
+    else:
+        excluded_parts = {
+            ".git",
+            ".agents",
+            ".venv",
+            "venv",
+            "node_modules",
+            "3rd_party",
+            "third_party",
+            "vendor",
+            "vendored",
+        }
+        paths = tuple(
+            sorted(
+                path
+                for path in snapshot.native_project_configs
+                if Path(path).name == "compile_commands.json"
+                and not any(part in excluded_parts for part in Path(path).parts[:-1])
+            )
+        )
+        root_database = "compile_commands.json"
+        selected = (root_database,) if root_database in paths else paths
+        databases = tuple(
+            (snapshot.root / path, snapshot.native_project_configs[path])
+            for path in selected
+        )
+    variants: dict[
+        str, dict[tuple[Path, tuple[str, ...]], TranslationUnitBuildSpec]
+    ] = {}
+    for database, source in databases:
         try:
-            payload = json.loads(database.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            payload = json.loads(source)
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if type(payload) is not list:
             continue
@@ -252,19 +288,58 @@ def load_compilation_database(
             if type(entry) is not dict:
                 continue
             candidate = _translation_unit_spec(snapshot, database, entry)
-            if candidate is None or candidate.path in ambiguous:
+            if candidate is None:
                 continue
-            if candidate.path not in specs:
-                specs[candidate.path] = candidate
-                continue
-            existing = specs[candidate.path]
-            if (
-                existing.arguments != candidate.arguments
-                or existing.directory != candidate.directory
-            ):
-                del specs[candidate.path]
-                ambiguous.add(candidate.path)
-    return dict(sorted(specs.items()))
+            identity = (candidate.directory, candidate.arguments)
+            if candidate.path not in variants:
+                variants[candidate.path] = {}
+            if identity not in variants[candidate.path]:
+                variants[candidate.path][identity] = candidate
+    return {
+        path: tuple(
+            records[key]
+            for key in sorted(records, key=lambda row: (str(row[0]), row[1]))
+        )
+        for path, records in sorted(variants.items())
+    }
+
+
+def compilation_variant_identity(spec: TranslationUnitBuildSpec) -> str:
+    """Hash one exact authored translation-unit command and its database provenance.
+
+    Args:
+        spec: An unmodified command from the compilation database.
+
+    Returns:
+        SHA256 identity for this source, compilation database, working directory,
+        and argument vector; distinct target commands never share this identity.
+    """
+    payload = json.dumps(
+        [spec.path, str(spec.database), str(spec.directory), list(spec.arguments)],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def load_compilation_database(
+    snapshot: RepositoryAnalysisSnapshot,
+) -> dict[str, TranslationUnitBuildSpec]:
+    """Load only translation units with one unambiguous authored build command.
+
+    Args:
+        snapshot: Repository snapshot owning the source and build contracts.
+
+    Returns:
+        A stable single-command mapping for legacy single-target consumers. A TU
+        with multiple different authored target commands is excluded rather than
+        silently selecting or combining incompatible compilation semantics.
+    """
+    return {
+        path: records[0]
+        for path, records in load_compilation_database_variants(snapshot).items()
+        if len(records) == 1
+    }
 
 
 def _source_argument(spec: TranslationUnitBuildSpec, argument: str) -> bool:
@@ -377,3 +452,112 @@ def check_native_syntax(
         completed.returncode,
         completed.stderr.strip(),
     )
+
+
+# Compilation database remains the sole translation-unit build truth.
+_BUILD_MARKERS = {
+    "CMakeLists.txt": "cmake",
+    "meson.build": "meson",
+    "Makefile": "make",
+    "makefile": "make",
+    "GNUmakefile": "make",
+}
+
+
+def discover_native_build_contracts(
+    snapshot: RepositoryAnalysisSnapshot,
+    build_specs: dict[str, TranslationUnitBuildSpec] | None = None,
+) -> dict[str, object]:
+    """Identify authored build systems and actually available compiler commands.
+
+    Only WORKTREE/DIRECTORY can attest toolchain paths and build artifacts.
+    A marker without a compilation database is not a compiled translation-unit
+    contract. No default C++ standard, include path, or compiler is fabricated.
+
+    Args:
+        snapshot: Shared source snapshot for build-marker and source identity checks.
+        build_specs: Existing authoritative compilation contracts, when already loaded.
+
+    Returns:
+        Read-only build-system origins and toolchain readiness, with UNKNOWN for
+        missing or stale native evidence. A ready compiler is not a type proof.
+    """
+    if snapshot.label not in {"WORKTREE", "DIRECTORY"}:
+        return {
+            "status": "NOT_MEASURED",
+            "build_systems": (),
+            "translation_units": (),
+            "reason": "immutable source snapshots cannot attest disk build tools",
+        }
+    root = snapshot.root.resolve()
+    marked: set[tuple[str, str]] = set()
+    # Search only the owning source directories and their ancestors; do not
+    # recursively walk unrelated caches or vendored trees a second time.
+    directories: set[Path] = {root}
+    for relative in snapshot.language_units:
+        source_dir = (root / relative).parent
+        while source_dir.is_relative_to(root):
+            directories.add(source_dir)
+            if source_dir == root:
+                break
+            source_dir = source_dir.parent
+    for directory in sorted(directories):
+        for marker, build_system in _BUILD_MARKERS.items():
+            if (directory / marker).is_file():
+                marked.add((directory.relative_to(root).as_posix(), build_system))
+    specs = (
+        build_specs if build_specs is not None else load_compilation_database(snapshot)
+    )
+    observed: list[dict[str, object]] = []
+    for relative, spec in specs.items():
+        # Do not silently replace a missing author-specified compiler with a
+        # different family, version, or compiler from the host PATH.
+        compiler = spec.compiler
+        resolved = (
+            compiler
+            if Path(compiler).is_absolute()
+            else str(spec.directory / compiler)
+            if "/" in compiler or "\\" in compiler
+            else shutil.which(compiler)
+        )
+        first = spec.arguments[0] if spec.arguments else ""
+        executable = (
+            shutil.which(first) if first and not Path(first).is_absolute() else first
+        )
+        available = (
+            resolved is not None
+            and Path(resolved).is_file()
+            and bool(executable)
+            and Path(executable).is_file()
+        )
+        source_file = root / relative
+        identity_matches = (
+            source_file.is_file()
+            and source_file.read_bytes()
+            == snapshot.language_units[relative].source.encode("utf-8")
+        )
+        observed.append(
+            {
+                "source": relative,
+                "database": spec.database.relative_to(root).as_posix(),
+                "compiler": compiler,
+                "family": spec.family.value,
+                "compiler_available": available,
+                "source_identity_matches": identity_matches,
+                "native_syntax_ready": available
+                and identity_matches
+                and bool(spec.native_syntax_command()),
+                "command": spec.native_syntax_command(),
+            }
+        )
+    # An empty database cannot become a positive toolchain claim.
+    return {
+        "status": "MUST"
+        if observed and all(x["native_syntax_ready"] for x in observed)
+        else "UNKNOWN",
+        "build_systems": tuple(sorted(marked)),
+        "translation_units": tuple(observed),
+        "reason": "compilation database and authored compiler"
+        if observed
+        else "no authoritative compilation database",
+    }

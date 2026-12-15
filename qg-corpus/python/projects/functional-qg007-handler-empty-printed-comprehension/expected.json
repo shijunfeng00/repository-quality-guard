@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-empty-printed-comprehension",
+  "present": [
+    "QG007"
+  ],
+  "absent": []
+}

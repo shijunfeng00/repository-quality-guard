@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-handler-conditional-both-branches",
+  "present": [],
+  "absent": [
+    "QG007"
+  ]
+}

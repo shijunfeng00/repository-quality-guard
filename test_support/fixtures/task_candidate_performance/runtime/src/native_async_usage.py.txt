@@ -1,0 +1,445 @@
+"""消费 Bifrost 的协程结果交付事实，保持构造、await 与独立调度的边界。"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import shutil
+from collections import defaultdict
+
+from .analysis_snapshot import RepositoryAnalysisSnapshot
+from .config import get_graph_cli_executable
+from .evidence_lookup import graph_session, query_graph
+from .native_schema_references import native_query_root
+from .topology_facts import (
+    AsyncResultUseFact,
+    DeferredAsyncCallFact,
+    DeferredTaskSchedulingFact,
+    RepositoryTopology,
+    SymbolFact,
+)
+
+
+def _source_symbol(
+    identity: dict,
+    digests: dict[str, str],
+    declarations: dict[tuple[str, int, str], list[SymbolFact]],
+) -> SymbolFact | None:
+    """以原生声明坐标和源码摘要关联既有符号，重复声明保持未知。"""
+    source = identity.get("source")
+    if not isinstance(source, dict) or identity.get("snapshot_match") is not True:
+        return None
+    path = source.get("source_path")
+    if (
+        not isinstance(path, str)
+        or path not in digests
+        or identity.get("source_sha256") != digests[path]
+    ):
+        return None
+    location = source.get("source_range")
+    segments = source.get("declaration_segments")
+    if (
+        not isinstance(location, dict)
+        or type(location.get("start_line")) is not int
+        or not isinstance(segments, list)
+        or not segments
+        or not isinstance(segments[-1], str)
+    ):
+        return None
+    matches = declarations.get((path, location.get("start_line"), segments[-1]), ())
+    return matches[0] if len(matches) == 1 else None
+
+
+def _result_uses(raw: list) -> tuple[AsyncResultUseFact, ...] | None:
+    """原样接收原生证明的使用点，不在 Python 中重算别名或参数绑定。"""
+    uses = []
+    for use in raw:
+        if not isinstance(use, dict) or use.get("kind") not in {
+            "await_operand",
+            "call_argument",
+            "procedure_return",
+        }:
+            return None
+        names = ["point_id", "source_mapping_id", "evidence_id"]
+        if use["kind"] == "call_argument":
+            names += ["call_site_id", "argument_position"]
+        if any(type(use.get(name)) is not int or use[name] < 0 for name in names):
+            return None
+        uses.append(
+            AsyncResultUseFact(
+                kind=use["kind"],
+                point_id=use["point_id"],
+                source_mapping_id=use["source_mapping_id"],
+                evidence_id=use["evidence_id"],
+                consumer_call_site_id=use.get("call_site_id", -1),
+                argument_position=use.get("argument_position", -1),
+            )
+        )
+    return tuple(uses)
+
+
+def _procedure_deliveries(
+    procedure: dict,
+    path: str,
+    snapshot: RepositoryAnalysisSnapshot,
+    digests: dict[str, str],
+    declarations: dict[tuple[str, int, str], list[SymbolFact]],
+    provider_model_sha256: object,
+) -> list[DeferredAsyncCallFact]:
+    """把同一原生 procedure 的构造记录关联到唯一调用和已证明目标。"""
+    identity = procedure.get("identity", {})
+    if not isinstance(identity, dict):
+        return []
+    caller = _source_symbol(identity, digests, declarations)
+    calls = procedure.get("calls")
+    results = procedure.get("deferred_async_result_uses")
+    if (
+        caller is None
+        or caller.path.as_posix() != path
+        or not isinstance(calls, list)
+        or not isinstance(results, list)
+    ):
+        return []
+    wire_id = identity.get("procedure_wire_id")
+    if not isinstance(wire_id, str) or not wire_id:
+        return []
+    indexed = {
+        call["call_site_id"]: call
+        for call in calls
+        if isinstance(call, dict) and type(call.get("call_site_id")) is int
+    }
+    if len(indexed) != len(calls):
+        return []
+    facts = []
+    seen = set()
+    data = snapshot.units[path].source.encode()
+    for result in results:
+        if (
+            not isinstance(result, dict)
+            or result.get("scope") != "exact_local_value_id"
+        ):
+            continue
+        site, value = result.get("origin_call_site_id"), result.get("value_id")
+        if type(site) is not int or type(value) is not int or min(site, value) < 0:
+            continue
+        if site in seen:
+            return []
+        seen.add(site)
+        call = indexed.get(site)
+        if (
+            call is None
+            or not isinstance(result.get("uses"), list)
+            or not isinstance(call.get("normal_results"), list)
+            or value not in call["normal_results"]
+        ):
+            continue
+        uses = _result_uses(result["uses"])
+        dispatch, source = call.get("dispatch"), call.get("source")
+        if (
+            uses is None
+            or not isinstance(dispatch, dict)
+            or not isinstance(source, dict)
+        ):
+            continue
+        candidates = dispatch.get("candidates")
+        if (
+            dispatch.get("outcome") != "complete"
+            or dispatch.get("coverage") != "exhaustive"
+            or dispatch.get("boundaries") != []
+            or not isinstance(candidates, list)
+            or len(candidates) != 1
+        ):
+            continue
+        candidate = candidates[0]
+        if not isinstance(candidate, dict) or not isinstance(
+            candidate.get("target"), dict
+        ):
+            continue
+        if (
+            candidate.get("proof") != "proven"
+            or candidate.get("completeness") != "complete"
+        ):
+            continue
+        target = _source_symbol(candidate["target"], digests, declarations)
+        location = source.get("source_range")
+        if (
+            target is None
+            or source.get("source_path") != path
+            or not isinstance(location, dict)
+        ):
+            continue
+        start, end, line = (
+            location.get(key) for key in ("start_byte", "end_byte", "start_line")
+        )
+        if (
+            any(type(item) is not int for item in (start, end, line))
+            or not 0 <= start < end <= len(data)
+            or line != data[:start].count(b"\n") + 1
+        ):
+            continue
+        facts.append(
+            DeferredAsyncCallFact(
+                caller_symbol_id=caller.symbol_id,
+                target_symbol_id=target.symbol_id,
+                path=caller.path,
+                line=line,
+                column=start - data.rfind(b"\n", 0, start),
+                caller_procedure_id=wire_id,
+                call_site_id=site,
+                value_id=value,
+                source_sha256=digests[path],
+                target_source_sha256=digests[target.path.as_posix()],
+                uses=uses,
+                task_scheduling=_task_scheduling(
+                    procedure,
+                    indexed,
+                    caller,
+                    target,
+                    site,
+                    value,
+                    uses,
+                    digests,
+                    declarations,
+                    provider_model_sha256,
+                ),
+            )
+        )
+    return facts
+
+
+def _sha256(value: object) -> bool:
+    """仅验证原生摘要的传输格式，摘要值仍由原生 owner 计算。"""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _task_scheduling(
+    procedure: dict,
+    indexed: dict[int, dict],
+    caller: SymbolFact,
+    target: SymbolFact,
+    origin_site: int,
+    origin_value: int,
+    uses: tuple[AsyncResultUseFact, ...],
+    digests: dict[str, str],
+    declarations: dict[tuple[str, int, str], list[SymbolFact]],
+    provider_model_sha256: object,
+) -> tuple[DeferredTaskSchedulingFact, ...]:
+    """只接已认证 Task receipt；源码坐标、实际端口和模型身份必须同请求。"""
+    inventory = procedure.get("deferred_task_activations")
+    if (
+        not _sha256(provider_model_sha256)
+        or not isinstance(inventory, dict)
+        or inventory.get("scope") != "witnessed_instances_only"
+        or not isinstance(inventory.get("receipts"), list)
+    ):
+        return ()
+    facts = []
+    for receipt in inventory["receipts"]:
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("proof") != "PROVEN"
+            or receipt.get("scope") != "IF_EXACT_SCHEDULER_CALL_RETURNS_NORMALLY"
+            or receipt.get("model_preconditions")
+            != ["ACTIVATED_REVIEWED_DEFAULT_EVENT_LOOP"]
+            or type(receipt.get("origin_value_id")) is not int
+            or receipt.get("origin_value_id") != origin_value
+        ):
+            continue
+        construction, scheduler, target_identity, model, authority = (
+            receipt.get(key)
+            for key in ("construction", "scheduler", "target", "model", "authority")
+        )
+        if not all(
+            isinstance(value, dict)
+            for value in (construction, scheduler, target_identity, model, authority)
+        ):
+            continue
+        if (
+            construction.get("call_site_id") != origin_site
+            or construction.get("procedure") != procedure["identity"]
+            or scheduler.get("procedure") != procedure["identity"]
+            or _source_symbol(target_identity, digests, declarations) != target
+            or authority.get("kind") != "checked_python_stdlib"
+            or authority.get("source_path") != caller.path.as_posix()
+        ):
+            continue
+        scheduler_site = scheduler.get("call_site_id")
+        position = receipt.get("argument_position")
+        payload = receipt.get("payload_value_id")
+        formal = receipt.get("formal_ordinal")
+        events = receipt.get("alias_event_ids")
+        if (
+            any(
+                type(value) is not int or value < 0
+                for value in (scheduler_site, position, payload, formal)
+            )
+            or not isinstance(events, list)
+            or any(type(event) is not int or event < 0 for event in events)
+            or (payload != origin_value and not events)
+        ):
+            continue
+        call = indexed.get(scheduler_site)
+        if (
+            call is None
+            or call.get("source") != scheduler.get("source")
+            or indexed[origin_site].get("source") != construction.get("source")
+            or not isinstance(call.get("arguments"), list)
+            or position >= len(call["arguments"])
+            or not isinstance(call["arguments"][position], dict)
+            or call["arguments"][position].get("value_id") != payload
+            or not any(
+                use.kind == "call_argument"
+                and use.consumer_call_site_id == scheduler_site
+                and use.argument_position == position
+                for use in uses
+            )
+            or not isinstance(model.get("model_id"), str)
+            or not model["model_id"]
+            or any(
+                not _sha256(model.get(key))
+                for key in ("content_sha256", "manifest_sha256", "configuration_sha256")
+            )
+            or type(model.get("contract_version")) is not int
+            or model["contract_version"] <= 0
+        ):
+            continue
+        toolchain = authority.get("toolchain")
+        if (
+            not isinstance(toolchain, dict)
+            or toolchain.get("name") != "cpython"
+            or not isinstance(toolchain.get("version"), str)
+            or not toolchain["version"]
+            or not isinstance(authority.get("module_path"), str)
+            or not isinstance(authority.get("source_scope"), str)
+        ):
+            continue
+        facts.append(
+            DeferredTaskSchedulingFact(
+                scheduler_call_site_id=scheduler_site,
+                payload_value_id=payload,
+                argument_position=position,
+                formal_ordinal=formal,
+                alias_event_ids=tuple(events),
+                model_id=model["model_id"],
+                model_contract_version=model["contract_version"],
+                model_content_sha256=model["content_sha256"],
+                model_manifest_sha256=model["manifest_sha256"],
+                model_configuration_sha256=model["configuration_sha256"],
+                provider_model_sha256=provider_model_sha256,
+                toolchain_name=toolchain["name"],
+                toolchain_version=toolchain["version"],
+                stdlib_module_path=authority["module_path"],
+                source_scope=authority["source_scope"],
+                model_preconditions=tuple(receipt["model_preconditions"]),
+            )
+        )
+    return tuple(dict.fromkeys(facts))
+
+
+def deferred_async_call_facts(
+    snapshot: RepositoryAnalysisSnapshot,
+    topology: RepositoryTopology,
+    selected_paths: set[str] | frozenset[str] | None = None,
+) -> tuple[DeferredAsyncCallFact, ...]:
+    """为共享 helper 规则读取一次同快照的协程构造和交付证据。
+
+    Args:
+        snapshot: 审计拥有的源码与 AST；AST 只用于缩小查询范围。
+        topology: 已有符号及调用关系；不在这里另建解析器或调用图。
+        selected_paths: 可选的已授权 caller 文件集合。
+
+    Returns:
+        原生精确目标、局部值身份及使用点。无记录不证明没有交付；
+        await、参数交付和返回都不自动证明 Task 调度、完成或取消。
+    """
+    if shutil.which(get_graph_cli_executable()) is None:
+        return ()
+    declarations = defaultdict(list)
+    for symbol in topology.symbols:
+        if (
+            symbol.language == "python"
+            and not symbol.foreign
+            and symbol.kind in {"function", "method"}
+        ):
+            declarations[(symbol.path.as_posix(), symbol.line, symbol.name)].append(
+                symbol
+            )
+    # AST 只筛选可能拥有调用的合法输入文件。同步 factory 可以在另一文件
+    # 构造/交付 coroutine；不能先要求旧 topology 已解析该边，才允许原生
+    # owner 查询它。目标、参数及 alias 身份仍完全由下方 native 回执决定。
+    has_async = False
+    paths = set()
+    for path, unit in snapshot.units.items():
+        if unit.tree is None:
+            continue
+        for node in ast.walk(unit.tree):
+            if isinstance(node, ast.AsyncFunctionDef):
+                has_async = True
+            if isinstance(node, ast.Call) and (
+                selected_paths is None or path in selected_paths
+            ):
+                paths.add(path)
+    if not has_async or not paths:
+        return ()
+    digests = {
+        path: hashlib.sha256(unit.source.encode()).hexdigest()
+        for path, unit in snapshot.units.items()
+    }
+    facts = []
+    try:
+        with (
+            native_query_root(snapshot) as root,
+            graph_session(root, timeout_seconds=10),
+        ):
+            for path in sorted(paths & snapshot.units.keys()):
+                result = query_graph(
+                    root,
+                    "flow-state",
+                    file=path,
+                    include_semantic=True,
+                    language="python",
+                )
+                termination = result.provider_run.get("termination")
+                stopped = (
+                    termination.get("status") if isinstance(termination, dict) else None
+                )
+                if result.status == "ERROR" or stopped in {
+                    "failed",
+                    "cancelled",
+                    "budget_exhausted",
+                }:
+                    raise RuntimeError(
+                        f"原生异步交付查询未完成：{path}: {stopped or result.status}"
+                    )
+                native = result.coverage.get("native_semantics")
+                if (
+                    not isinstance(native, dict)
+                    or native.get("source_sha256") != digests[path]
+                    or not isinstance(native.get("procedures"), list)
+                ):
+                    continue
+                for procedure in native["procedures"]:
+                    if isinstance(procedure, dict):
+                        inventory = procedure.get("deferred_task_activations")
+                        if isinstance(inventory, dict) and "QueryStopped" in (
+                            inventory.get("open_reasons") or ()
+                        ):
+                            raise RuntimeError(f"原生 Task 查询预算或取消中断：{path}")
+                        facts.extend(
+                            _procedure_deliveries(
+                                procedure,
+                                path,
+                                snapshot,
+                                digests,
+                                declarations,
+                                result.provider_run.get("semantic_model_sha256"),
+                            )
+                        )
+    except (OSError, RuntimeError) as error:
+        # Session/预算失败既不能制造豁免，也不能静默变成“没有独立调度”。
+        raise RuntimeError(f"无法取得原生异步交付证据：{error}") from error
+    return tuple(facts)

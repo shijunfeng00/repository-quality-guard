@@ -1,0 +1,657 @@
+[
+  {
+    "name": "explicit_none_is_not_omission",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(None)\n    local()\n",
+    "defaults": {
+      "value": [
+        "USED_DEFAULT",
+        1,
+        1,
+        1,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 2,
+    "bindings": [
+      "COMPLETE",
+      "COMPLETE"
+    ]
+  },
+  {
+    "name": "explicit_none_can_leave_default_unselected",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(None)\n",
+    "defaults": {
+      "value": [
+        "UNSELECTED_DEFAULT",
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 1
+  },
+  {
+    "name": "positional_and_keyword_only",
+    "source": "def outer():\n    def local(required, /, value=None, *, mode='auto'):\n        return required, value, mode\n    local(1, None, mode=None)\n    local(2)\n",
+    "defaults": {
+      "value": [
+        "USED_DEFAULT",
+        1,
+        1,
+        1,
+        0
+      ],
+      "mode": [
+        "USED_DEFAULT",
+        1,
+        1,
+        1,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 2
+  },
+  {
+    "name": "callback_escape",
+    "source": "def outer(register):\n    def local(value=None):\n        return value\n    local(1)\n    register(local)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "alias_escape",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    alias = local\n    alias(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "indirect_or_ambiguous_target",
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "returned_function_escapes",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(1)\n    return local\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "default_metadata_observation",
+    "source": "def outer(inspect):\n    def local(value=None):\n        return value\n    local(1)\n    return inspect.signature(local)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "conditional_target_rebinding",
+    "source": "def outer(flag, replacement):\n    def local(value=None):\n        return value\n    if flag:\n        local = replacement\n    local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "local_target_rebound"
+    ]
+  },
+  {
+    "name": "closure_nonlocal_write",
+    "source": "def outer(replacement):\n    def local(value=None):\n        return value\n    def setter():\n        nonlocal local\n        local = replacement\n    setter()\n    local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "local_target_rebound"
+    ]
+  },
+  {
+    "name": "parameter_shadow_is_not_the_local_target",
+    "source": "def outer(other):\n    def local(value=None):\n        return value\n    def inner(local):\n        return local(1)\n    local(2)\n    return inner(other)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 2,
+    "reasons": [
+      "inner_scope_shadowing"
+    ]
+  },
+  {
+    "name": "comprehension_target_shadowing",
+    "source": "def outer(functions):\n    def local(value=None):\n        return value\n    result = [local(1) for local in functions]\n    local(2)\n    return result\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 2,
+    "reasons": [
+      "comprehension_shadowing"
+    ]
+  },
+  {
+    "name": "dynamic_splat_is_unknown",
+    "source": "def outer(values):\n    def local(value=None):\n        return value\n    local(*values)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "bindings": [
+      "UNKNOWN"
+    ],
+    "reasons": [
+      "argument_binding_incomplete"
+    ]
+  },
+  {
+    "name": "illegal_duplicate_binding_not_a_default_proof",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(1, value=2)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "bindings": [
+      "CONFLICT"
+    ],
+    "reasons": [
+      "argument_binding_incomplete"
+    ]
+  },
+  {
+    "name": "definition_effects_unknown",
+    "source": "def outer(factory):\n    def local(value=factory()):\n        return value\n    local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 1,
+    "default_reasons": [
+      "default_definition_effects_not_proven"
+    ]
+  },
+  {
+    "name": "allocated_default_not_declared_effect_free",
+    "source": "def outer():\n    def local(value=[]):\n        return value\n    local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 1,
+    "default_reasons": [
+      "default_definition_effects_not_proven"
+    ]
+  },
+  {
+    "name": "no_call_is_not_vacuous_default_proof",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    return 1\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 0,
+    "default_reasons": [
+      "no_legal_call_sites"
+    ]
+  },
+  {
+    "name": "frame_namespace_observation",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(1)\n    return locals()\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "dynamic_namespace_or_frame_observation"
+    ]
+  },
+  {
+    "name": "header_escape_has_a_recorded_gap",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    def other(callback=local):\n        return callback()\n    local(1)\n    return other()\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "unresolved_lexical_reference"
+    ]
+  },
+  {
+    "name": "async_local_binding",
+    "source": "async def outer():\n    async def local(value=None):\n        return value\n    return await local(None)\n",
+    "defaults": {
+      "value": [
+        "UNSELECTED_DEFAULT",
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 1
+  },
+  {
+    "name": "unicode_source_spans",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    说明 = '调用'; local(value=None)\n",
+    "defaults": {
+      "value": [
+        "UNSELECTED_DEFAULT",
+        1,
+        0,
+        1,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 1
+  },
+  {
+    "name": "truncation_stays_open",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(1)\n    local(2)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "call_inventory_truncated"
+    ],
+    "max_calls": 1,
+    "truncated": true
+  },
+  {
+    "name": "decorator_is_a_metadata_boundary",
+    "source": "def outer(decorate):\n    @decorate\n    def local(value=None):\n        return value\n    local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "decorated_target"
+    ]
+  },
+  {
+    "name": "public_api_remains_open",
+    "source": "def local(value=None):\n    return value\n\ndef caller():\n    return local(1)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "public_or_nonlocal_entry_inventory_open"
+    ]
+  },
+  {
+    "name": "real_rag_six_calls",
+    "source_artifact": "rag.py.txt",
+    "path": "core/infra_parse_route.py",
+    "symbol": "update_task",
+    "source_sha256": "e08b3b1b58bb5dd1d2357245af3045c5f5921fa287c6ff24c60381866e8d7481",
+    "defaults": {
+      "status": [
+        "UNSELECTED_DEFAULT",
+        6,
+        0,
+        0,
+        0
+      ],
+      "message": [
+        "UNSELECTED_DEFAULT",
+        6,
+        0,
+        0,
+        0
+      ],
+      "progress": [
+        "USED_DEFAULT",
+        4,
+        2,
+        0,
+        0
+      ],
+      "content": [
+        "USED_DEFAULT",
+        1,
+        5,
+        0,
+        0
+      ],
+      "chunks": [
+        "USED_DEFAULT",
+        1,
+        5,
+        0,
+        0
+      ],
+      "error": [
+        "USED_DEFAULT",
+        2,
+        4,
+        0,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 6,
+    "references": 6
+  },
+  {
+    "name": "real_agent_five_calls",
+    "source_artifact": "agent.py.txt",
+    "path": "core/tools/tools.py",
+    "symbol": "emit_debug",
+    "source_sha256": "dc08c3b49f8b55ecca75717d026e8b04d25c9030c00db90541c104c1957609e0",
+    "defaults": {
+      "call": [
+        "UNSELECTED_DEFAULT",
+        5,
+        0,
+        0,
+        0
+      ],
+      "record": [
+        "USED_DEFAULT",
+        4,
+        1,
+        0,
+        0
+      ]
+    },
+    "closure": "CLOSED_LOCAL",
+    "calls": 5,
+    "references": 5
+  },
+  {
+    "name": "closure_returns_callable",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    def exported():\n        return local\n    local(1)\n    return exported\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "duplicate_keyword_is_not_a_legal_call",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(value=1, value=2)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "bindings": [
+      "CONFLICT"
+    ]
+  },
+  {
+    "name": "keyword_expansion_is_unknown",
+    "source": "def outer(options):\n    def local(value=None):\n        return value\n    local(**options)\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "bindings": [
+      "UNKNOWN"
+    ]
+  },
+  {
+    "name": "namespace_alias_observation",
+    "source": "def outer():\n    def local(value=None):\n        return value\n    local(1)\n    observe = locals\n    return observe()\n",
+    "defaults": {
+      "value": [
+        "UNKNOWN",
+        1,
+        0,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 1,
+    "reasons": [
+      "dynamic_namespace_or_frame_observation"
+    ]
+  },
+  {
+    "name": "real_rag_escape_opens_inventory",
+    "path": "core/infra_parse_route.py",
+    "symbol": "update_task",
+    "defaults": {
+      "status": [
+        "UNKNOWN",
+        6,
+        0,
+        0,
+        0
+      ],
+      "message": [
+        "UNKNOWN",
+        6,
+        0,
+        0,
+        0
+      ],
+      "progress": [
+        "USED_DEFAULT",
+        4,
+        2,
+        0,
+        0
+      ],
+      "content": [
+        "USED_DEFAULT",
+        1,
+        5,
+        0,
+        0
+      ],
+      "chunks": [
+        "USED_DEFAULT",
+        1,
+        5,
+        0,
+        0
+      ],
+      "error": [
+        "USED_DEFAULT",
+        2,
+        4,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 6,
+    "references": 7,
+    "source": "\"\"\"HTTP route for interactive document parsing and SSE progress.\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\nimport json\nimport logging\nimport threading\nimport uuid\nfrom contextvars import copy_context\nfrom dataclasses import dataclass\nfrom pathlib import Path\nfrom typing import Any, Callable, Dict, List, Optional\n\nfrom fastapi import FastAPI, File, Form, Request, UploadFile\nfrom fastapi.responses import StreamingResponse\nfrom starlette.datastructures import UploadFile as StarletteUploadFile\n\nfrom core.http_contracts import PARSE_SSE_RESPONSE\nfrom core.tracing import query_trace_scope, trace_span\nfrom llm.model_route import MODEL_ROUTE_HEADER, model_route_scope\n\n\nclass _InfraParseCancelled(RuntimeError):\n    \"\"\"Signal cancellation of an interactive parse request.\"\"\"\n\n\n@dataclass(frozen=True)\nclass InfraParseRouteContext:\n    \"\"\"Dependencies owned by the server and consumed by the parse route.\n\n    The context binds the application, parser engine, worker lifecycle and\n    HTTP helpers at the route-registration boundary. The route does not\n    reach into private members of ``OpenSearchServer`` after registration.\n    \"\"\"\n\n    app: FastAPI\n    engine: Any\n    parse_pool: Any\n    shutdown_event: threading.Event\n    logger: logging.Logger\n    cancel_queued_file_job: Callable[[Dict[str, Any], Any], bool]\n    is_terminal_status: Callable[[str], bool]\n    sse_payload: Callable[[str, Any], str]\n    boolish: Callable[..., bool]\n    loads_json_maybe: Callable[..., Any]\n    safe_filename: Callable[..., str]\n\n\ndef mount_infra_parse_route(context: InfraParseRouteContext) -> None:\n    \"\"\"Register the interactive document parse HTTP/SSE route.\n\n    Args:\n        context: The server-owned parser, worker pool, lifecycle and HTTP helpers.\n\n    Returns:\n        None: Registers ``POST /infra/parse`` on the supplied FastAPI application.\n    \"\"\"\n    app = context.app\n    engine = context.engine\n    parse_pool = context.parse_pool\n    shutdown_event = context.shutdown_event\n    logger = context.logger\n    cancel_queued_file_job = context.cancel_queued_file_job\n    is_terminal_status = context.is_terminal_status\n    sse_payload = context.sse_payload\n    boolish = context.boolish\n    loads_json_maybe = context.loads_json_maybe\n    safe_filename = context.safe_filename\n\n    @app.post(\n        \"/infra/parse\",\n        tags=[\"文档解析\"],\n        response_class=StreamingResponse,\n        responses=PARSE_SSE_RESPONSE,\n    )\n    async def infra_parse(\n        request: Request,\n        files: list[UploadFile] = File(\n            default_factory=list, description=\"要解析的一个或多个文件\"\n        ),\n        output_format: str = Form(\n            \"markdown\", description=\"输出格式：markdown、md、html 或 json\"\n        ),\n        enhance: str | None = Form(\n            None, description=\"是否启用 VLM OCR 增强，默认 false\"\n        ),\n        chunker: str | None = Form(None, description=\"是否附带知识库切片，默认 false\"),\n        filenames: str | None = Form(\n            None,\n            alias=\"file_names\",\n            description=\"与文件数相同的 JSON 字符串数组，元素可为 null\",\n            examples=['[\"安全规范.pdf\"]'],\n        ),\n    ) -> StreamingResponse:\n        \"\"\"解析上传文件并以 SSE 返回完整正文，不写入知识库。\n\n        Args:\n            request: 当前 HTTP 请求，用于校验 multipart/form-data。\n            files: 待解析文件列表。\n            output_format: 输出格式，支持 markdown、html、json。\n            enhance: 是否启用 VLM OCR 增强。\n            chunker: 是否附带知识库切片。\n            filenames: 与 files 对应的 file_names JSON 数组字符串。\n\n        Returns:\n            StreamingResponse: progress、data、error、end 事件流。\n\n        `data` 事件包含正文 `content`；`json` 返回 Docling 原生结构。\n        \"\"\"\n        ctype = (request.headers.get(\"content-type\") or \"\").lower()\n        identity = request.state.identity\n        model_route_ciphertext = request.headers.get(MODEL_ROUTE_HEADER)\n        if \"multipart/form-data\" not in ctype:\n            raise ValueError(\n                \"parse 接口要求使用 multipart/form-data，并提供 files 字段\"\n            )\n\n        output_format = str(output_format or \"markdown\").strip().lower()\n        enhance = boolish(enhance, default=False)\n        chunker = boolish(chunker, default=False)\n        if output_format in {\"md\", \"markdown\"}:\n            output_format = \"markdown\"\n        elif output_format not in {\"html\", \"json\"}:\n            raise ValueError(\n                \"/infra/parse 当前仅支持 output_format=markdown、html 或 json\"\n            )\n\n        if not files:\n            form = await request.form()\n            files = [\n                v for _, v in form.multi_items() if isinstance(v, StarletteUploadFile)\n            ]\n        if not files:\n            raise ValueError(\"parse: 缺少 files 文件字段\")\n\n        parsed_filenames = loads_json_maybe(\n            filenames, default=None, field_name=\"file_names\"\n        )\n        if parsed_filenames is not None:\n            if not isinstance(parsed_filenames, list):\n                raise ValueError(\"file_names 必须为 null 或 JSON 数组\")\n            if len(parsed_filenames) != len(files):\n                raise ValueError(\n                    f\"file_names 长度必须与 files 一致，收到 files={len(files)} file_names={len(parsed_filenames)}\"\n                )\n            for idx, name in enumerate(parsed_filenames):\n                if name is not None and not isinstance(name, str):\n                    raise ValueError(f\"file_names[{idx}] 必须是字符串或 null\")\n        else:\n            parsed_filenames = [None] * len(files)\n\n        parse_tmp_dir = Path(\"/tmp/storage/infra_parse\").resolve()\n        parse_tmp_dir.mkdir(parents=True, exist_ok=True)\n\n        tasks: List[Dict[str, Any]] = []\n        task_lock = threading.Lock()\n        cancel_event = threading.Event()\n        futures = []\n\n        for idx, uf in enumerate(files):\n            uploaded_filename = safe_filename(uf.filename or f\"file_{idx}\")\n            custom_filename = parsed_filenames[idx]\n            if custom_filename is None:\n                final_filename = uploaded_filename\n            else:\n                final_filename = safe_filename(custom_filename)\n                if final_filename == \"unknown\":\n                    raise ValueError(f\"file_names[{idx}] 不是合法文件名\")\n\n            ext = \"\".join(\n                Path(uploaded_filename).suffixes or Path(final_filename).suffixes\n            )\n            task_id = str(uuid.uuid4())\n            tmp_path = (parse_tmp_dir / f\"{task_id}{ext}\").resolve()\n            with tmp_path.open(\"wb\") as f:\n                while True:\n                    chunk = await uf.read(1024 * 1024)\n                    if not chunk:\n                        break\n                    f.write(chunk)\n\n            tasks.append(\n                {\n                    \"id\": task_id,\n                    \"filename\": final_filename,\n                    \"tmp_path\": str(tmp_path),\n                    \"status\": \"queued\",\n                    \"progress\": 0,\n                    \"message\": \"等待解析\",\n                    \"format\": output_format,\n                    \"content\": None,\n                    \"chunks\": None,\n                    \"error\": None,\n                }\n            )\n\n        def snapshot(include_content: bool = False) -> List[Dict[str, Any]]:\n            \"\"\"生成解析任务进度状态快照。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Args:\n                include_content: 是否把成功解析的正文与 chunks 一起返回。\n\n            Returns:\n                List[Dict[str, Any]]: 当前 tasks 的快照副本。\n            \"\"\"\n            with task_lock:\n                out: List[Dict[str, Any]] = []\n                for task in tasks:\n                    item = {\n                        \"id\": task[\"id\"],\n                        \"filename\": task[\"filename\"],\n                        \"status\": task[\"status\"],\n                        \"progress\": task[\"progress\"],\n                        \"message\": task[\"message\"],\n                        \"format\": task[\"format\"],\n                        \"error\": task[\"error\"],\n                    }\n                    if include_content:\n                        item[\"content\"] = task[\"content\"]\n                        if task[\"chunks\"] is not None:\n                            item[\"chunks\"] = task[\"chunks\"]\n                    out.append(item)\n                return out\n\n        def update_task(\n            index: int,\n            status: Optional[str] = None,\n            progress: Optional[int] = None,\n            message: Optional[str] = None,\n            content: Optional[str] = None,\n            chunks: Optional[List[Dict[str, Any]]] = None,\n            error: Optional[str] = None,\n        ) -> None:\n            \"\"\"在任务锁保护下更新解析任务状态。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Args:\n                index: 待更新的任务下标。\n                status: 可选新状态。\n                progress: 可选百分比进度，保持单调不下降。\n                message: 可选任务描述。\n                content: 可选解析正文。\n                chunks: 可选切分结果。\n                error: 可选失败详情。\n\n            Returns:\n                None: 更新索引对应的内部任务记录。\n            \"\"\"\n            with task_lock:\n                task = tasks[index]\n                if status is not None:\n                    task[\"status\"] = status\n                if progress is not None:\n                    next_progress = max(0, min(100, int(progress)))\n                    task[\"progress\"] = max(int(task[\"progress\"]), next_progress)\n                if message is not None:\n                    task[\"message\"] = str(message)\n                if content is not None:\n                    task[\"content\"] = content\n                if chunks is not None:\n                    task[\"chunks\"] = chunks\n                if error is not None:\n                    task[\"error\"] = str(error)\n        parse_pool.submit(update_task)\n\n        def cancel_all_running_tasks(message: str) -> None:\n            \"\"\"取消同一个 SSE 请求关联的未完成解析任务。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Args:\n                message: 写入所有取消任务的诊断原因。\n\n            Returns:\n                None: 触发取消事件并标记剩余任务为 cancelled。\n            \"\"\"\n            cancel_event.set()\n            for task, future in zip(tasks, futures, strict=True):\n                cancel_queued_file_job(task, future)\n            with task_lock:\n                for task in tasks:\n                    if not is_terminal_status(str(task[\"status\"])):\n                        task[\"status\"] = \"cancelled\"\n                        task[\"message\"] = message\n                        task[\"error\"] = message\n\n        def raise_if_cancelled() -> None:\n            \"\"\"在解析生命周期的安全取消点检查中止状态。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Returns:\n                None: 请求与服务仍然存活时直接返回。\n\n            Raises:\n                _InfraParseCancelled: 服务退出或 SSE 请求取消。\n            \"\"\"\n            if shutdown_event.is_set():\n                raise _InfraParseCancelled(\"服务关闭，/infra/parse 任务已取消\")\n            if cancel_event.is_set():\n                raise _InfraParseCancelled(\n                    \"/infra/parse SSE 连接已断开，解析任务已取消\"\n                )\n\n        def run_parse(index: int) -> None:\n            \"\"\"执行指定文件的解析并维护任务结果和临时文件生命周期。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Args:\n                index: 正在处理的解析任务下标。\n\n            Returns:\n                None: 结果和失败状态记录到 tasks。\n            \"\"\"\n            task = tasks[index]\n            tmp_path = Path(str(task[\"tmp_path\"]))\n            filename = str(task[\"filename\"])\n\n            def parse_progress(payload: Dict[str, Any]) -> None:\n                \"\"\"将 DocParser 的 progress 回调映射到当前 SSE 任务。\n\n                This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n                Args:\n                    payload: 包含 overall_progress 的解析进度事件。\n\n                Returns:\n                    None: 更新已保存的任务百分比与提示文本。\n                \"\"\"\n                raise_if_cancelled()\n                try:\n                    ratio = float(payload[\"overall_progress\"])\n                except (KeyError, TypeError, ValueError) as exc:\n                    raise RuntimeError(\n                        \"/infra/parse 收到缺失 overall_progress 的解析进度事件\"\n                    ) from exc\n                ratio = max(0.0, min(1.0, ratio))\n                progress = int(1 + ratio * 94)\n                update_task(\n                    index,\n                    status=\"running\",\n                    progress=progress,\n                    message=str(payload.get(\"message\", \"解析中\")),\n                )\n\n            try:\n                raise_if_cancelled()\n                update_task(\n                    index,\n                    status=\"running\",\n                    progress=1,\n                    message=f\"开始解析 {filename}，enhance={enhance}，chunker={chunker}\",\n                )\n                logger.info(\n                    \"/infra/parse 解析策略: file=%s requested_enhance=%s \"\n                    \"upload_default_enhance=%s priority=interactive\",\n                    filename,\n                    enhance,\n                    engine.parser_enhance,\n                )\n                with query_trace_scope(\n                    request.headers, doc_id=task_id, capability=\"parser\"\n                ):\n                    with model_route_scope(model_route_ciphertext, identity):\n                        with trace_span(\"parse.parser_http\"):\n                            parse_result = engine.parser_client.parse(\n                                tmp_path,\n                                filename=filename,\n                                source_path=filename,\n                                doc_id=None,\n                                metadata={},\n                                enhance=enhance,\n                                chunker=chunker,\n                                output_format=output_format,\n                                priority=\"interactive\",\n                                progress_callback=parse_progress,\n                                cancel_check=raise_if_cancelled,\n                            )\n                raise_if_cancelled()\n                update_task(\n                    index,\n                    status=\"running\",\n                    progress=98,\n                    message=f\"{filename}：解析结果整理完成\",\n                )\n                content = (\n                    json.dumps(parse_result.content, ensure_ascii=False)\n                    if output_format == \"json\"\n                    else str(parse_result.content)\n                )\n                parsed_chunks = (\n                    [\n                        record.model_dump(mode=\"json\", by_alias=True)\n                        for record in parse_result.records\n                    ]\n                    if chunker\n                    else None\n                )\n                update_task(\n                    index,\n                    status=\"done\",\n                    progress=100,\n                    message=\"解析完成\",\n                    content=content,\n                    chunks=parsed_chunks,\n                )\n            except _InfraParseCancelled as exc:\n                update_task(\n                    index,\n                    status=\"cancelled\",\n                    message=\"解析取消\",\n                    error=str(exc),\n                )\n            except Exception as exc:\n                logger.exception(\n                    \"/infra/parse 任务失败 filename=%s: %s\", filename, repr(exc)\n                )\n                update_task(\n                    index,\n                    status=\"failed\",\n                    message=\"解析失败\",\n                    error=str(exc),\n                )\n                return\n            finally:\n                try:\n                    tmp_path.unlink(missing_ok=True)\n                except OSError as exc:\n                    logger.warning(\n                        \"/infra/parse 临时文件清理失败 path=%s: %s\",\n                        tmp_path,\n                        repr(exc),\n                    )\n                    raise\n\n        for idx in range(len(tasks)):\n            futures.append(parse_pool.submit(copy_context().run, run_parse, idx))\n\n        async def event_stream():\n            \"\"\"持续发送任务进度 SSE 事件并处理取消或完成。\n\n            This function shares its owning request/task lifecycle; it does not create a separate worker.\n\n            Yields:\n                str: 通过 SSE 编码的 progress、data、error 或 end 事件。\n            \"\"\"\n            yielded_errors: set[str] = set()\n            disconnected_count = 0\n            disconnect_message = \"/infra/parse SSE 连接连续断开，解析任务已取消\"\n            try:\n                yield sse_payload(\"progress\", snapshot(include_content=False))\n                while True:\n                    if await request.is_disconnected():\n                        disconnected_count += 1\n                        if disconnected_count >= 5:\n                            cancel_all_running_tasks(disconnect_message)\n                            break\n                    else:\n                        disconnected_count = 0\n\n                    current = snapshot(include_content=False)\n                    yield sse_payload(\"progress\", current)\n\n                    for item in current:\n                        if (\n                            item[\"status\"] == \"failed\"\n                            and item[\"id\"] not in yielded_errors\n                        ):\n                            yielded_errors.add(str(item[\"id\"]))\n                            yield sse_payload(\"error\", item)\n\n                    if all(is_terminal_status(str(item[\"status\"])) for item in current):\n                        data = [\n                            item\n                            for item in snapshot(include_content=True)\n                            if item[\"status\"] == \"done\"\n                        ]\n                        if len(data) > 0:\n                            yield sse_payload(\"data\", data)\n                        yield sse_payload(\"end\", snapshot(include_content=False))\n                        break\n                    await asyncio.sleep(0.8)\n            except asyncio.CancelledError:\n                cancel_all_running_tasks(\"/infra/parse SSE 连接已关闭，解析任务已取消\")\n                raise\n            finally:\n                if cancel_event.is_set():\n                    for task, future in zip(tasks, futures, strict=True):\n                        cancel_queued_file_job(task, future)\n\n        return StreamingResponse(event_stream(), media_type=\"text/event-stream\")\n",
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  },
+  {
+    "name": "real_agent_escape_opens_inventory",
+    "path": "core/tools/tools.py",
+    "symbol": "emit_debug",
+    "defaults": {
+      "call": [
+        "UNKNOWN",
+        5,
+        0,
+        0,
+        0
+      ],
+      "record": [
+        "USED_DEFAULT",
+        4,
+        1,
+        0,
+        0
+      ]
+    },
+    "closure": "OPEN",
+    "calls": 5,
+    "references": 6,
+    "source": "\"\"\"\ntools.py\n\n工具注册、Schema 导出与模型工具调用结果执行。\n\n推荐用法：\n    tools = Tools()\n\n    @tools\n    def search_kb(query: str) -> list[dict]:\n        ...\n\n    from core.tools import tool\n\n    @tool\n    def external_tool(query: str) -> dict:\n        ...\n\n    tools.add(external_tool)\n\n    openai_tools = tools.export(\"openai\")\n    tool_records = tools.invoke(model_tool_call_json)\n    text = tools[\"search_kb\"].invoke(query=\"动火作业等级规范\")\n\"\"\"\n\nfrom __future__ import annotations\n\nimport asyncio\nimport inspect\nimport json\nimport re\nimport types\nimport typing\nimport uuid\nfrom collections.abc import Callable, Iterator, Mapping\nfrom dataclasses import dataclass\nfrom typing import Any, Literal, get_args, get_origin, get_type_hints\n\nfrom pydantic import BaseModel, create_model\n\nfrom core.agent_runtime.materials import AgentMaterial, AgentMaterials\nfrom core.agent_runtime.resources import AgentResource, AgentResources\nfrom core.agent_runtime.state_path import resolve_state_path, state_path_matches\nfrom core.validator import JSONDynamicValidator, JSONValidator\nfrom utils.format import decode_json_string_literal\n\nJson = dict[str, Any]\n\n_TRUNCATED_SUFFIX = \"......(超过最大输出上限内容被截断)\"\n\n_SECTION_NAMES = {\n    \"args\": \"args\",\n    \"arguments\": \"args\",\n    \"parameters\": \"args\",\n    \"returns\": \"returns\",\n    \"return\": \"returns\",\n    \"raises\": \"raises\",\n    \"examples\": \"examples\",\n    \"example\": \"examples\",\n    \"notes\": \"notes\",\n    \"note\": \"notes\",\n}\n_ARG_LINE_RE = re.compile(r\"^([A-Za-z_][A-Za-z0-9_]*)\\s*(?:\\([^)]*\\))?\\s*:\\s*(.*)$\")\n_STATE_REF_RE = re.compile(r\"^#\\{state\\.([^}]+)\\}$\")\n\n\ndef _truncate_output(value: Any, max_output: int) -> str:\n    \"\"\"限制工具可见输出，并保证结构化结果始终是完整 JSON。\"\"\"\n    if isinstance(value, str):\n        if len(value) <= max_output:\n            return value\n        keep_length = max_output - len(_TRUNCATED_SUFFIX)\n        if keep_length <= 0:\n            return _TRUNCATED_SUFFIX[:max_output]\n        return value[:keep_length] + _TRUNCATED_SUFFIX\n\n    text = json.dumps(value, ensure_ascii=False, separators=(\",\", \":\"))\n    if len(text) <= max_output:\n        return text\n\n    marker: Json = {\"__truncated__\": True, \"json_preview\": \"\"}\n    compact: Any = [marker] if isinstance(value, list) else marker\n    empty_length = len(json.dumps(compact, ensure_ascii=False, separators=(\",\", \":\")))\n    preview_length = max_output - empty_length - len(_TRUNCATED_SUFFIX)\n    if preview_length <= 0:\n        return \"null\" if max_output >= 4 else \"{}\" if max_output >= 2 else \"0\"\n\n    marker[\"json_preview\"] = text[:preview_length] + _TRUNCATED_SUFFIX\n    candidate = json.dumps(compact, ensure_ascii=False, separators=(\",\", \":\"))\n    overflow = len(candidate) - max_output\n    if overflow > 0:\n        marker[\"json_preview\"] = marker[\"json_preview\"][:-overflow]\n        candidate = json.dumps(compact, ensure_ascii=False, separators=(\",\", \":\"))\n    return candidate\n\n\ndef _section_name(line: str) -> str | None:\n    \"\"\"识别 docstring 段落标题。\"\"\"\n    stripped = line.strip()\n    if not stripped.endswith(\":\"):\n        return None\n    return _SECTION_NAMES.get(stripped[:-1].strip().lower())\n\n\ndef _public_parameter_names(func: Callable[..., Any]) -> list[str]:\n    \"\"\"返回工具函数对模型公开的参数名。\"\"\"\n    parameters = list(inspect.signature(func).parameters)\n    return [\n        name\n        for name in parameters\n        if not (name == \"stream\" and parameters[0] == \"stream\")\n    ]\n\n\ndef _split_docstring(func: Callable[..., Any]) -> tuple[str, dict[str, str], str]:\n    \"\"\"解析普通 docstring、Google 风格 Args 和可选 Returns。\"\"\"\n    raw = inspect.getdoc(func)\n    if raw is None or raw.strip() == \"\":\n        raise ValueError(f\"函数缺少 docstring: {func.__name__}\")\n\n    lines = raw.splitlines()\n    sections: list[tuple[int, str]] = []\n    for index, line in enumerate(lines):\n        name = _section_name(line)\n        if name is not None:\n            sections.append((index, name))\n\n    first_section = sections[0][0] if sections else len(lines)\n    description_lines = [line.strip() for line in lines[:first_section] if line.strip()]\n    description = \"\\n\".join(description_lines).strip()\n    if description == \"\":\n        raise ValueError(f\"docstring 第一段必须是函数简介: {func.__name__}\")\n\n    args_doc: dict[str, str] = {}\n    return_desc = \"\"\n    public_parameter_names = _public_parameter_names(func)\n\n    for section_index, (start, name) in enumerate(sections):\n        end = (\n            sections[section_index + 1][0]\n            if section_index + 1 < len(sections)\n            else len(lines)\n        )\n        body = lines[start + 1 : end]\n\n        if name == \"args\":\n            if not public_parameter_names:\n                continue\n\n            current_arg: str | None = None\n            for raw_line in body:\n                line = raw_line.strip()\n                if line == \"\":\n                    continue\n\n                match = _ARG_LINE_RE.match(line)\n                if match is not None:\n                    current_arg = match.group(1)\n                    desc = match.group(2).strip()\n                    args_doc[current_arg] = desc\n                    continue\n\n                if current_arg is not None:\n                    args_doc[current_arg] = f\"{args_doc[current_arg]} {line}\".strip()\n                    continue\n\n                raise ValueError(\n                    f\"docstring Args 段格式错误，必须为 `name: description` \"\n                    f\"或 `name (type): description`: {func.__name__} -> {raw_line}\"\n                )\n\n        elif name == \"returns\" and return_desc == \"\":\n            return_lines = [line.strip() for line in body if line.strip()]\n            if len(return_lines) == 0:\n                continue\n            joined = \" \".join(return_lines)\n            return_desc = (\n                joined.split(\":\", 1)[1].strip() if \":\" in joined else joined.strip()\n            )\n\n    return description, args_doc, return_desc\n\n\ndef _is_resource_annotation(annotation: Any) -> bool:\n    \"\"\"判断类型注解是否为模型可见资源引用。\"\"\"\n    return getattr(annotation, \"__name__\", \"\") in {\"UploadedFile\", \"AgentResource\"}\n\n\ndef _contains_base_model(annotation: Any) -> bool:\n    \"\"\"判断类型注解内部是否包含 Pydantic 模型。\"\"\"\n    if isinstance(annotation, type) and issubclass(annotation, BaseModel):\n        return True\n    return any(_contains_base_model(arg) for arg in get_args(annotation))\n\n\ndef _schema(annotation: Any) -> Json:\n    \"\"\"将 Python 类型注解转换为 JSON Schema 片段。\"\"\"\n    if annotation is Any:\n        return {}\n\n    if _is_resource_annotation(annotation):\n        return {\"type\": \"string\"}\n    if getattr(annotation, \"__name__\", \"\") == \"AgentResources\":\n        return {\"type\": \"object\"}\n\n    if annotation is str:\n        return {\"type\": \"string\"}\n    if annotation is int:\n        return {\"type\": \"integer\"}\n    if annotation is float:\n        return {\"type\": \"number\"}\n    if annotation is bool:\n        return {\"type\": \"boolean\"}\n    if annotation is type(None):\n        return {\"type\": \"null\"}\n    if isinstance(annotation, type) and issubclass(annotation, BaseModel):\n        return {\"type\": \"object\"}\n    if annotation is list:\n        return {\"type\": \"array\", \"items\": {}}\n    if annotation is dict:\n        return {\"type\": \"object\"}\n\n    origin = get_origin(annotation)\n    args = get_args(annotation)\n\n    if origin in (typing.Union, types.UnionType):\n        non_none_args = [arg for arg in args if arg is not type(None)]\n        has_none = len(non_none_args) != len(args)\n        if len(non_none_args) == 0:\n            return {\"type\": \"null\"}\n        variants: list[Json] = []\n        for arg in non_none_args:\n            variant = _schema(arg)\n            if variant not in variants:\n                variants.append(variant)\n        if has_none and {\"type\": \"null\"} not in variants:\n            variants.append({\"type\": \"null\"})\n        if len(variants) == 1:\n            return variants[0]\n        return {\"anyOf\": variants}\n\n    if origin is list:\n        if len(args) != 1:\n            raise TypeError(f\"list[...] 必须且只能包含一个元素类型: {annotation}\")\n        return {\"type\": \"array\", \"items\": _schema(args[0])}\n\n    if origin is dict:\n        if len(args) == 0:\n            return {\"type\": \"object\"}\n        if len(args) != 2:\n            raise TypeError(f\"dict[...] 必须为 dict[str, T] 形式: {annotation}\")\n        key_type, value_type = args\n        if key_type is not str:\n            raise TypeError(f\"object 的 key 必须为 string: {annotation}\")\n        schema: Json = {\"type\": \"object\"}\n        if _is_resource_annotation(value_type):\n            schema[\"additionalProperties\"] = {\"type\": \"string\"}\n        return schema\n\n    if origin is Literal:\n        values = list(args)\n        schema: Json = {\"enum\": values}\n        value_types = {type(value) for value in values}\n        if value_types == {str}:\n            schema[\"type\"] = \"string\"\n        elif value_types == {int}:\n            schema[\"type\"] = \"integer\"\n        elif value_types == {bool}:\n            schema[\"type\"] = \"boolean\"\n        return schema\n\n    raise TypeError(f\"不支持的参数类型: {annotation}\")\n\n\ndef _loads_json(text: str) -> Any:\n    \"\"\"解析 JSON 字符串并提供明确错误。\"\"\"\n    if text.strip() == \"\":\n        return {}\n    try:\n        return json.loads(text)\n    except json.JSONDecodeError as exc:\n        raise ValueError(f\"工具调用参数不是合法 JSON: {text}\") from exc\n\n\ndef _state_ref_path(value: Any) -> str | None:\n    \"\"\"返回完整 state 引用中的路径；非完整引用返回 None。\"\"\"\n    if not isinstance(value, str):\n        return None\n    match = _STATE_REF_RE.match(value)\n    if match is None:\n        return None\n    path = match.group(1).strip()\n    if path == \"\":\n        raise ValueError(f\"非法 state 引用: {value}\")\n    return path\n\n\ndef _model_jsonable(\n    value: Any, mode: Literal[\"resources\", \"materials\"] = \"resources\"\n) -> Any:\n    \"\"\"把工具结果转换成模型可见 JSON 值，并在领域值对象边界停止展开。\"\"\"\n    if value is None or isinstance(value, (str, int, float, bool)):\n        return value\n    if isinstance(value, bytes):\n        return \"<binary>\"\n    if isinstance(\n        value, (AgentResource, AgentResources, AgentMaterial, AgentMaterials)\n    ):\n        return value.serializable(mode=mode)\n    if isinstance(value, list):\n        return [_model_jsonable(item, mode=mode) for item in value]\n    if isinstance(value, dict):\n        if value.get(\"__type__\") == \"AgentMaterial\" and mode == \"resources\":\n            return {\n                str(key): _model_jsonable(item, mode=mode)\n                for key, item in value.items()\n                if key != \"content\"\n            }\n        return {\n            str(key): _model_jsonable(item, mode=mode) for key, item in value.items()\n        }\n    return f\"<{value.__class__.__name__}>\"\n\n\ndef _sanitize_model_result(value: Any) -> Any:\n    \"\"\"Return a model-facing copy of tool results that hides internal evidence metadata.\"\"\"\n    if not (\n        isinstance(value, dict)\n        and isinstance(value.get(\"chunks\"), list)\n        and isinstance(value.get(\"metadatas\"), list)\n    ):\n        return value\n\n    result = dict(value)\n    chunks: list[Json] = []\n    ref_by_index: dict[int, str] = {}\n    for position, chunk in enumerate(value[\"chunks\"], start=1):\n        if not isinstance(chunk, dict):\n            continue\n        ref_id = chunk.get(\"ref_id\")\n        if isinstance(ref_id, str) and ref_id.strip():\n            visible_chunk: Json = {\n                \"ref_id\": ref_id.strip(),\n                \"title\": chunk.get(\"title\"),\n                \"content\": chunk.get(\"content\"),\n            }\n            chunks.append(\n                {key: item for key, item in visible_chunk.items() if item is not None}\n            )\n            raw_index = chunk.get(\"index\", position)\n            if isinstance(raw_index, int) and not isinstance(raw_index, bool):\n                ref_by_index[raw_index] = ref_id.strip()\n\n    sub_items: list[Json] = []\n    for entry in value.get(\"sub\", []):\n        if not isinstance(entry, dict):\n            continue\n        item = {key: item for key, item in entry.items() if key != \"chunk_indices\"}\n        if \"chunk_ref_ids\" not in item:\n            ref_ids: list[str] = []\n            raw_indices = entry.get(\"chunk_indices\", [])\n            if isinstance(raw_indices, list):\n                for raw_index in raw_indices:\n                    if isinstance(raw_index, int) and not isinstance(raw_index, bool):\n                        ref_id = ref_by_index.get(raw_index)\n                        if ref_id is not None and ref_id not in ref_ids:\n                            ref_ids.append(ref_id)\n            item[\"chunk_ref_ids\"] = ref_ids\n        sub_items.append(item)\n\n    result[\"chunks\"] = chunks\n    result[\"sub\"] = sub_items\n    if \"metadatas\" in result:\n        del result[\"metadatas\"]\n    return result\n\n\nclass ToolCallResult(dict):\n    \"\"\"保存单个标准工具调用结果并保持原有 ``dict`` 兼容性。\n\n    便捷属性只读取规范字段，不另存状态，也不改变标准工具消息内容。\n    \"\"\"\n\n    @property\n    def ok(self) -> bool:\n        \"\"\"返回工具调用是否成功。\n\n        Returns:\n            bool: ``ok`` 字段不是 False 时返回 True。\n        \"\"\"\n        return self[\"ok\"] is not False\n\n    @property\n    def name(self) -> str:\n        \"\"\"返回工具注册名。\n\n        Returns:\n            str: 标准记录中的工具名称。\n        \"\"\"\n        return str(self[\"name\"])\n\n    @property\n    def call_id(self) -> str | None:\n        \"\"\"返回 OpenAI ``tool_call_id``。\n\n        Returns:\n            str | None: 字符串调用标识；字段缺失或类型不符时返回 None。\n        \"\"\"\n        value = self.get(\"call_id\")\n        return value if isinstance(value, str) else None\n\n    @property\n    def content(self) -> str:\n        \"\"\"返回发送给模型的工具结果文本。\n\n        Returns:\n            str: 标准记录中的模型可见内容。\n        \"\"\"\n        return str(self[\"content\"])\n\n    @property\n    def message(self) -> Json:\n        \"\"\"返回 OpenAI-compatible 工具消息。\n\n        Returns:\n            Json: ``role=tool``、调用标识和内容组成的消息对象。\n        \"\"\"\n        return self[\"message\"]\n\n    def is_success(self) -> bool:\n        \"\"\"返回本次工具调用是否成功。\n\n        Returns:\n            bool: 标准 ``ok`` 字段不是 False 时返回 True。\n        \"\"\"\n        return self[\"ok\"] is not False\n\n    def is_failed(self) -> bool:\n        \"\"\"返回本次工具调用是否失败。\n\n        Returns:\n            bool: 标准 ``ok`` 字段为 False 时返回 True。\n        \"\"\"\n        return self[\"ok\"] is False\n\n    def to_openai_tool_message(self) -> Json:\n        \"\"\"返回可直接追加到消息历史的 OpenAI-compatible 工具消息。\n\n        Returns:\n            Json: 标准 ``role=tool`` 消息对象。\n        \"\"\"\n        return self[\"message\"]\n\n\nclass ToolCallResults(list[ToolCallResult]):\n    \"\"\"保存同一批次工具结果并保持原有 ``list`` 兼容性。\n\n    批次对象只提供失败筛选和标准消息投影，不承担状态提交或回滚职责。\n    \"\"\"\n\n    def __init__(self, items: Any = ()) -> None:\n        \"\"\"把普通映射迭代器规范化为 ``ToolCallResult`` 列表。\n\n        Args:\n            items: 工具结果映射或 ``ToolCallResult`` 的可迭代对象。\n\n        Returns:\n            None。\n        \"\"\"\n        super().__init__(\n            item if isinstance(item, ToolCallResult) else ToolCallResult(item)\n            for item in items\n        )\n\n    def get_failed(self) -> ToolCallResults:\n        \"\"\"筛选当前批次中的失败工具调用结果。\n\n        Returns:\n            ToolCallResults: 保持原顺序的新失败结果批次。\n        \"\"\"\n        return ToolCallResults(item for item in self if item.is_failed())\n\n    def has_failed(self) -> bool:\n        \"\"\"判断当前批次是否至少包含一个失败结果。\n\n        Returns:\n            bool: 存在 ``ok=False`` 记录时返回 True。\n        \"\"\"\n        return any(item.is_failed() for item in self)\n\n    def to_openai_tool_messages(self) -> list[Json]:\n        \"\"\"按批次顺序投影所有 OpenAI-compatible 工具消息。\n\n        Returns:\n            list[Json]: 可直接追加到 HistorySession 的 ``role=tool`` 消息列表。\n        \"\"\"\n        return [item.to_openai_tool_message() for item in self]\n\n\n@dataclass\nclass _ToolUsageBudget:\n    \"\"\"Share one execution budget across all tools from one ToolSet instance.\"\"\"\n\n    limit: int\n    label: str\n    used: int = 0\n\n    def reserve(self) -> bool:\n        \"\"\"Consume one execution slot when the ToolSet still has capacity.\n\n        Returns:\n            bool: True when one slot was reserved; False when the budget is exhausted.\n        \"\"\"\n        if self.used >= self.limit:\n            return False\n        self.used += 1\n        return True\n\n    def available(self) -> bool:\n        \"\"\"Check whether this ToolSet can execute another business call.\n\n        Returns:\n            bool: True while at least one shared execution slot remains.\n        \"\"\"\n        return self.used < self.limit\n\n\nclass Tool:\n    \"\"\"封装单个 Python 工具的签名、验证器与运行时绑定。\n\n    实例可独立通过 ``call`` 手工测试，也可注册到 ``Tools`` 批量执行。\n    \"\"\"\n\n    def __init__(\n        self,\n        func: Callable[..., Any],\n        stream: Any | None = None,\n        state: Any | None = None,\n        max_output: int = 10000,\n        update_ops: list[Json] | None = None,\n        enable_input_validator: bool = True,\n        runtime_input_validator: Callable[[type[JSONValidator]], type[JSONValidator]]\n        | None = None,\n        usage_budget: _ToolUsageBudget | None = None,\n    ) -> None:\n        \"\"\"\n        初始化工具。\n        Args:\n            func: 工具函数。\n            stream: 可选 SSEStream。\n            state: 可选 AgentState；注册到 Tools 后会统一绑定为 Tools.state。\n            max_output: 工具返回字符串最大长度，按字符串长度计算。\n            update_ops: 工具成功后由绑定 state/stream 的 Tools.ainvoke 自动执行的状态操作，格式与 update_state 的 ops 一致。声明时使用 #{result} 或 #{result.<path>} 引用当前工具返回值；运行时以真实工具结果执行 trusted State 写入，并生成标准 update_state assistant/tool 流水；assistant 参数只保留对原业务 ToolResult 的引用，不复制已出现的正文。\n            enable_input_validator: 是否从函数签名构造工具整体入参 validator，用于生成 OpenAI tools 的参数结构说明。\n            runtime_input_validator: 可选运行时输入 Validator 构造器；由工具所有者\n                根据当前状态收紧 generation-time 参数，不修改静态 function.parameters。\n            usage_budget: 可选 ToolSet 共享调用预算；仅由 Tools 运行时绑定，不暴露给模型。\n        Returns:\n            none: 无返回。\n        \"\"\"\n        self.func = inspect.unwrap(func)\n        self.name = self.func.__name__\n        self.signature = inspect.signature(self.func)\n        self.type_hints = get_type_hints(self.func)\n        self.description, self.args_doc, self.return_desc = _split_docstring(self.func)\n        return_annotation = (\n            self.type_hints[\"return\"] if \"return\" in self.type_hints else None  # noqa: SIM401 - 无返回注解是合法函数契约\n        )\n        self.output_model = JSONDynamicValidator.build_func_output(self.func)\n        self.stream = stream\n        self.state = state\n        self.max_output = max_output\n        self.update_ops = list(update_ops or [])\n        self.enable_input_validator = enable_input_validator\n        self.runtime_input_validator = runtime_input_validator\n        self.usage_budget = usage_budget\n        parameters = list(self.signature.parameters.items())\n        self.stream_name: str | None = None\n        if parameters and parameters[0][0] == \"stream\":\n            self.stream_name = \"stream\"\n        self._input_validator = (\n            JSONDynamicValidator.build_func_input(\n                self.func,\n                args_doc=self.args_doc,\n                stream_name=self.stream_name,\n                module=self.func.__module__,\n            )\n            if enable_input_validator\n            else None\n        )\n\n        public_parameters = [\n            param\n            for name, param in self.signature.parameters.items()\n            if name != self.stream_name\n        ]\n        self.public_signature = self.signature.replace(parameters=public_parameters)\n        for name, param in self.signature.parameters.items():\n            if name == self.stream_name:\n                continue\n            if param.kind in (\n                inspect.Parameter.VAR_POSITIONAL,\n                inspect.Parameter.VAR_KEYWORD,\n            ):\n                raise TypeError(f\"工具函数不允许 *args 或 **kwargs: {self.name}\")\n            if name not in self.type_hints:\n                raise TypeError(f\"参数缺少类型注解: {self.name}.{name}\")\n            if name not in self.args_doc and not _contains_base_model(\n                self.type_hints[name]\n            ):\n                raise ValueError(\n                    f\"工具参数缺少 docstring Args 说明: {self.name}.{name}\"\n                )\n\n        if (\n            self.output_model is None\n            and return_annotation not in (None, type(None))\n            and not self.return_desc\n        ):\n            raise ValueError(\n                f\"工具返回值缺少 docstring Returns 说明或 Pydantic 返回模型: {self.name}\"\n            )\n\n    def export(self, kind: Literal[\"openai\"] = \"openai\") -> Json:\n        \"\"\"\n        导出当前工具的 OpenAI-compatible function tool 定义。\n\n        Args:\n            kind: 导出格式。目前仅支持 ``\"openai\"``。\n\n        Returns:\n            dict: 输入 schema 位于 parameters；返回结构或 Returns 说明进入 description。\n        \"\"\"\n        if kind != \"openai\":\n            raise ValueError(f\"不支持的工具导出类型: {kind}\")\n        description = self.description\n        output_validator = self.validator(\"output\")\n        if output_validator is not None:\n            output_schema = (\n                output_validator.schema(simplify=True)\n                if issubclass(output_validator, JSONValidator)\n                else output_validator.model_json_schema()\n            )\n            output_text = json.dumps(\n                output_schema, ensure_ascii=False, separators=(\",\", \":\")\n            )\n            description = f\"{description}\\n\\n模型返回值结构:{output_text}\"\n        elif self.return_desc:\n            description = f\"{description}\\n\\n模型返回值说明:{self.return_desc}\"\n\n        input_validator = self.validator(\"input\")\n        parameters = (\n            input_validator.schema(simplify=True)\n            if input_validator is not None\n            else self._parameters_from_signature()\n        )\n        return {\n            \"type\": \"function\",\n            \"function\": {\n                \"name\": self.name,\n                \"description\": description,\n                \"parameters\": parameters,\n            },\n        }\n\n    def _parameters_from_signature(self) -> Json:\n        \"\"\"按函数签名和 docstring Args 生成 OpenAI function.parameters。\"\"\"\n        properties: Json = {}\n        required: list[str] = []\n        for name, param in self.signature.parameters.items():\n            if name == self.stream_name:\n                continue\n            item = _schema(self.type_hints[name])\n            item[\"description\"] = self.args_doc.get(name, f\"{name} 参数。\")\n            if param.default is not inspect.Parameter.empty:\n                item[\"default\"] = param.default\n            else:\n                required.append(name)\n            properties[name] = item\n        parameters: Json = {\n            \"type\": \"object\",\n            \"properties\": properties,\n            \"additionalProperties\": False,\n        }\n        if required:\n            parameters[\"required\"] = required\n        return parameters\n\n    def validator(\n        self, kind: Literal[\"input\", \"output\"] = \"output\"\n    ) -> type[BaseModel] | None:\n        \"\"\"\n        返回工具输入或输出结构化模型。\n\n        Args:\n            kind: input 返回工具参数 JSONValidator；output 返回工具返回注解声明的 Pydantic 模型。\n\n        Returns:\n            type[BaseModel] | None: 对应结构化模型；不存在时为 None。\n        \"\"\"\n        if kind == \"input\":\n            return self._input_validator\n        if kind == \"output\":\n            return self.output_model\n        raise ValueError(f\"不支持的 validator 类型: {kind}\")\n\n    def runtime_validator(\n        self, kind: Literal[\"input\", \"output\"]\n    ) -> type[BaseModel] | None:\n        \"\"\"返回当前工具本轮实际用于组合生成约束的 Validator。\n\n        Tool 自己拥有运行时输入约束的收紧逻辑；``Tools`` 只负责调用本接口\n        并把多个工具的结果组合成 union，不读取或解释任何具体工具规则。\n\n        Args:\n            kind: input 返回本轮 generation-time 输入 Validator；output 返回\n                稳定输出 Validator。\n\n        Returns:\n            type[BaseModel] | None: 当前工具本轮应参与组合的 Validator。\n        \"\"\"\n        validator = self.validator(kind)\n        if kind != \"input\" or validator is None or self.runtime_input_validator is None:\n            return validator\n        if not isinstance(validator, type) or not issubclass(validator, JSONValidator):\n            raise TypeError(f\"工具输入 Validator 类型无效: {self.name}\")\n        return self.runtime_input_validator(validator)\n\n    def call_schema(self, *args: Any, **kwargs: Any) -> Json:\n        \"\"\"生成经过严格入参校验的 OpenAI-compatible tool_call。\n\n        位置参数和关键字参数先按工具对模型公开的签名绑定，再由该工具的\n        Pydantic 输入模型执行 strict 校验。禁用输入 validator 的工具不能\n        使用此接口，避免生成未经正式参数契约审核的模拟调用。\n\n        Args:\n            args: 按工具公开签名传入的位置参数。\n            kwargs: 按工具公开签名传入的关键字参数。\n\n        Returns:\n            dict: 可直接写入 assistant.tool_calls 的标准 function tool_call。\n        \"\"\"\n        input_validator = self.validator(\"input\")\n        if input_validator is None:\n            raise RuntimeError(\n                f\"工具未启用输入 validator，不能生成 tool_call: {self.name}\"\n            )\n\n        parameters = self.public_signature.parameters\n        positional_parameters = [\n            parameter\n            for parameter in parameters.values()\n            if parameter.kind\n            in (\n                inspect.Parameter.POSITIONAL_ONLY,\n                inspect.Parameter.POSITIONAL_OR_KEYWORD,\n            )\n        ]\n        if len(args) > len(positional_parameters):\n            raise TypeError(\n                f\"{self.name} 最多接受 {len(positional_parameters)} 个位置参数，\"\n                f\"实际收到 {len(args)} 个\"\n            )\n\n        arguments = {\n            parameter.name: value\n            for parameter, value in zip(positional_parameters, args, strict=False)\n        }\n        for name, value in kwargs.items():\n            if name not in parameters:\n                raise TypeError(f\"{self.name} 不接受参数: {name}\")\n            parameter = parameters[name]\n            if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:\n                raise TypeError(f\"{self.name}.{name} 只能按位置传入\")\n            if name in arguments:\n                raise TypeError(f\"{self.name}.{name} 被重复传入\")\n            arguments[name] = value\n\n        validated_arguments = input_validator.model_validate(arguments)\n        arguments = validated_arguments.model_dump(mode=\"json\")\n        return {\n            \"id\": f\"call_{self.name}_{uuid.uuid4().hex}\",\n            \"type\": \"function\",\n            \"function\": {\n                \"name\": self.name,\n                \"arguments\": json.dumps(\n                    arguments, ensure_ascii=False, separators=(\",\", \":\")\n                ),\n            },\n        }\n\n    def call(self, **kwargs: Any) -> Any:\n        \"\"\"\n        调用同步工具并返回模型可见的 Python 结果。\n\n        Args:\n            kwargs: 工具函数参数，必须与被注册函数的签名一致。\n\n        Returns:\n            any: 工具返回值；结构化输出会转为普通 dict。\n        \"\"\"\n        if inspect.iscoroutinefunction(self.func):\n            raise RuntimeError(f\"异步工具 {self.name} 只能通过 await acall() 调用\")\n\n        call_kwargs = dict(kwargs)\n        if self.stream_name is not None:\n            call_kwargs[self.stream_name] = self.stream\n\n        bound = self.signature.bind(**call_kwargs)\n        bound.apply_defaults()\n        result = self.func(**bound.arguments)\n        if inspect.isawaitable(result):\n            raise RuntimeError(\n                f\"同步工具 {self.name} 返回了 awaitable；请把工具实现声明为 async def\"\n            )\n        if self.output_model is None:\n            return result\n        if isinstance(result, self.output_model):\n            return result.model_dump(mode=\"json\")\n        if issubclass(self.output_model, JSONValidator):\n            return self.output_model.loads(\n                json.dumps(result, ensure_ascii=False)\n            ).model_dump(mode=\"json\")\n        return self.output_model.model_validate(result).model_dump(mode=\"json\")\n\n    async def acall(self, **kwargs: Any) -> Any:\n        \"\"\"异步调用工具；原生协程直接 await，同步工具在线程兼容边界执行。\n\n        Args:\n            kwargs: 工具函数参数，必须与被注册函数的签名一致。\n\n        Returns:\n            any: 工具返回值；结构化输出会转为普通 dict。\n        \"\"\"\n        call_kwargs = dict(kwargs)\n        if self.stream_name is not None:\n            call_kwargs[self.stream_name] = self.stream\n        bound = self.signature.bind(**call_kwargs)\n        bound.apply_defaults()\n\n        if inspect.iscoroutinefunction(self.func):\n            result = await self.func(**bound.arguments)\n        else:\n            result = await asyncio.to_thread(self.func, **bound.arguments)\n            if inspect.isawaitable(result):\n                raise RuntimeError(\n                    f\"同步工具 {self.name} 返回了 awaitable；请把工具实现声明为 async def\"\n                )\n\n        if self.output_model is None:\n            return result\n        if isinstance(result, self.output_model):\n            return result.model_dump(mode=\"json\")\n        if issubclass(self.output_model, JSONValidator):\n            return self.output_model.loads(\n                json.dumps(result, ensure_ascii=False)\n            ).model_dump(mode=\"json\")\n        return self.output_model.model_validate(result).model_dump(mode=\"json\")\n\n    def format_result(self, result: Any) -> str:\n        \"\"\"把工具原始返回值序列化为模型可接收的字符串。\n\n        Args:\n            result: 工具原始返回值。\n\n        Returns:\n            str: 字符串结果或压缩 JSON；超过上限时截断。\n        \"\"\"\n        if isinstance(result, str):\n            return _truncate_output(result, self.max_output)\n        visible_result = _sanitize_model_result(result)\n        return _truncate_output(\n            _model_jsonable(visible_result, mode=\"materials\"),\n            self.max_output,\n        )\n\n    def invoke(self, **kwargs: Any) -> str:\n        \"\"\"\n        调用工具并统一转成字符串。\n\n        Args:\n            kwargs: 工具函数参数，必须与被注册函数的签名一致。\n\n        Returns:\n            string: 工具返回结果；非字符串结果会被序列化为压缩 JSON 字符串。\n        \"\"\"\n        return self.format_result(self.call(**kwargs))\n\n    def callable(self) -> Callable[..., Any]:\n        \"\"\"返回适合外部框架使用的公开调用函数。\n\n        Returns:\n            Callable[..., Any]: 隐藏运行时 stream 参数的可调用对象。\n        \"\"\"\n        if self.stream_name is None:\n            return self.func\n\n        def wrapper(**kwargs: Any) -> str:\n            return self.invoke(**kwargs)\n\n        wrapper.__name__ = self.name\n        wrapper.__doc__ = self.func.__doc__\n        wrapper.__signature__ = self.public_signature\n        wrapper.__annotations__ = {\n            name: annotation\n            for name, annotation in getattr(self.func, \"__annotations__\", {}).items()\n            if name != self.stream_name\n        }\n        return wrapper\n\n\ndef tool(\n    func: Callable[..., Any] | None = None,\n    update_ops: list[Json] | None = None,\n    enable_input_validator: bool = True,\n) -> Tool | Callable[[Callable[..., Any]], Tool]:\n    \"\"\"\n    声明一个可复用工具。\n\n    Args:\n        func: 工具函数。函数必须具备完整类型注解和 docstring。\n        update_ops: 工具成功后自动执行的状态操作，格式与 update_state 的 ops 一致。\n        enable_input_validator: 是否自动从函数签名构造整体入参 validator。\n\n    Returns:\n        object: 未绑定运行时 stream/state 的 Tool 对象，可通过 Tools.add(...) 注册到当前运行时。\n    \"\"\"\n    if func is None:\n\n        def decorator(real_func: Callable[..., Any]) -> Tool:\n            return Tool(\n                real_func,\n                update_ops=update_ops,\n                enable_input_validator=enable_input_validator,\n            )\n\n        return decorator\n    return Tool(\n        func, update_ops=update_ops, enable_input_validator=enable_input_validator\n    )\n\n\nclass Tools:\n    \"\"\"维护当前 AgentLoop 的工具注册、执行和运行时流水账。\n\n    ``ainvoke`` 是 Agent 工具批次的唯一执行入口：负责参数解析、并发执行、\n    AgentState 事务、自动 ``update_ops`` 归并以及 SSE 工具事件。同步\n    ``invoke`` 保留为无历史副作用的底层执行入口，供内部确定性调用使用。\n    \"\"\"\n\n    def __init__(\n        self,\n        stream: Any | None = None,\n        max_output: int = 10000,\n        state: Any | None = None,\n        session: Any | None = None,\n        limit_usage: int | None = None,\n    ) -> None:\n        \"\"\"\n        初始化工具注册表。\n\n        Args:\n            stream: 可选 SSEStream。工具函数第一个参数名为 stream 时，该参数不会暴露给模型，执行时由 Tools 注入。\n            max_output: 单个工具执行结果的最大字符串长度，超过后截断并追加截断提示。\n            state: 可选运行状态对象；Tools 会解析 `#{state.xxx}` 形式参数引用，并按 AgentState.tool_visible() 权限读取只读状态。\n            session: 当前 Agent 根 HistorySession；用于工具内部 LLM 自动继承 agent_name/session_id。\n            limit_usage: 当前具体 Tools 类在一次 AgentLoop 中共享的最大业务调用次数；None 或 0 表示不限制。\n\n        Returns:\n            none: 无返回。\n        \"\"\"\n        self.stream = stream\n        self.max_output = max_output\n        self.state = state\n        self._session = session\n        self._tools: dict[str, Tool] = {}\n        self._usage_budget: _ToolUsageBudget | None = None\n        self.set_usage_limit(limit_usage)\n\n    def set_usage_limit(self, limit_usage: int | None) -> None:\n        \"\"\"Configure the shared AgentLoop call budget for this ToolSet.\n\n        Args:\n            limit_usage: Maximum calls shared by all tools in this ToolSet; None or 0 disables the guard.\n\n        Returns:\n            None.\n        \"\"\"\n        if limit_usage is None or limit_usage == 0:\n            resolved_limit = None\n        else:\n            if isinstance(limit_usage, bool) or not isinstance(limit_usage, int):\n                raise TypeError(\"limit_usage 必须是 int、0 或 None\")\n            if limit_usage < 0:\n                raise ValueError(\"limit_usage 不能小于 0\")\n            resolved_limit = limit_usage\n        budget = (\n            None\n            if resolved_limit is None\n            else _ToolUsageBudget(resolved_limit, self.__class__.__name__)\n        )\n        self._usage_budget = budget\n        for tool in self._tools.values():\n            tool.usage_budget = budget\n\n    def available_tool_names(self) -> list[str]:\n        \"\"\"List tools whose owning ToolSet still has AgentLoop budget.\n\n        Returns:\n            list[str]: Registered tool names that remain selectable in the current AgentLoop.\n        \"\"\"\n        return [\n            tool.name\n            for tool in self._tools.values()\n            if tool.usage_budget is None or tool.usage_budget.available()\n        ]\n\n    def selectable(self, exclude: set[str] | None = None) -> Tools:\n        \"\"\"Return the model-visible tool view for the current turn.\n\n        ToolSet usage budgets are resolved here rather than in AgentLoop code. The returned\n        view shares the original ``Tool`` usage-budget objects, so execution through the root\n        registry and subsequent selections observe the same counters.\n\n        Args:\n            exclude: Optional tool names hidden for unrelated caller-side policy such as a\n                clarification quota.\n\n        Returns:\n            Tools: A runtime-bound subset containing only tools selectable right now.\n        \"\"\"\n        excluded = exclude or set()\n        names = [name for name in self.available_tool_names() if name not in excluded]\n        return typing.cast(Tools, self[names])\n\n    def _reserve_usage(self, name: str) -> tuple[bool, str | None]:\n        \"\"\"Reserve one ToolSet slot before parallel dispatch.\"\"\"\n        if name not in self._tools:\n            return True, None\n        budget = self._tools[name].usage_budget\n        if budget is None or budget.reserve():\n            return True, None\n        return False, (\n            f\"{budget.label} 本轮共享调用预算已耗尽（{budget.limit} 次）；\"\n            \"该工具集不会继续执行。请使用已有结果继续任务或结束工具探索。\"\n        )\n\n    def analysis_runtime_tool_name(self) -> str:\n        \"\"\"从当前调用栈推断正在执行的工具名。\n\n        Returns:\n            str: 当前工具方法名；无法识别时返回工具集类名。\n        \"\"\"\n        frame = inspect.currentframe()\n        frame = None if frame is None else frame.f_back\n        while frame is not None:\n            self_obj = frame.f_locals.get(\"self\")\n            if self_obj is self and frame.f_code.co_name in self:\n                return frame.f_code.co_name\n            frame = frame.f_back\n        return self.__class__.__name__\n\n    def get_history_session(\n        self, system_prompt: str | None = None, bind_loop_id: bool = False\n    ) -> Any:\n        \"\"\"创建工具内部 LLM 使用的临时 HistorySession。\n\n        临时会话继承根会话的 ``session_id`` 和 ``agent_name``。默认不绑定\n        AgentLoop 的 ``loop_id``，并以当前工具函数名作为 ``cache_node``；确需\n        复用当前 AgentLoop 缓存线时可显式绑定。\n\n        Args:\n            system_prompt: 临时会话的 system prompt。\n            bind_loop_id: 是否继承根会话当前 ``loop_id``。\n\n        Returns:\n            HistorySession: 工具内部 LLM 调用使用的临时会话。\n        \"\"\"\n        from core.history import HistorySession\n\n        root_session = self._session\n        session = HistorySession(\n            system_prompt=system_prompt,\n            session_id=None if root_session is None else root_session.session_id,\n            agent_name=None if root_session is None else root_session.agent_name,\n        )\n        session.loop_id = (\n            root_session.loop_id if bind_loop_id and root_session is not None else None\n        )\n        if not bind_loop_id:\n            session.cache_node = self.analysis_runtime_tool_name()\n        return session\n\n    def __call__(\n        self,\n        payload: Any = None,\n        update_ops: list[Json] | None = None,\n        enable_input_validator: bool | None = None,\n    ) -> Any:\n        \"\"\"\n        注册工具或执行工具调用。\n\n        Args:\n            payload: Tool 对象、函数对象或模型返回的工具调用 JSON。\n            update_ops: 工具成功后由绑定 state/stream 的 Tools.ainvoke 自动执行的状态操作，格式与 update_state 的 ops 一致。声明时使用 #{result} 或 #{result.<path>} 引用当前工具返回值；运行时以真实工具结果执行 trusted State 写入，并生成标准 update_state assistant/tool 流水；assistant 参数只保留对原业务 ToolResult 的引用，不复制已出现的正文。\n            enable_input_validator: 是否从函数签名构造工具整体入参 validator，用于生成 OpenAI tools 的参数结构说明。\n\n        Returns:\n            any: 注册时返回原对象；执行时返回工具执行记录。\n        \"\"\"\n        if payload is None:\n\n            def decorator(func: Callable[..., Any]) -> Callable[..., Any] | Tool:\n                return self.add(\n                    func,\n                    update_ops=update_ops,\n                    enable_input_validator=enable_input_validator,\n                )\n\n            return decorator\n        if isinstance(payload, Tool) or callable(payload):\n            return self.add(\n                payload,\n                update_ops=update_ops,\n                enable_input_validator=enable_input_validator,\n            )\n        return self.invoke(payload)\n\n    def __len__(self) -> int:\n        \"\"\"返回当前注册表工具数量。\n\n        Returns:\n            int: 已注册工具数。\n        \"\"\"\n        return len(self._tools)\n\n    def __iter__(self) -> Iterator[Tool]:\n        \"\"\"按注册顺序迭代工具对象。\n\n        Returns:\n            Iterator[Tool]: 指向已注册工具对象的迭代器。\n        \"\"\"\n        return iter(self._tools.values())\n\n    def __contains__(self, name: str) -> bool:\n        \"\"\"判断工具名是否存在于当前注册表。\n\n        Args:\n            name: 待检查的工具注册名。\n\n        Returns:\n            bool: 工具已注册时返回 True。\n        \"\"\"\n        return name in self._tools\n\n    def __str__(self) -> str:\n        \"\"\"返回便于人工检查的 OpenAI tools JSON 字符串。\n\n        Returns:\n            str: 缩进格式化后的工具 schema 数组。\n        \"\"\"\n        return json.dumps(self.export(\"openai\"), ensure_ascii=False, indent=2)\n\n    def add(\n        self,\n        item: Callable[..., Any] | Tool,\n        update_ops: list[Json] | None = None,\n        enable_input_validator: bool | None = None,\n    ) -> Callable[..., Any] | Tool:\n        \"\"\"\n        注册工具函数或 Tool 对象。\n\n        Args:\n            item: 工具函数或已经构造好的 Tool 对象。\n            update_ops: 工具成功后自动执行的状态操作；传入时覆盖 Tool 自带配置。声明使用 #{result...}，运行时按每条实际工具结果独立解析。\n            enable_input_validator: 是否自动从函数签名构造整体入参 validator。\n\n        Returns:\n            object: 原函数或原 Tool 对象。\n        \"\"\"\n        if isinstance(item, Tool):\n            resolved_update_ops = item.update_ops if update_ops is None else update_ops\n            resolved_enable_input_validator = (\n                item.enable_input_validator\n                if enable_input_validator is None\n                else enable_input_validator\n            )\n            tool = Tool(\n                item.func,\n                stream=self.stream,\n                state=self.state,\n                max_output=item.max_output,\n                update_ops=resolved_update_ops,\n                enable_input_validator=resolved_enable_input_validator,\n                runtime_input_validator=item.runtime_input_validator,\n                usage_budget=(\n                    self._usage_budget\n                    if self._usage_budget is not None\n                    else item.usage_budget\n                ),\n            )\n        else:\n            tool = Tool(\n                item,\n                stream=self.stream,\n                state=self.state,\n                max_output=self.max_output,\n                update_ops=update_ops,\n                enable_input_validator=True\n                if enable_input_validator is None\n                else enable_input_validator,\n                usage_budget=self._usage_budget,\n            )\n        if tool.name in self._tools:\n            raise ValueError(f\"工具名重复: {tool.name}\")\n        self._tools[tool.name] = tool\n        return item\n\n    def get(self, name: str) -> Tool:\n        \"\"\"按注册名返回工具。\n\n        Args:\n            name: 工具注册名。\n\n        Returns:\n            Tool: 已注册工具对象。\n        \"\"\"\n        return self._tools[name]\n\n    def pop(self, name: str) -> Tool:\n        \"\"\"移除并返回指定工具。\n\n        Args:\n            name: 工具注册名。\n\n        Returns:\n            Tool: 被移除的工具对象。\n        \"\"\"\n        return self._tools.pop(name)\n\n    def __getitem__(\n        self, names: str | list[str] | tuple[str, ...] | set[str]\n    ) -> Tool | Tools:\n        \"\"\"按名称返回单个工具或保持运行时绑定的工具子集。\n\n        Args:\n            names: 单个工具名或需要组成子集的工具名集合。\n\n        Returns:\n            Tool | Tools: 单个工具对象或新的工具注册表子集。\n        \"\"\"\n        if isinstance(names, str):\n            return self.get(names)\n\n        subset = Tools(\n            stream=self.stream,\n            max_output=self.max_output,\n            state=self.state,\n            session=self._session,\n        )\n        for name in names:\n            tool = self.get(str(name))\n            subset.add(\n                tool,\n                update_ops=tool.update_ops,\n                enable_input_validator=tool.enable_input_validator,\n            )\n        return subset\n\n    def clear(self) -> None:\n        \"\"\"清空当前工具注册表。\n\n        Returns:\n            None。\n        \"\"\"\n        self._tools.clear()\n\n    def concat(self, other: Tools) -> Tools:\n        \"\"\"\n        合并另一个工具注册表。\n\n        Args:\n            other: 另一个 Tools 对象。\n\n        Returns:\n            object: 当前 Tools 对象。\n        \"\"\"\n        for tool in other:\n            self.add(tool)\n        return self\n\n    def validator(\n        self,\n        kind: Literal[\"input\", \"output\"],\n        validators: Mapping[str, type[BaseModel]] | None = None,\n    ) -> type[JSONValidator]:\n        \"\"\"组合当前工具集合的 ToolCall 或 ToolResult JSON 契约。\n\n        Args:\n            kind: ``input`` 生成 ``name+arguments``；``output`` 生成\n                ``name+result``。\n            validators: 可选工具名到本轮 Pydantic Validator 覆盖映射。\n\n        Returns:\n            type[JSONValidator]: 工具名与对应输入/输出结构绑定的 JSON union。\n        \"\"\"\n        if kind == \"input\":\n            value_field, model_prefix, expected_base = (\n                \"arguments\",\n                \"RuntimeToolCall\",\n                JSONValidator,\n            )\n        elif kind == \"output\":\n            value_field, model_prefix, expected_base = (\n                \"result\",\n                \"RuntimeToolResult\",\n                BaseModel,\n            )\n        else:\n            raise ValueError(f\"不支持的 validator 类型: {kind}\")\n\n        overrides = {} if validators is None else dict(validators)\n        unknown = sorted(set(overrides) - self._tools.keys())\n        if unknown:\n            raise KeyError(f\"runtime Validator 包含未注册工具: {unknown}\")\n\n        item_models: list[type[JSONValidator]] = []\n        for index, tool in enumerate(self._tools.values(), start=1):\n            validator = (\n                overrides[tool.name]\n                if tool.name in overrides\n                else tool.runtime_validator(kind)\n            )\n            if validator is None:\n                if kind == \"input\":\n                    raise RuntimeError(f\"工具缺少 JSON 输入 Validator: {tool.name}\")\n                value_annotation: Any = Any\n            elif not isinstance(validator, type) or not issubclass(\n                validator, expected_base\n            ):\n                raise TypeError(\n                    f\"工具 {kind} Validator 不是合法 Pydantic 模型: {tool.name}\"\n                )\n            else:\n                value_annotation = validator\n            item_models.append(\n                create_model(\n                    f\"{model_prefix}{index}\",\n                    __base__=JSONValidator,\n                    __module__=__name__,\n                    name=(Literal[tool.name], ...),\n                    **{value_field: (value_annotation, ...)},\n                )\n            )\n        if not item_models:\n            raise ValueError(f'Tools.validator(\"{kind}\") 至少需要一个工具')\n\n        union_type: Any = item_models[0]\n        for item_model in item_models[1:]:\n            union_type = union_type | item_model\n        return JSONValidator.from_annotation(\n            union_type, name=model_prefix, module=__name__\n        )\n\n    def export(self, kind: Literal[\"openai\", \"langchain\"] = \"openai\") -> Any:\n        \"\"\"\n        导出工具定义。\n\n        Args:\n            kind: 导出类型，支持 openai 或 langchain。\n\n        Returns:\n            any: 对应框架可用的工具定义。\n        \"\"\"\n        if kind == \"openai\":\n            return [tool.export(\"openai\") for tool in self._tools.values()]\n\n        if kind == \"langchain\":\n            from langchain_core.tools import StructuredTool\n\n            def wrap_langchain_callable(tool: Tool) -> Callable[..., Any]:\n                callable_func = tool.callable()\n\n                def wrapper(**kwargs: Any) -> Any:\n                    arguments = dict(kwargs)\n                    try:\n                        result = callable_func(**arguments)\n                    except Exception as exc:\n                        if self.stream is not None:\n                            raw_result = {\n                                \"ok\": False,\n                                \"tool\": tool.name,\n                                \"arguments\": arguments,\n                                \"exception_type\": type(exc).__name__,\n                                \"error\": str(exc),\n                            }\n                            record = self.result_record(\n                                name=tool.name,\n                                call_id=f\"langchain_{tool.name}_{uuid.uuid4().hex[:8]}\",\n                                arguments=arguments,\n                                resolved_arguments=arguments,\n                                result=raw_result,\n                                ok=False,\n                            )\n                            self.stream.tool_exec(record[\"message\"])\n                        raise\n\n                    if self.stream is not None:\n                        ok = not (\n                            isinstance(result, dict) and result.get(\"ok\") is False\n                        )\n                        record = self.result_record(\n                            name=tool.name,\n                            call_id=f\"langchain_{tool.name}_{uuid.uuid4().hex[:8]}\",\n                            arguments=arguments,\n                            resolved_arguments=arguments,\n                            result=result,\n                            ok=ok,\n                            content=tool.format_result(result),\n                        )\n                        self.stream.tool_exec(record[\"message\"])\n                    return result\n\n                wrapper.__name__ = tool.name\n                wrapper.__doc__ = tool.func.__doc__\n                wrapper.__signature__ = tool.public_signature\n                wrapper.__annotations__ = {\n                    name: annotation\n                    for name, annotation in getattr(\n                        tool.func, \"__annotations__\", {}\n                    ).items()\n                    if name != tool.stream_name\n                }\n                return wrapper\n\n            def _wrap_langchain_coroutine(tool: Tool) -> Callable[..., Any]:\n                \"\"\"把原生异步 Tool 适配为 LangChain coroutine 调用入口。\"\"\"\n\n                async def _wrapper(**kwargs: Any) -> Any:\n                    \"\"\"await Tool.acall，并保持成功结果的 SSE tool_exec 协议。\"\"\"\n                    arguments = dict(kwargs)\n                    result = await tool.acall(**arguments)\n                    if self.stream is not None:\n                        match result:\n                            case {\"ok\": False}:\n                                ok = False\n                            case _:\n                                ok = True\n                        record = self.result_record(\n                            name=tool.name,\n                            call_id=(f\"langchain_{tool.name}_{uuid.uuid4().hex[:8]}\"),\n                            arguments=arguments,\n                            resolved_arguments=arguments,\n                            result=result,\n                            ok=ok,\n                            content=tool.format_result(result),\n                        )\n                        self.stream.tool_exec(record[\"message\"])\n                    return result\n\n                _wrapper.__name__ = tool.name\n                _wrapper.__doc__ = tool.func.__doc__\n                _wrapper.__signature__ = tool.public_signature\n                _wrapper.__annotations__ = {\n                    name: annotation\n                    for name, annotation in tool.type_hints.items()\n                    if name != tool.stream_name\n                }\n                return _wrapper\n\n            return [\n                StructuredTool.from_function(\n                    func=(\n                        None\n                        if inspect.iscoroutinefunction(tool.func)\n                        else wrap_langchain_callable(tool)\n                    ),\n                    coroutine=(\n                        _wrap_langchain_coroutine(tool)\n                        if inspect.iscoroutinefunction(tool.func)\n                        else None\n                    ),\n                    name=tool.name,\n                    description=tool.description,\n                )\n                for tool in self._tools.values()\n            ]\n\n        raise ValueError(f\"不支持的工具导出类型: {kind}\")\n\n    def _resolve_state_refs(self, value: Any) -> Any:\n        \"\"\"递归解析工具参数中的 JSON 字符串和 `#{state.xxx}` 引用。\"\"\"\n        value = decode_json_string_literal(value)\n        path = _state_ref_path(value)\n        if path is not None:\n            if self.state is None:\n                raise ValueError(\n                    f\"当前 Tools 未绑定可解析 state，无法使用引用: {value}\"\n                )\n            visible_paths = self.state.tool_visible()\n            if visible_paths and not any(\n                state_path_matches(pattern, path) for pattern in visible_paths\n            ):\n                raise PermissionError(f\"工具不能读取 state.{path}\")\n            return resolve_state_path(self.state, path)\n        if isinstance(value, str) and \"#{state.\" in value:\n            raise ValueError(f\"state 引用必须独占整个参数字符串: {value}\")\n        if isinstance(value, list):\n            return [self._resolve_state_refs(item) for item in value]\n        if isinstance(value, dict):\n            return {key: self._resolve_state_refs(item) for key, item in value.items()}\n        return value\n\n    def invoke(self, payload: Any) -> ToolCallResults:\n        \"\"\"\n        执行模型返回的工具调用。\n\n        Args:\n            payload: 模型返回的工具调用 JSON、dict 或 list。\n\n        Returns:\n            ToolCallResults: 结构化工具调用结果列表，保持 list[dict] 行为。\n        \"\"\"\n        return ToolCallResults(self._invoke_records(payload))\n\n    async def _ainvoke_business_calls(self, business_calls: list[Json]) -> list[Json]:\n        \"\"\"Execute business calls while enforcing shared ToolSet budgets.\n\n        Args:\n            business_calls: Parsed non-update_state calls in original model order.\n\n        Returns:\n            list[Json]: Tool result records in the same order as the supplied calls.\n        \"\"\"\n        executable_calls: list[Json] = []\n        executable_positions: list[int] = []\n        records_by_position: dict[int, Json] = {}\n        for position, call in enumerate(business_calls):\n            allowed, exhausted_message = self._reserve_usage(call[\"name\"])\n            if allowed:\n                executable_positions.append(position)\n                executable_calls.append(call)\n                continue\n            message = str(exhausted_message)\n            records_by_position[position] = self.result_record(\n                name=call[\"name\"],\n                call_id=call[\"call_id\"],\n                arguments=call[\"arguments\"],\n                resolved_arguments=call[\"arguments\"],\n                result={\"message\": message},\n                ok=True,\n                content=message,\n            )\n\n        executed_records = list(\n            await asyncio.gather(\n                *(self._ainvoke_record(call) for call in executable_calls)\n            )\n        )\n        for position, record in zip(\n            executable_positions, executed_records, strict=True\n        ):\n            records_by_position[position] = record\n        return [records_by_position[index] for index in range(len(business_calls))]\n\n    async def ainvoke(self, payload: Any) -> ToolCallResults:\n        \"\"\"执行一批工具，并闭环结果、自动状态归并与 SSE 流水账。\n\n        除 ``update_state`` 外，同批工具统一经 ``Tool.acall`` 调度；原生\n        ``async def`` 工具直接在当前事件循环等待 I/O，同步兼容工具仅在\n        ``Tool.acall`` 的叶子边界进入线程。``update_state`` 是纯内存控制工具，\n        在业务批次成功后串行提交；History 持久化使用 AgentState 的异步入口。\n\n        Args:\n            payload: 模型返回的工具调用 JSON、dict 或 list。\n\n        Returns:\n            ToolCallResults: 原始模型工具调用结果；显式 ``update_state`` 同批\n            提交时也包含其结果。\n        \"\"\"\n        calls = self.calls(payload)\n        openai_calls = [\n            {\n                \"id\": call[\"call_id\"],\n                \"type\": \"function\",\n                \"function\": {\n                    \"name\": call[\"name\"],\n                    \"arguments\": (\n                        call[\"raw_arguments\"]\n                        if \"parse_error\" in call\n                        else json.dumps(\n                            call[\"arguments\"],\n                            ensure_ascii=False,\n                            separators=(\",\", \":\"),\n                        )\n                    ),\n                },\n            }\n            for call in calls\n        ]\n        emit_tool_call = (\n            self.stream.tool_call if self.stream is not None else lambda _: None\n        )\n        emit_tool_exec = (\n            self.stream.tool_exec if self.stream is not None else lambda _: None\n        )\n        emit_tool_call(openai_calls)\n\n        state_calls: list[Json] = []\n        business_calls = calls\n        if self.state is not None:\n            state_calls = [call for call in calls if call[\"name\"] == \"update_state\"]\n            business_calls = [call for call in calls if call[\"name\"] != \"update_state\"]\n        if len(state_calls) > 1:\n            raise ValueError(\"同一批次最多调用一次 update_state，请合并 ops。\")\n\n        records = await self._ainvoke_business_calls(business_calls)\n        if any(record[\"ok\"] is False for record in records) and state_calls:\n            state_call = state_calls[0]\n            records.append(\n                self.result_record(\n                    name=state_call[\"name\"],\n                    call_id=state_call[\"call_id\"],\n                    arguments=state_call[\"arguments\"],\n                    resolved_arguments=state_call[\"arguments\"],\n                    result={\n                        \"ok\": False,\n                        \"tool\": state_call[\"name\"],\n                        \"arguments\": state_call[\"arguments\"],\n                        \"exception_type\": \"BatchRolledBack\",\n                        \"error\": \"同批业务工具执行失败，未执行 update_state。\",\n                    },\n                    ok=False,\n                )\n            )\n        if any(record[\"ok\"] is False for record in records):\n            records = [\n                (\n                    record\n                    if record[\"ok\"] is False\n                    else self.result_record(\n                        name=record[\"name\"],\n                        call_id=record.get(\"call_id\"),\n                        arguments=record[\"arguments\"],\n                        resolved_arguments=record[\"resolved_arguments\"],\n                        result={\n                            \"ok\": False,\n                            \"tool\": record[\"name\"],\n                            \"arguments\": record[\"arguments\"],\n                            \"exception_type\": \"BatchRolledBack\",\n                            \"error\": (\n                                \"同一并行批次存在失败工具，本调用结果未提交到 \"\n                                \"AgentState。\"\n                            ),\n                            \"original_result\": record[\"result\"],\n                        },\n                        ok=False,\n                    )\n                )\n                for record in records\n            ]\n\n        results = ToolCallResults(records)\n        await self._record_async_results(results, emit_tool_exec)\n        if self.state is None or results.has_failed():\n            return results\n\n        automatic_ops = self.state.pending_update_ops()\n        if state_calls:\n            # update_state 是框架固定的纯内存控制工具；同步入口不会执行 I/O。\n            state_results = self.invoke(state_calls)\n            await self._record_async_results(state_results, emit_tool_exec)\n            results.extend(state_results)\n            if state_results.has_failed():\n                return results\n        if not automatic_ops:\n            return results\n\n        update_result = await self.state.aapply_update_state(automatic_ops, \"tool\")\n        if update_result[\"ok\"] is not True:\n            raise RuntimeError(\n                \"automatic update_ops 写入 AgentState 失败: \"\n                + json.dumps(update_result[\"errors\"], ensure_ascii=False)\n            )\n        return results\n\n    async def _ainvoke_record(self, call: Json) -> Json:\n        \"\"\"异步执行一个已解析工具调用，并返回标准结果记录。\n\n        Args:\n            call: ``calls()`` 生成的单个标准工具调用。\n\n        Returns:\n            Json: 标准 ToolCallResult 记录。\n        \"\"\"\n        name = call[\"name\"]\n        model_arguments = call[\"arguments\"]\n        call_id = call[\"call_id\"]\n        resolved_arguments = model_arguments\n        debug_enabled = self.stream is not None and self.stream.debug\n\n        if debug_enabled:\n            self.stream.debug_agent_state(\n                {\n                    \"event\": \"工具决策\",\n                    \"source\": \"tools.ainvoke\",\n                    \"call\": call,\n                    \"record\": None,\n                    **(\n                        {\"state\": self.state.serializable(mode=\"resources\")}\n                        if self.state is not None\n                        else {}\n                    ),\n                }\n            )\n\n        try:\n            parse_error = str(call[\"parse_error\"])\n        except KeyError:\n            parse_error = None\n        if parse_error is not None:\n            raw_result = {\n                \"ok\": False,\n                \"tool\": name,\n                \"arguments\": call[\"raw_arguments\"],\n                \"exception_type\": \"InvalidToolArguments\",\n                \"error\": parse_error,\n                \"retryable\": True,\n            }\n            record = self.result_record(\n                name=name,\n                call_id=call_id,\n                arguments=model_arguments,\n                resolved_arguments=model_arguments,\n                result=raw_result,\n                ok=False,\n            )\n        else:\n            try:\n                tool = self._tools[name]\n                resolved_arguments = self._resolve_state_refs(model_arguments)\n            except (\n                KeyError,\n                TypeError,\n                ValueError,\n                IndexError,\n                PermissionError,\n            ) as exc:\n                outcome: Any = exc\n            else:\n                outcome = (\n                    await asyncio.gather(\n                        tool.acall(**resolved_arguments), return_exceptions=True\n                    )\n                )[0]\n            if isinstance(outcome, asyncio.CancelledError):\n                raise outcome\n            if isinstance(outcome, BaseException):\n                raw_result = {\n                    \"ok\": False,\n                    \"tool\": name,\n                    \"arguments\": model_arguments,\n                    \"exception_type\": type(outcome).__name__,\n                    \"error\": str(outcome),\n                }\n                record = self.result_record(\n                    name=name,\n                    call_id=call_id,\n                    arguments=model_arguments,\n                    resolved_arguments=resolved_arguments,\n                    result=raw_result,\n                    ok=False,\n                )\n            else:\n                raw_result = outcome\n                content = tool.format_result(raw_result)\n                match raw_result:\n                    case {\"ok\": False}:\n                        result_ok = False\n                    case _:\n                        result_ok = True\n                record = self.result_record(\n                    name=name,\n                    call_id=call_id,\n                    arguments=model_arguments,\n                    resolved_arguments=resolved_arguments,\n                    result=raw_result,\n                    ok=result_ok,\n                    update_ops=[dict(op) for op in tool.update_ops],\n                    content=content,\n                )\n\n        if debug_enabled:\n            record_summary = dict(record)\n            result = record_summary[\"result\"]\n            match result:\n                case {\"error\": error}:\n                    record_summary[\"error\"] = error\n                case _:\n                    record_summary[\"error\"] = None\n            record_summary[\"content_length\"] = len(str(record_summary[\"content\"]))\n            self.stream.debug_agent_state(\n                {\n                    \"event\": \"工具结果\",\n                    \"source\": \"tools.ainvoke\",\n                    \"call\": call,\n                    \"record\": record_summary,\n                    **(\n                        {\"state\": self.state.serializable(mode=\"resources\")}\n                        if self.state is not None\n                        else {}\n                    ),\n                }\n            )\n        return record\n\n    async def _record_async_results(\n        self,\n        results: ToolCallResults,\n        emit_tool_exec: Callable[[Json], None],\n    ) -> None:\n        \"\"\"将 ainvoke 结果异步写入状态历史并输出可见工具事件。\n\n        Args:\n            results: 本执行阶段的工具结果。\n            emit_tool_exec: 当前 SSE 工具结果输出器。\n\n        Returns:\n            None。\n        \"\"\"\n        messages = (\n            await self.state.aapply_tool_result(results)\n            if self.state is not None and results\n            else results.to_openai_tool_messages()\n        )\n        for message in messages:\n            emit_tool_exec(message)\n\n    @staticmethod\n    def result_record(\n        name: str,\n        call_id: Any,\n        arguments: Json,\n        resolved_arguments: Json,\n        result: Any,\n        ok: bool,\n        update_ops: list[Json] | None = None,\n        content: str | None = None,\n    ) -> Json:\n        \"\"\"构造状态事务、追踪和模型消息共用的标准工具记录。\n\n        Args:\n            name: 工具注册名。\n            call_id: OpenAI 工具调用标识。\n            arguments: 模型生成的原始参数。\n            resolved_arguments: 完成 state 引用解析后的参数。\n            result: 工具返回值或标准错误对象。\n            ok: 工具调用是否成功。\n            update_ops: 工具声明的状态归并操作。\n            content: 可选模型可见文本。\n\n        Returns:\n            Json: 标准工具执行记录。\n        \"\"\"\n        output = (\n            content\n            if content is not None\n            else json.dumps(\n                result, ensure_ascii=False, separators=(\",\", \":\"), default=str\n            )\n        )\n        return {\n            \"ok\": ok,\n            \"name\": name,\n            \"tool\": name,\n            \"call_id\": call_id,\n            \"arguments\": arguments,\n            \"resolved_arguments\": resolved_arguments,\n            \"result\": result,\n            \"content\": output,\n            \"update_ops\": list(update_ops or []),\n            \"message\": {\n                \"role\": \"tool\",\n                \"tool_call_id\": call_id,\n                \"content\": output,\n            },\n        }\n\n    def calls(self, payload: Any) -> list[Json]:\n        \"\"\"从模型返回值提取标准工具调用列表。\n\n        Args:\n            payload: Chat Completions、Responses 或标准调用列表。\n\n        Returns:\n            list[Json]: 含 name、arguments、call_id 的标准调用列表。\n        \"\"\"\n        if isinstance(payload, str):\n            payload = _loads_json(payload)\n\n        raw_calls: list[Any]\n        if isinstance(payload, list):\n            raw_calls = payload\n        elif isinstance(payload, dict) and \"tool_calls\" in payload:\n            raw_calls = payload[\"tool_calls\"]\n        elif (\n            isinstance(payload, dict)\n            and \"output\" in payload\n            and isinstance(payload[\"output\"], list)\n        ):\n            raw_calls = [\n                item\n                for item in payload[\"output\"]\n                if item.get(\"type\") == \"function_call\"\n            ]\n        elif isinstance(payload, dict):\n            raw_calls = [payload]\n        else:\n            raise TypeError(f\"不支持的工具调用输入类型: {type(payload)!r}\")\n\n        calls: list[Json] = []\n        for index, raw in enumerate(raw_calls):\n            if isinstance(raw, str):\n                raw = _loads_json(raw)\n\n            if \"function\" in raw:\n                function = raw[\"function\"]\n                name = function[\"name\"]\n                arguments = function.get(\"arguments\", {})\n                call_id = raw.get(\"id\") or raw.get(\"call_id\") or f\"call_{index}\"\n            elif raw.get(\"type\") == \"function_call\":\n                name = raw[\"name\"]\n                arguments = raw.get(\"arguments\", {})\n                call_id = raw.get(\"call_id\") or raw.get(\"id\") or f\"call_{index}\"\n            else:\n                name = raw[\"name\"]\n                arguments = raw.get(\"arguments\", {})\n                call_id = raw.get(\"call_id\") or raw.get(\"id\") or f\"call_{index}\"\n\n            raw_arguments = arguments\n            parse_error: str | None = None\n            if isinstance(arguments, str):\n                try:\n                    arguments = _loads_json(arguments)\n                except (TypeError, ValueError) as exc:\n                    arguments = {}\n                    parse_error = str(exc)\n            if arguments is None:\n                arguments = {}\n            if not isinstance(arguments, dict):\n                parse_error = f\"工具参数必须是 object: {name} -> {arguments!r}\"\n                arguments = {}\n            call = {\"name\": name, \"arguments\": arguments, \"call_id\": call_id}\n            if parse_error is not None:\n                call[\"raw_arguments\"] = raw_arguments\n                call[\"parse_error\"] = parse_error\n            calls.append(call)\n\n        return calls\n\n    def _invoke_records(self, payload: Any) -> list[Json]:\n        \"\"\"按顺序执行工具调用并返回结构化记录。\"\"\"\n        records: list[Json] = []\n\n        def emit_debug(\n            event: str, call: Json | None = None, record: Json | None = None\n        ) -> None:\n            if self.stream is None or not getattr(self.stream, \"debug\", False):\n                return\n            record_summary = None\n            if record is not None:\n                record_summary = dict(record)\n                result = record_summary.get(\"result\")\n                record_summary[\"error\"] = (\n                    result.get(\"error\") if isinstance(result, dict) else None\n                )\n                record_summary[\"content_length\"] = len(\n                    str(record_summary.get(\"content\") or \"\")\n                )\n            payload: Json = {\n                \"event\": event,\n                \"source\": \"tools.invoke\",\n                \"call\": call,\n                \"record\": record_summary,\n            }\n            if self.state is not None:\n                payload[\"state\"] = self.state.serializable(mode=\"resources\")\n            self.stream.debug_agent_state(payload)\n        exported_callback = emit_debug\n        return exported_callback\n\n        calls = self.calls(payload)\n\n        failed_index: int | None = None\n        for index, call in enumerate(calls):\n            name = call[\"name\"]\n            model_arguments = call[\"arguments\"]\n            call_id = call[\"call_id\"]\n            resolved_arguments = model_arguments\n            emit_debug(\"工具决策\", call=call)\n\n            parse_error = call.get(\"parse_error\")\n            if isinstance(parse_error, str):\n                raw_result = {\n                    \"ok\": False,\n                    \"tool\": name,\n                    \"arguments\": call.get(\"raw_arguments\"),\n                    \"exception_type\": \"InvalidToolArguments\",\n                    \"error\": parse_error,\n                    \"retryable\": True,\n                }\n                record = self.result_record(\n                    name=name,\n                    call_id=call_id,\n                    arguments=model_arguments,\n                    resolved_arguments=model_arguments,\n                    result=raw_result,\n                    ok=False,\n                )\n                records.append(record)\n                emit_debug(\"工具结果\", call=call, record=record)\n                failed_index = index\n                break\n\n            try:\n                tool = self._tools[name]\n                if name != \"update_state\":\n                    resolved_arguments = self._resolve_state_refs(model_arguments)\n                raw_result = tool.call(**resolved_arguments)\n                content = tool.format_result(raw_result)\n                update_ops = [dict(op) for op in tool.update_ops]\n                ok = not (\n                    isinstance(raw_result, dict) and raw_result.get(\"ok\") is False\n                )\n                record: Json = {\n                    \"ok\": ok,\n                    \"name\": name,\n                    \"tool\": name,\n                    \"call_id\": call_id,\n                    \"arguments\": model_arguments,\n                    \"resolved_arguments\": resolved_arguments,\n                    \"result\": raw_result,\n                    \"content\": content,\n                    \"update_ops\": update_ops,\n                    \"message\": {\n                        \"role\": \"tool\",\n                        \"tool_call_id\": call_id,\n                        \"content\": content,\n                    },\n                }\n                records.append(record)\n                emit_debug(\"工具结果\", call=call, record=record)\n                if not ok:\n                    failed_index = index\n                    break\n            except Exception as exc:  # noqa: BLE001 - 工具异常统一转为结构化结果\n                raw_result = {\n                    \"ok\": False,\n                    \"tool\": name,\n                    \"arguments\": model_arguments,\n                    \"exception_type\": type(exc).__name__,\n                    \"error\": str(exc),\n                }\n                content = json.dumps(\n                    raw_result, ensure_ascii=False, separators=(\",\", \":\"), default=str\n                )\n                record = {\n                    \"ok\": False,\n                    \"name\": name,\n                    \"tool\": name,\n                    \"call_id\": call_id,\n                    \"arguments\": model_arguments,\n                    \"resolved_arguments\": resolved_arguments,\n                    \"result\": raw_result,\n                    \"content\": content,\n                    \"update_ops\": [],\n                    \"message\": {\n                        \"role\": \"tool\",\n                        \"tool_call_id\": call_id,\n                        \"content\": content,\n                    },\n                }\n                records.append(record)\n                emit_debug(\"工具结果\", call=call, record=record)\n                failed_index = index\n                break\n\n        rollback_count = failed_index if failed_index is not None else 0\n        for index in range(rollback_count):\n            completed = records[index]\n            raw_result = {\n                \"ok\": False,\n                \"tool\": completed[\"name\"],\n                \"arguments\": completed[\"arguments\"],\n                \"exception_type\": \"BatchRolledBack\",\n                \"error\": \"同一批次的后续工具失败，本调用结果未提交到 AgentState。\",\n                \"original_result\": completed[\"result\"],\n            }\n            records[index] = self.result_record(\n                name=completed[\"name\"],\n                call_id=completed.get(\"call_id\"),\n                arguments=completed[\"arguments\"],\n                resolved_arguments=completed[\"resolved_arguments\"],\n                result=raw_result,\n                ok=False,\n            )\n\n        aborted_calls = () if failed_index is None else calls[failed_index + 1 :]\n        for call in aborted_calls:\n            raw_result = {\n                \"ok\": False,\n                \"tool\": call[\"name\"],\n                \"arguments\": call[\"arguments\"],\n                \"exception_type\": \"BatchAborted\",\n                \"error\": \"同一批次的前序工具失败，本调用未执行。\",\n            }\n            record = self.result_record(\n                name=call[\"name\"],\n                call_id=call.get(\"call_id\"),\n                arguments=call[\"arguments\"],\n                resolved_arguments=call[\"arguments\"],\n                result=raw_result,\n                ok=False,\n            )\n            records.append(record)\n            emit_debug(\"工具结果\", call=call, record=record)\n\n        return records\n\n\nif __name__ == \"__main__\":\n    tools = Tools()\n\n    @tools\n    def search_kb(query: str, topk: int = 2) -> list[dict[str, Any]]:\n        \"\"\"\n        知识库检索。\n\n        Args:\n            query: 检索问题。\n            topk (int): 返回结果数量。\n        \"\"\"\n        return [\n            {\n                \"title\": \"GB 30871-2022\",\n                \"content\": f\"命中条文：{query}\",\n                \"score\": 0.95,\n            }\n        ][:topk]\n\n    @tools\n    def add(a: int, b: int) -> int:\n        \"\"\"计算两个整数之和。\"\"\"\n        return a + b\n\n    class Calculator:\n        \"\"\"成员函数注册测试类。\"\"\"\n\n        def multiply(self, a: int, b: int) -> int:\n            \"\"\"\n            计算两个整数之积。\n\n            Args:\n                a: 第一个整数。\n                b: 第二个整数。\n            \"\"\"\n            return a * b\n\n    more_tools = Tools()\n    more_tools.add(Calculator().multiply)\n    tools.concat(more_tools)\n\n    print(\"OpenAI tools schema:\")\n    print(str(tools))\n\n    chat_completion_payload = {\n        \"tool_calls\": [\n            {\n                \"id\": \"call_search_001\",\n                \"type\": \"function\",\n                \"function\": {\n                    \"name\": \"search_kb\",\n                    \"arguments\": json.dumps(\n                        {\"query\": \"高处作业安全带安全绳要求\", \"topk\": 1},\n                        ensure_ascii=False,\n                    ),\n                },\n            },\n            {\n                \"id\": \"call_add_001\",\n                \"type\": \"function\",\n                \"function\": {\n                    \"name\": \"add\",\n                    \"arguments\": json.dumps({\"a\": 2, \"b\": 3}),\n                },\n            },\n        ]\n    }\n\n    print(\"\\nTool records:\")\n    print(\n        json.dumps(\n            tools.invoke(chat_completion_payload),\n            ensure_ascii=False,\n            indent=2,\n            default=str,\n        )\n    )\n\n    responses_payload = {\n        \"output\": [\n            {\n                \"type\": \"function_call\",\n                \"call_id\": \"fc_001\",\n                \"name\": \"search_kb\",\n                \"arguments\": json.dumps(\n                    {\"query\": \"动火作业等级规范\", \"topk\": 1}, ensure_ascii=False\n                ),\n            }\n        ]\n    }\n\n    assert len(tools) == 3\n    assert \"search_kb\" in tools\n    assert tools[\"add\"].invoke(a=1, b=2) == \"3\"\n    assert tools[\"multiply\"].invoke(a=2, b=4) == \"8\"\n\n    class FakeStream:\n        \"\"\"测试用流对象。\"\"\"\n\n        def __init__(self) -> None:\n            self.items: list[str] = []\n\n        def thinking(self, text: str) -> None:\n            self.items.append(text)\n\n    stream = FakeStream()\n    stream_tools = Tools(stream=stream)\n\n    @stream_tools\n    def trace(stream: Any, query: str) -> dict[str, str]:\n        \"\"\"\n        记录流式信息并返回结果。\n\n        Args:\n            query: 输入文本。\n        \"\"\"\n        if stream is not None:\n            stream.thinking(f\"trace: {query}\")\n        return {\"query\": query}\n\n    trace_schema = stream_tools.export(\"openai\")[0]\n    assert \"stream\" not in trace_schema[\"function\"][\"parameters\"][\"properties\"]\n    trace_records = stream_tools.invoke(\n        {\n            \"tool_calls\": [\n                {\n                    \"id\": \"call_trace_001\",\n                    \"type\": \"function\",\n                    \"function\": {\n                        \"name\": \"trace\",\n                        \"arguments\": json.dumps({\"query\": \"abc\", \"stream\": \"ignored\"}),\n                    },\n                }\n            ]\n        }\n    )\n    assert \"abc\" in trace_records[0][\"content\"]\n    assert stream.items == [\"trace: abc\"]\n\n    @tool\n    def external_trace(stream: Any, query: str) -> dict[str, str]:\n        \"\"\"\n        外部模块风格工具，用于测试 @tool + Tools.add 运行时绑定。\n\n        Args:\n            query: 输入文本。\n        \"\"\"\n        if stream is not None:\n            stream.thinking(f\"external: {query}\")\n        return {\"query\": query}\n\n    assert isinstance(external_trace, Tool)\n    assert external_trace.stream is None\n\n    external_tools = Tools(stream=stream)\n    external_tools.add(external_trace)\n    external_schema = external_tools.export(\"openai\")[0]\n    assert \"stream\" not in external_schema[\"function\"][\"parameters\"][\"properties\"]\n    assert external_tools[\"external_trace\"].stream is stream\n    external_records = external_tools.invoke(\n        {\n            \"tool_calls\": [\n                {\n                    \"id\": \"call_external_trace_001\",\n                    \"type\": \"function\",\n                    \"function\": {\n                        \"name\": \"external_trace\",\n                        \"arguments\": json.dumps({\"query\": \"xyz\"}),\n                    },\n                }\n            ]\n        }\n    )\n    assert \"xyz\" in external_records[0][\"content\"]\n    assert stream.items[-1] == \"external: xyz\"\n\n    records = tools.invoke(chat_completion_payload)\n    assert isinstance(records, ToolCallResults)\n    assert isinstance(records[0], ToolCallResult)\n    assert records.has_failed() is False\n    assert len([record for record in records if not record.is_failed()]) == 2\n    assert records.to_openai_tool_messages()[0][\"role\"] == \"tool\"\n    assert records[0][\"message\"][\"role\"] == \"tool\"\n    assert records[0][\"message\"][\"tool_call_id\"] == \"call_search_001\"\n    assert \"高处作业安全带安全绳要求\" in records[0][\"content\"]\n\n    add_tools = tools[[\"add\"]]\n    normalized_calls = tools.calls(chat_completion_payload)\n    assert normalized_calls[0][\"name\"] == \"search_kb\"\n    assert normalized_calls[0][\"call_id\"] == \"call_search_001\"\n    async_records = asyncio.run(\n        add_tools.ainvoke({\"name\": \"add\", \"arguments\": {\"a\": 4, \"b\": 5}})\n    )\n    assert async_records[0][\"content\"] == \"9\"\n\n    no_arg_tools = Tools()\n\n    @no_arg_tools\n    def list_templates() -> list[str]:\n        \"\"\"\n        列出可用模板。\n\n        Args:\n            这里即使不是标准参数格式，也会因为函数没有公开参数而被忽略。\n\n        Returns:\n            list[str]: 模板文件名列表。\n        \"\"\"\n        return [\"会议纪要模板.template\"]\n\n    no_arg_schema = no_arg_tools.export(\"openai\")[0]\n    assert no_arg_schema[\"function\"][\"parameters\"][\"properties\"] == {}\n    assert \"required\" not in no_arg_schema[\"function\"][\"parameters\"]\n    no_arg_records = no_arg_tools.invoke({\"name\": \"list_templates\", \"arguments\": None})\n    assert no_arg_records[0][\"result\"] == [\"会议纪要模板.template\"]\n\n    response_records = tools.invoke(responses_payload)\n    assert response_records[0][\"call_id\"] == \"fc_001\"\n\n    limited_tools = Tools(max_output=40)\n\n    @limited_tools\n    def long_text(length: int) -> str:\n        \"\"\"\n        生成指定长度的文本。\n\n        Args:\n            length: 文本长度。\n        \"\"\"\n        return \"x\" * length\n\n    truncated = limited_tools[\"long_text\"].invoke(length=100)\n    assert len(truncated) == 40\n    assert truncated.endswith(_TRUNCATED_SUFFIX)\n\n    update_tools = Tools()\n\n    @update_tools(\n        update_ops=[\n            {\"mode\": \"append\", \"path\": \"state.notes\", \"value\": \"#{result.text}\"}\n        ]\n    )\n    def returns_text(text: str) -> dict[str, str]:\n        \"\"\"\n        返回文本。\n\n        Args:\n            text: 输入文本。\n        \"\"\"\n        return {\"text\": text}\n\n    update_records = update_tools.invoke(\n        {\"name\": \"returns_text\", \"arguments\": {\"text\": \"hello\"}}\n    )\n    assert update_records[0][\"update_ops\"] == [\n        {\"mode\": \"append\", \"path\": \"state.notes\", \"value\": \"#{result.text}\"}\n    ]\n\n    print(\"\\nAll tests passed.\")\n",
+    "reasons": [
+      "callable_reference_escapes_or_observes_metadata"
+    ]
+  }
+]

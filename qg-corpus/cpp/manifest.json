@@ -1,0 +1,24 @@
+{
+  "schema": "rqg.qg-language-corpus/v1",
+  "language": "cpp",
+  "projects": [
+    {
+      "case_id": "cpp-qg204-nesting-increased",
+      "root": "projects/cpp-qg204-nesting-increased/source",
+      "oracle": "projects/cpp-qg204-nesting-increased/expected.json",
+      "source_sha256": {
+        "projects/cpp-qg204-nesting-increased/source/baseline.cpp": "53bb583e13a89a918bdb716dce9e4da491ef702ea68025c07f5912a5dbb7f39f",
+        "projects/cpp-qg204-nesting-increased/source/current.cpp": "91a4cf30805f96b348365a66f1a97380425583f7a74070ce47d53f739d750163"
+      }
+    },
+    {
+      "case_id": "cpp-qg204-nesting-unchanged",
+      "root": "projects/cpp-qg204-nesting-unchanged/source",
+      "oracle": "projects/cpp-qg204-nesting-unchanged/expected.json",
+      "source_sha256": {
+        "projects/cpp-qg204-nesting-unchanged/source/baseline.cpp": "91a4cf30805f96b348365a66f1a97380425583f7a74070ce47d53f739d750163",
+        "projects/cpp-qg204-nesting-unchanged/source/current.cpp": "c152fa9535116ec55d075a0cb53eb4e91b981bc89cffebd0b87bfe63dd95f7af"
+      }
+    }
+  ]
+}

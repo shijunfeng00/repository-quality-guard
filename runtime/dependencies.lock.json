@@ -8,7 +8,8 @@
     "apted": "1.0.3",
     "tree-sitter": "0.26.0",
     "tree-sitter-python": "0.25.0",
-    "ruff": "0.15.20"
+    "ruff": "0.15.20",
+    "tree-sitter-language-pack": "1.14.3"
   },
   "node": {
     "typescript": "5.8.3",
@@ -16,5 +17,15 @@
     "nanoid": "3.3.11",
     "picocolors": "1.1.1",
     "source-map-js": "1.2.1"
+  },
+  "python_wheels": {
+    "rqgtest": {
+      "version": "0.3.2",
+      "filename": "rqgtest-0.3.2-py3-none-any.whl",
+      "url": "https://github.com/shijunfeng00/rqgtest/releases/download/v0.3.2/rqgtest-0.3.2-py3-none-any.whl",
+      "sha256": "1e839393f8c41e608b7b964a53c592123209287f9eed3934b04ee53fdb3a34e9",
+      "module": "rqgtest.protocol",
+      "symbol": "validate_result_v1"
+    }
   }
 }

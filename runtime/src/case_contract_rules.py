@@ -7,6 +7,7 @@ findings. Identical user-defined class names do not authorize a finding.
 from __future__ import annotations
 
 import ast
+from copy import deepcopy
 from pathlib import Path
 from dataclasses import dataclass, replace
 
@@ -15,8 +16,8 @@ from .case_contract_source_identity import (
     bound_names,
     entrypoint_call_witness,
     entrypoint_return_bindings,
+    outer_definition_expressions,
     stable_reference,
-    straight_line_local_imports,
 )
 from .config import is_test_source_path
 
@@ -237,10 +238,9 @@ def case_contract_findings(
         builtins_modules=builtins_modules,
         topology=topology,
     )
-    findings = TestLayoutRule().evaluate(context)
+    findings: list[Finding] = []
     for statement in ast.walk(tree):
         node_context = replace(context, statement=statement)
-        findings.extend(SelfRunTestUnitRule().evaluate(node_context))
         if not isinstance(statement, ast.ClassDef):
             continue
         bases = [
@@ -257,12 +257,6 @@ def case_contract_findings(
         class_context = replace(node_context, declared=declared, base=bases[0])
         findings.extend(CaseInterfaceRule().evaluate(class_context))
         findings.extend(EmptyTestUnitRule().evaluate(class_context))
-        findings.extend(_closed_case_body_findings(path, statement, bases[0], tree))
-        findings.extend(
-            _case_entrypoint_origin_findings(
-                path, statement, declared, tree, repository_root, topology, test_roots
-            )
-        )
         findings.extend(AlwaysTrueOracleRule().evaluate(class_context))
         findings.extend(OracleIndependenceRule().evaluate(class_context))
         findings.extend(ProductionEntrypointIsolationRule().evaluate(class_context))
@@ -290,579 +284,6 @@ class TestContractContext:
     declared: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None
     base: str = ""
     topology: RepositoryTopology | None = None
-
-
-class TestLayoutRule(CoreQualityRule[TestContractContext]):
-    """QG240 owns the closed Case module layout and forbidden assertions.
-
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
-
-    code = "QG240"
-
-    def evaluate(self, context: TestContractContext) -> list[Finding]:
-        """Evaluate QG240 using the supplied rule evidence.
-
-        Args:
-            context: Precollected typed analysis facts for this rule.
-
-        Returns:
-            Findings backed by the supplied evidence, or an empty list."""
-        path, tree = context.path, context.tree
-        aliases, module_aliases, parents = (
-            context.aliases,
-            context.module_aliases,
-            context.parents,
-        )
-        findings: list[Finding] = []
-        is_unit = is_test_source_path(path, test_roots=context.test_roots)
-        if is_unit and len(path.parts) > 1 and path.parts[-2] == "dataloaders":
-            # Authenticated shared data readers have a separate, non-Case
-            # structural contract. Never reclassify arbitrary helper packages.
-            imported: set[str] = set()
-            for statement in tree.body:
-                if isinstance(statement, ast.ImportFrom) and statement.module in {
-                    "rqgtest",
-                    "rqgtest.data.loader",
-                }:
-                    imported.update(
-                        alias.asname or alias.name
-                        for alias in statement.names
-                        if alias.name
-                        in {
-                            "DataLoader",
-                            "JSONDataLoader",
-                            "JSONLDataLoader",
-                            "CSVDataLoader",
-                            "PickleDataLoader",
-                        }
-                    )
-            classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
-            allowed = (
-                len(classes) == 1
-                and len(classes[0].bases) == 1
-                and isinstance(classes[0].bases[0], ast.Name)
-                and classes[0].bases[0].id in imported
-                and all(
-                    isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef))
-                    or isinstance(node, ast.Expr)
-                    and isinstance(node.value, ast.Constant)
-                    and isinstance(node.value.value, str)
-                    for node in tree.body
-                )
-            )
-            if allowed:
-                return []
-        if is_unit:
-            valid_classes: set[ast.ClassDef] = set()
-            for index, statement in enumerate(tree.body):
-                if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                    continue
-                if (
-                    index == 0
-                    and isinstance(statement, ast.Expr)
-                    and isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, str)
-                ):
-                    continue  # module docstring, not test execution
-                if isinstance(statement, ast.ClassDef):
-                    # Public framework roots are final-with-direct-leaves at runtime.
-                    bases = [
-                        _certified_symbol(base, aliases, module_aliases, parents)
-                        for base in statement.bases
-                    ]
-                    if (
-                        len(statement.bases) == 1
-                        and bases
-                        and bases[0] in _ROOT_METHODS
-                    ):
-                        valid_classes.add(statement)
-                    else:
-                        findings.append(
-                            _finding(
-                                path,
-                                statement,
-                                "QG240",
-                                "测试类必须直接继承来源已认证的标准 TestCase / StatefulTestCase；"
-                                "禁止自定义非 Case 测试类和额外继承层。",
-                                statement.name,
-                            )
-                        )
-                    continue
-                findings.append(
-                    _finding(
-                        path,
-                        statement,
-                        "QG240",
-                        "单元测试文件仅允许导入、模块文档与标准 Case 子类；"
-                        "禁止类外函数、变量、语句或执行入口。",
-                        "unit-test-module",
-                    )
-                )
-            if not valid_classes:
-                findings.append(
-                    _finding(
-                        path,
-                        tree.body[0] if tree.body else ast.Pass(lineno=1, col_offset=0),
-                        "QG240",
-                        "单元测试文件必须包含至少一个来源已认证、直接继承标准 Case 根类的具体测试类。",
-                        "unit-test-module",
-                    )
-                )
-            for statement in ast.walk(tree):
-                if isinstance(statement, ast.Assert):
-                    findings.append(
-                        _finding(
-                            path,
-                            statement,
-                            "QG240",
-                            "测试文件禁止 assert；断言式结果裁决由标准 TestUnit.run 独占。",
-                            "assert",
-                        )
-                    )
-        return findings
-
-
-def _closed_case_body_findings(
-    path: Path, node: ast.ClassDef, base: str, tree: ast.Module
-) -> list[Finding]:
-    """Reject Case-defined targets while retaining a single QG240 owner.
-
-    Test leaf classes cannot introduce mutable instance state or local targets.
-    Input and oracle storage belongs to the published Case root contract.
-    """
-    permitted = _ROOT_METHODS[base] | {"__init__"}
-    findings: list[Finding] = []
-    for member in node.body:
-        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if member.name not in permitted:
-                findings.append(
-                    _finding(
-                        path,
-                        member,
-                        "QG240",
-                        "标准 Case 不允许额外行为方法；get_enterpoint 必须直接引用现有生产函数，"
-                        "不得把自定义测试包装方法作为受测入口。",
-                        f"{node.name}.{member.name}",
-                    )
-                )
-            if member.name == "__init__":
-                findings.extend(_case_init_contract_findings(path, node, member))
-            # Even an allowed method cannot introduce instance attributes.
-            # This is separate from the base framework's own case_id/outcome.
-            instance_name = member.args.args[0].arg if member.args.args else None
-            if instance_name is not None and not any(
-                isinstance(decorator, ast.Name) and decorator.id == "staticmethod"
-                for decorator in member.decorator_list
-            ):
-                findings.extend(
-                    _case_instance_state_findings(
-                        path, node, member, instance_name, tree
-                    )
-                )
-            # A nested callable can conceal a synthetic target even inside a
-            # method bearing an authorized framework name.
-            for descendant in _case_callable_definitions(member):
-                findings.append(
-                    _finding(
-                        path,
-                        descendant,
-                        "QG240",
-                        "Case 方法内禁止嵌套函数或 lambda；受测行为必须由真正的生产入口执行。",
-                        f"{node.name}.{member.name}",
-                    )
-                )
-            continue
-        if (
-            isinstance(member, ast.Expr)
-            and isinstance(member.value, ast.Constant)
-            and isinstance(member.value.value, str)
-        ):
-            continue  # Class docstring is not an executable fixture.
-        findings.append(
-            _finding(
-                path,
-                member,
-                "QG240",
-                "标准 Case 禁止自定义类属性、类级工厂、嵌套类及其他额外成员。"
-                "输入和预期值只能作为 Case 实例的构造数据。",
-                node.name,
-            )
-        )
-    return findings
-
-
-def _case_init_contract_findings(
-    path: Path, case: ast.ClassDef, constructor: ast.FunctionDef | ast.AsyncFunctionDef
-) -> list[Finding]:
-    """The leaf constructor only forwards constant Case metadata to its root.
-
-    Enforce the one `super().__init__(...)` statement rather than building a
-    second inference engine for optional author-defined constructor parameters.
-    """
-    body = list(constructor.body)
-    if (
-        body
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Constant)
-        and isinstance(body[0].value.value, str)
-    ):
-        body = body[1:]
-    valid = (
-        len(body) == 1
-        and isinstance(body[0], ast.Expr)
-        and isinstance(body[0].value, ast.Call)
-        and isinstance(body[0].value.func, ast.Attribute)
-        and body[0].value.func.attr == "__init__"
-        and isinstance(body[0].value.func.value, ast.Call)
-        and isinstance(body[0].value.func.value.func, ast.Name)
-        and body[0].value.func.value.func.id == "super"
-        and not body[0].value.func.value.args
-        and not body[0].value.func.value.keywords
-        and not body[0].value.args
-        and all(keyword.arg in {"type", "config"} for keyword in body[0].value.keywords)
-        and len({keyword.arg for keyword in body[0].value.keywords})
-        == len(body[0].value.keywords)
-    )
-    if valid:
-        return []
-    return [
-        _finding(
-            path,
-            constructor,
-            "QG240",
-            "Case 的 __init__ 仅用于 super().__init__(type=..., config=...) 声明固定元数据；"
-            "不得在构造器内执行编排或创建字段。",
-            f"{case.name}.__init__",
-        )
-    ]
-
-
-def _case_instance_state_findings(
-    path: Path,
-    case: ast.ClassDef,
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-    receiver: str,
-    tree: ast.Module,
-) -> list[Finding]:
-    """Prove a Case leaf wrote instance state or bypassed target construction.
-
-    Instance fixture declarations belong to the published framework contract,
-    not ad-hoc leaf fields.  Pure local data and framework initialization calls
-    do not constitute extra state.
-    """
-    issues: list[Finding] = []
-    shadowed_builtins = (
-        bound_names(tree.body, skip_nested=True)
-        | bound_names(method.body, skip_nested=True)
-        | {arg.arg for arg in method.args.args}
-    )
-    for part in ast.walk(method):
-        direct_field = (
-            isinstance(part, ast.Attribute)
-            and isinstance(part.value, ast.Name)
-            and part.value.id == receiver
-            and isinstance(part.ctx, (ast.Store, ast.Del))
-        )
-        mapping_write = (
-            isinstance(part, ast.Subscript)
-            and isinstance(part.ctx, (ast.Store, ast.Del))
-            and isinstance(part.value, ast.Attribute)
-            and isinstance(part.value.value, ast.Name)
-            and part.value.value.id == receiver
-            and part.value.attr == "__dict__"
-        )
-        dynamic_field = False
-        bypass_ctor = False
-        if isinstance(part, ast.Call):
-            fn = part.func
-            direct_setattr = (
-                isinstance(fn, ast.Name)
-                and fn.id in {"setattr", "delattr"}
-                and fn.id not in shadowed_builtins
-                and part.args
-                and isinstance(part.args[0], ast.Name)
-                and part.args[0].id == receiver
-            )
-            object_setattr = (
-                isinstance(fn, ast.Attribute)
-                and fn.attr in {"__setattr__", "__delattr__"}
-                and isinstance(fn.value, ast.Name)
-                and fn.value.id in {"object", receiver}
-                and (fn.value.id != "object" or "object" not in shadowed_builtins)
-                and (
-                    fn.value.id == receiver
-                    or bool(part.args)
-                    and isinstance(part.args[0], ast.Name)
-                    and part.args[0].id == receiver
-                )
-            )
-            mapping_call = (
-                isinstance(fn, ast.Attribute)
-                and fn.attr in {"update", "setdefault", "clear", "pop", "popitem"}
-                and isinstance(fn.value, ast.Attribute)
-                and isinstance(fn.value.value, ast.Name)
-                and fn.value.value.id == receiver
-                and fn.value.attr == "__dict__"
-            )
-            dynamic_field = bool(direct_setattr or object_setattr or mapping_call)
-            bypass_ctor = (
-                isinstance(fn, ast.Attribute)
-                and fn.attr == "__new__"
-                and isinstance(fn.value, ast.Name)
-                and fn.value.id == "object"
-                and "object" not in shadowed_builtins
-            )
-        if not (direct_field or mapping_write or dynamic_field or bypass_ctor):
-            continue
-        message = (
-            "Case 禁止 object.__new__ 等绕过受测类正常构造的输入合成；"
-            "应经真实构造接口观察实际输入输出。"
-            if bypass_ctor
-            else "标准 Case 子类禁止新增或修改实例属性，含 __init__、setattr 和 __dict__；"
-            "输入、输出及预期须使用框架定义的数据接口。"
-        )
-        issues.append(
-            _finding(path, part, "QG240", message, f"{case.name}.{method.name}")
-        )
-    return issues
-
-
-def _case_entrypoint_origin_findings(
-    path: Path,
-    case: ast.ClassDef,
-    declared: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-    tree: ast.Module,
-    repository_root: Path | None,
-    topology: RepositoryTopology | None,
-    test_roots: tuple[str, ...],
-) -> list[Finding]:
-    """Reject a proven nonproduction target, but retain open-world uncertainty.
-
-    A real exported SDK function remains valid without an internal business
-    CALLS edge.  A standard library or third-party callable is not the user's
-    code, however, and a method on the Case itself is never a production API.
-    """
-    method = declared.get("get_enterpoint")
-    if method is None:
-        return []
-    imports: dict[str, str | None] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, ast.ImportFrom) and stmt.module:
-            for alias in stmt.names:
-                name = alias.asname or alias.name
-                origin = stmt.module if stmt.level == 0 else None
-                if name in imports and imports[name] != origin:
-                    imports[name] = None
-                else:
-                    imports[name] = origin
-        elif isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                name = alias.asname or alias.name.split(".")[0]
-                origin = alias.name if alias.asname else alias.name.split(".")[0]
-                if name in imports and imports[name] != origin:
-                    imports[name] = None
-                else:
-                    imports[name] = origin
-    # Imports that are reassigned in the module cannot be trusted as owners.
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            continue
-        for name in bound_names([stmt], skip_nested=True):
-            imports.pop(name, None)
-    # Local imports are equally source-bound; only unshadowed straight-line
-    # bindings establish an origin.  Dynamic rebindings remain UNKNOWN.
-    for stmt in method.body:
-        if isinstance(stmt, ast.ImportFrom) and stmt.module:
-            for alias in stmt.names:
-                name = alias.asname or alias.name
-                origin = stmt.module if stmt.level == 0 else None
-                if name in imports and imports[name] != origin:
-                    imports[name] = None
-                else:
-                    imports[name] = origin
-        elif isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                name = alias.asname or alias.name.split(".")[0]
-                origin = alias.name if alias.asname else alias.name.split(".")[0]
-                if name in imports and imports[name] != origin:
-                    imports[name] = None
-                else:
-                    imports[name] = origin
-        else:
-            for name in bound_names([stmt], skip_nested=True):
-                imports.pop(name, None)
-    instance_name = method.args.args[0].arg if method.args.args else None
-    # Reuse the repository-wide, source-bound CALLABLE_REFERENCE edges rather
-    # than trusting the module path of an intermediate re-export.  An import
-    # from a production module can actually resolve to an authored test helper.
-    # The graph must resolve precisely one callable at the return expression;
-    # unknown/multiple targets never prove an invalid entrypoint.
-    entry_node_ids = (
-        {
-            symbol.symbol_id
-            for symbol in topology.symbols
-            if symbol.path == path
-            and symbol.line == method.lineno
-            and symbol.name == method.name
-            and symbol.kind in {"method", "function"}
-        }
-        if topology is not None
-        else set()
-    )
-    source_symbols = (
-        {symbol.symbol_id: symbol for symbol in topology.symbols}
-        if topology is not None
-        else {}
-    )
-    findings: list[Finding] = []
-
-    for statement in ast.walk(method):
-        if not isinstance(statement, ast.Return) or statement.value is None:
-            continue
-        target = statement.value
-        # The entrypoint getter must provide a callable reference, not invoke
-        # arbitrary construction or production work before TestUnit owns it.
-        if not isinstance(target, ast.Lambda) and any(
-            isinstance(node, ast.Call) for node in ast.walk(target)
-        ):
-            findings.append(
-                _finding(
-                    path,
-                    target,
-                    "QG240",
-                    "get_enterpoint 必须返回现有生产入口引用，不得先调用函数/构造器取得返回结果。",
-                    f"{case.name}.get_enterpoint",
-                )
-            )
-            continue
-        if (
-            topology is not None
-            and isinstance(target, (ast.Name, ast.Attribute))
-            and len(entry_node_ids) == 1
-        ):
-            resolved = {
-                edge.target_id
-                for source_id in entry_node_ids
-                for edge in topology.outgoing(
-                    source_id, (UsageKind.CALLABLE_REFERENCE,)
-                )
-                if edge.path == path
-                and edge.line == statement.lineno
-                and edge.target_id in source_symbols
-            }
-            if len(resolved) == 1:
-                actual = source_symbols[next(iter(resolved))]
-                if actual.test or is_test_source_path(
-                    actual.path, test_roots=test_roots
-                ):
-                    findings.append(
-                        _finding(
-                            path,
-                            statement,
-                            "QG240",
-                            "共享图证明受测入口实际归属于测试源码，"
-                            "即使经生产模块再导出也不能冒充生产函数。",
-                            f"{case.name}.get_enterpoint",
-                        )
-                    )
-                    continue
-                # A unique real production symbol overrides an intermediate
-                # import module's filename; do not invent external ownership.
-                continue
-        if (
-            isinstance(target, ast.Attribute)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == instance_name
-        ):
-            findings.append(
-                _finding(
-                    path,
-                    statement,
-                    "QG240",
-                    "get_enterpoint 返回 Case 自身方法或字段，目标不是独立生产函数。",
-                    f"{case.name}.get_enterpoint",
-                )
-            )
-            continue
-        if (
-            isinstance(target, ast.Name)
-            and target.id in {"int", "str", "bool", "float", "list", "dict"}
-            and target.id not in imports
-            and target.id not in bound_names(tree.body, skip_nested=True)
-            and target.id not in bound_names(method.body, skip_nested=True)
-            and all(arg.arg != target.id for arg in method.args.args)
-        ):
-            findings.append(
-                _finding(
-                    path,
-                    statement,
-                    "QG240",
-                    "受测入口是内置类型/函数，没有调用本仓库的生产功能。",
-                    f"{case.name}.get_enterpoint",
-                )
-            )
-            continue
-        module = None
-        if isinstance(target, ast.Name):
-            module = imports.get(target.id)
-        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-            module = imports.get(target.value.id)
-        if module is None or repository_root is None:
-            continue
-        # subprocess.run is a process execution callable, not the CLI under
-        # test. The rqgtest Case owns its arguments and expected outcome;
-        # neither paths, input delivery style nor exit semantics are fixed.
-        if (
-            module == "subprocess"
-            and isinstance(target, ast.Attribute)
-            and target.attr == "run"
-        ):
-            continue
-        origin = next(
-            (
-                candidate
-                for prefix in (
-                    repository_root,
-                    repository_root / "src",
-                    repository_root / "sources",
-                )
-                for base in (prefix.joinpath(*module.split(".")),)
-                for candidate in (base.with_suffix(".py"), base / "__init__.py")
-                if candidate.is_file()
-            ),
-            None,
-        )
-        if origin is None or is_test_source_path(
-            origin.relative_to(repository_root), test_roots=test_roots
-        ):
-            findings.append(
-                _finding(
-                    path,
-                    statement,
-                    "QG240",
-                    "受测入口来源已证明为第三方/标准库或测试代码；"
-                    "应直接调用本仓库生产源码定义的函数。",
-                    f"{case.name}.get_enterpoint",
-                )
-            )
-    return findings
-
-
-def _case_callable_definitions(
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]:
-    """Find callable definitions under one Case method, once per AST node."""
-    found: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda] = []
-    for root in [
-        *method.body,
-        *method.decorator_list,
-        *method.args.defaults,
-        *(value for value in method.args.kw_defaults if value is not None),
-    ]:
-        for child in ast.walk(root):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                found.append(child)
-    return found
 
 
 class EmptyTestUnitRule(CoreQualityRule[TestContractContext]):
@@ -930,186 +351,6 @@ class EmptyTestUnitRule(CoreQualityRule[TestContractContext]):
         ]
 
 
-class SelfRunTestUnitRule(CoreQualityRule[TestContractContext]):
-    """QG246 reserves TestUnit construction/execution for the official runner.
-
-    A test module defines only Cases. A source-authenticated TestUnit.run()
-    call inside those Cases is a guaranteed violation, including a proven local
-    alias. Unrelated variables named TestUnit are not granted framework origin.
-    """
-
-    code = "QG246"
-
-    def evaluate(self, context: TestContractContext) -> list[Finding]:
-        """Reject a Case that owns TestUnit construction or execution.
-
-        Args:
-            context: Current test AST statement plus authenticated rqgtest imports.
-
-        Returns:
-            QG246 findings only for a proven TestUnit source binding.
-        """
-        if not is_test_source_path(context.path, test_roots=context.test_roots):
-            return []
-        node = context.statement
-        if isinstance(node, ast.ClassDef) and node.name == "TestUnit":
-            return [
-                _finding(
-                    context.path,
-                    node,
-                    "QG246",
-                    "单元测试目录不得定义自有 TestUnit；测试仅提供标准 Case，执行由 rqgtest CLI 负责。",
-                    "TestUnit",
-                )
-            ]
-        if not isinstance(node, ast.Call):
-            return []
-        target = node.func
-        if isinstance(target, ast.Attribute) and target.attr in {"run", "require_pass"}:
-            target = target.value
-        if not _certified_testunit_source(target, context, node):
-            return []
-        return [
-            _finding(
-                context.path,
-                node,
-                "QG246",
-                "单元测试目录不得自行创建或调用 TestUnit；由标准发现器与 CLI 执行 Case。",
-                "TestUnit",
-            )
-        ]
-
-
-def _certified_testunit_source(
-    expression: ast.expr, context: TestContractContext, call: ast.Call
-) -> bool:
-    """Resolve direct published executor references or one proven local alias.
-
-    Assignment under a conditional, repeated binding or method parameter is
-    not elevated from UNKNOWN to a high-confidence framework reference.
-    """
-    if (
-        _certified_symbol(
-            expression, context.aliases, context.module_aliases, context.parents
-        )
-        == "TestUnit"
-    ):
-        return True
-    if (
-        isinstance(expression, ast.Call)
-        and isinstance(expression.func, ast.Name)
-        and expression.func.id == "getattr"
-        and "getattr" not in context.builtin_shadowed
-        and not _locally_bound("getattr", expression, context.parents)
-        and len(expression.args) == 2
-        and not expression.keywords
-        and isinstance(expression.args[1], ast.Constant)
-        and expression.args[1].value in {"run", "require_pass"}
-    ):
-        return (
-            _certified_symbol(
-                expression.args[0],
-                context.aliases,
-                context.module_aliases,
-                context.parents,
-            )
-            == "TestUnit"
-        )
-    if not isinstance(expression, (ast.Name, ast.Attribute)):
-        return False
-    node = context.parents.get(call)
-    while node is not None and not isinstance(node, ast.Module):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            local_imports = straight_line_local_imports(node)
-            if isinstance(expression, ast.Name):
-                binding = local_imports.get(expression.id)
-                if binding is not None and binding[1] < call.lineno:
-                    if binding[0] in {
-                        "import:rqgtest.TestUnit",
-                        "import:rqgtest.core.unit.TestUnit",
-                    }:
-                        return True
-            elif isinstance(expression, ast.Attribute) and isinstance(
-                expression.value, ast.Name
-            ):
-                binding = local_imports.get(expression.value.id)
-                if (
-                    binding is not None
-                    and binding[1] < call.lineno
-                    and expression.attr == "TestUnit"
-                    and binding[0] in {"import:rqgtest", "import:rqgtest.core.unit"}
-                ):
-                    return True
-                return False
-            parameters = [
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            ]
-            if not isinstance(expression, ast.Name):
-                return False
-            if any(arg.arg == expression.id for arg in parameters):
-                return False
-            # A sole top-level straight-line assignment within this function
-            # is a proven alias. Calls before assignment are never certified.
-            assignments = [
-                stmt
-                for stmt in node.body
-                if isinstance(stmt, ast.Assign)
-                and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name)
-                and stmt.targets[0].id == expression.id
-            ]
-            all_bindings = [
-                sub
-                for sub in ast.walk(node)
-                if isinstance(
-                    sub, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
-                )
-                and any(
-                    isinstance(target, ast.Name) and target.id == expression.id
-                    for target in (
-                        sub.targets if isinstance(sub, ast.Assign) else [sub.target]
-                    )
-                )
-            ]
-            if (
-                len(assignments) == len(all_bindings) == 1
-                and assignments[0].lineno < call.lineno
-            ):
-                rhs = assignments[0].value
-                local_binding = None
-                if isinstance(rhs, ast.Name):
-                    local_binding = local_imports.get(rhs.id)
-                    if (
-                        local_binding is not None
-                        and local_binding[1] >= assignments[0].lineno
-                    ):
-                        local_binding = None
-                elif isinstance(rhs, ast.Attribute) and isinstance(rhs.value, ast.Name):
-                    local_binding = local_imports.get(rhs.value.id)
-                    if (
-                        local_binding is not None
-                        and local_binding[1] < assignments[0].lineno
-                    ):
-                        local_binding = (
-                            local_binding[0] + "." + rhs.attr,
-                            local_binding[1],
-                        )
-                    else:
-                        local_binding = None
-                return (
-                    local_binding is not None
-                    and local_binding[0]
-                    in {"import:rqgtest.TestUnit", "import:rqgtest.core.unit.TestUnit"}
-                ) or _certified_symbol(
-                    rhs, context.aliases, context.module_aliases, context.parents
-                ) == "TestUnit"
-            return False
-        node = context.parents.get(node)
-    return False
-
-
 class CaseInterfaceRule(CoreQualityRule[TestContractContext]):
     """QG241 owns required Case methods and their executable signatures.
 
@@ -1162,7 +403,92 @@ class CaseInterfaceRule(CoreQualityRule[TestContractContext]):
                         statement.name,
                     )
                 )
+            elif method_name == "get_enterpoint":
+                findings.extend(_entrypoint_value_findings(context, method))
         return findings
+
+
+def _entrypoint_value_findings(
+    context: TestContractContext,
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[Finding]:
+    """按执行器的 Callable 返回合同检查确定值，保留动态结果的分析边界。
+
+    确定违约只采用未包装方法的直接字面量返回；局部引用复用既有绑定身份，
+    控制流、工厂调用和运行时重绑定保留具体未知原因。
+    """
+    result: ast.AST | None = None
+    location: ast.AST = method
+    reason = "DECORATED_RETURN_UNRESOLVED" if method.decorator_list else "IMPLICIT_NONE_RETURN"
+    case = context.statement
+    definitions = [statement for statement in case.body
+                   if method.name in bound_names([statement], skip_nested=True)]
+    if case.decorator_list or definitions != [method]:
+        reason = "CASE_METHOD_IDENTITY_UNRESOLVED"
+    for statement in (() if reason.endswith("UNRESOLVED") else method.body):
+        if isinstance(statement, ast.Return):
+            location = statement.value or statement
+            result = statement.value
+            reason = "RETURN_VALUE"
+            break
+        if isinstance(statement, (
+            ast.Assign, ast.AnnAssign, ast.Import, ast.ImportFrom,
+            ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass,
+        )):
+            continue
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+            continue
+        location = statement
+        reason = "RETURN_CONTROL_FLOW_UNRESOLVED"
+        break
+
+    unknown = reason.endswith("UNRESOLVED")
+    if reason not in {"DECORATED_RETURN_UNRESOLVED", "CASE_METHOD_IDENTITY_UNRESOLVED"}:
+        pending = list(method.body)
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                pending.extend(outer_definition_expressions(node))
+                continue
+            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+                location, result, reason = node, None, "GENERATOR_ENTRYPOINT_RETURN"
+                unknown = False
+                break
+            pending.extend(ast.iter_child_nodes(node))
+    if not unknown and isinstance(result, (ast.Name, ast.Attribute, ast.Lambda)):
+        if (
+            isinstance(result, ast.Name)
+            and result.id in bound_names(method.body, skip_nested=True)
+            and not entrypoint_return_bindings(method, context.tree)
+        ):
+            unknown = True
+            reason = "LOCAL_VALUE_CALLABILITY_UNRESOLVED"
+        else:
+            # 引用本身不构成违约；真实调用身份仍由既有拓扑与执行器验证。
+            return []
+    non_callable = not unknown and (
+        result is None
+        or isinstance(result, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict))
+    )
+    finding = _finding(
+        context.path, location, "QG241",
+        "get_enterpoint 的确定返回值不可调用，无法满足 TestUnit 的 Callable 合同。"
+        if non_callable else "get_enterpoint 的动态返回值尚未证明可调用，需核对工厂或控制流的返回合同。",
+        f"{context.statement.name}.get_enterpoint",
+    )
+    finding.evidence.update({
+        "contract": "callable_return",
+        "resolution": "NON_CALLABLE" if non_callable else "UNKNOWN",
+        "reason": reason if reason != "RETURN_VALUE" else (
+            "LITERAL_NON_CALLABLE" if non_callable else "DYNAMIC_RESULT_CALLABILITY_UNRESOLVED"
+        ),
+    })
+    if non_callable:
+        return [finding]
+    return [replace(
+        finding, severity="info", confidence="low",
+        evidence={**finding.evidence, "kind": "UNRESOLVED_TEST_CONTRACT", "absolute_blocker": False},
+    )]
 
 
 class AlwaysTrueOracleRule(CoreQualityRule[TestContractContext]):
@@ -1252,12 +578,10 @@ class OracleIndependenceRule(CoreQualityRule[TestContractContext]):
 
 
 class ProductionEntrypointIsolationRule(CoreQualityRule[TestContractContext]):
-    """QG245 blocks proven Case-owned invocation of its real entrypoint.
+    """QG245 阻止 Case 自行执行已证明相同的受测入口。
 
-    No lexical name alone can prove target identity: evaluate against the
-    bound return references from get_enterpoint and reject only a call through
-    the same unshadowed source binding, or an explicit immediate call to
-    self.get_enterpoint(). Opaque dynamic dispatch is not a proven violation.
+    普通入口沿用来源绑定与共享图；进程启动器还须证明实际命令相同，
+    不能将同一 subprocess.run 执行的输入准备命令当作被测 CLI。
     """
 
     code = "QG245"
@@ -1279,6 +603,8 @@ class ProductionEntrypointIsolationRule(CoreQualityRule[TestContractContext]):
         owner = context.statement
         if not isinstance(owner, ast.ClassDef):
             return []
+        if root_refs == {"import:subprocess.run"}:
+            return _process_entrypoint_findings(context, root_refs)
         result: list[Finding] = []
         for method_name in _ROOT_METHODS[context.base]:
             method = declared.get(method_name)
@@ -1303,13 +629,163 @@ class ProductionEntrypointIsolationRule(CoreQualityRule[TestContractContext]):
         return result
 
 
+def _literal_process_command(
+    arguments: list[ast.expr], keywords: list[ast.keyword]
+) -> tuple[str, ...] | None:
+    """读取未覆盖进程派发环境的静态 argv；动态命令保持未知。
+
+    Args:
+        arguments: subprocess.run 或 TestUnit 提供的位置参数。
+        keywords: 同一调用的关键字参数；check 等结果控制项不改变命令身份。
+
+    Returns:
+        字面量命令向量；参数动态、重复或改变 cwd/env/executable/shell 时返回 None。
+    """
+    command_keywords = [item.value for item in keywords if item.arg == "args"]
+    if len(arguments) == 1 and not command_keywords:
+        expression = arguments[0]
+    elif not arguments and len(command_keywords) == 1:
+        expression = command_keywords[0]
+    else:
+        return None
+    for item in keywords:
+        if item.arg is None:
+            return None
+        if item.arg in {"cwd", "env", "executable", "shell"}:
+            expected = False if item.arg == "shell" else None
+            if (
+                not isinstance(item.value, ast.Constant)
+                or item.value.value is not expected
+            ):
+                return None
+    try:
+        command = ast.literal_eval(expression)
+    except (ValueError, TypeError):
+        return None
+    if (
+        isinstance(command, (list, tuple))
+        and command
+        and all(isinstance(item, str) for item in command)
+    ):
+        return tuple(command)
+    return None
+
+
+def _process_entrypoint_findings(
+    context: TestContractContext, targets: set[str]
+) -> list[Finding]:
+    """用 TestUnit 的真实命令输入区分提前执行和其他进程准备工作。
+
+    Args:
+        context: 已认证为 subprocess.run 入口的 Case 及其共享源码上下文。
+        targets: 已由现有来源解析器确认的启动器身份。
+
+    Returns:
+        同命令的确定违规，或无法区分动态命令的非阻断候选；不同目标不报违规。
+    """
+    declared = context.declared or {}
+    source = declared.get("get_input_data")
+    commands: set[tuple[str, ...]] = set()
+    unknown_inputs = source is None
+    pending = list(source.body) if source is not None else []
+    while pending:
+        node = pending.pop()
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(node, ast.YieldFrom):
+            unknown_inputs = True
+        elif isinstance(node, ast.Yield):
+            sample = node.value
+            command = None
+            if isinstance(sample, ast.Tuple) and len(sample.elts) == 2:
+                args, kwargs = sample.elts
+                if (
+                    isinstance(args, ast.Tuple)
+                    and isinstance(kwargs, ast.Dict)
+                    and all(
+                        isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        for key in kwargs.keys
+                    )
+                ):
+                    command = _literal_process_command(
+                        args.elts,
+                        [
+                            ast.keyword(arg=key.value, value=value)
+                            for key, value in zip(kwargs.keys, kwargs.values)
+                        ],
+                    )
+            if command is None:
+                unknown_inputs = True
+            else:
+                commands.add(command)
+        pending.extend(ast.iter_child_nodes(node))
+    unknown_inputs = unknown_inputs or not commands
+    findings: list[Finding] = []
+    for name in _ROOT_METHODS[context.base]:
+        method = declared.get(name)
+        if method is None:
+            continue
+        probe = deepcopy(method)
+        uncertain = None
+        matched = None
+        saw_invocation = False
+        while (
+            witness := entrypoint_call_witness(probe, targets, context.tree)
+        ) is not None:
+            saw_invocation = True
+            command = _literal_process_command(witness.args, witness.keywords)
+            if command is not None and command in commands:
+                matched = witness
+                break
+            if (
+                command is None
+                or unknown_inputs
+                or any(command[0] == target[0] for target in commands)
+            ):
+                uncertain = witness
+            # 只在私有副本屏蔽已处理的调用，保留所有原绑定和后续调用。
+            # 否则首个 git init 会掩盖随后真正提前执行的受测命令。
+            witness.func = ast.Tuple(elts=[witness.func], ctx=ast.Load())
+        if not saw_invocation:
+            uncertain = _graph_entrypoint_call_witness(
+                method, declared["get_enterpoint"], context.topology, context.path
+            )
+        witness = matched if matched is not None else uncertain
+        if witness is None:
+            continue
+        finding = _finding(
+            context.path,
+            witness,
+            "QG245",
+            "Case 提前执行了交给 TestUnit 的同一被测命令；应由 TestUnit 独占执行。",
+            f"{context.statement.name}.{name}",
+        )
+        if matched is None:
+            finding = replace(
+                finding,
+                severity="info",
+                confidence="low",
+                message="Case 调用了进程启动器，但命令目标身份无法静态确认；尚未证明提前执行被测命令。",
+                suggestion="核对准备命令与 TestUnit 的实际命令、派发环境及调用路径。",
+                evidence={
+                    "framework": _FRAMEWORK,
+                    "kind": "UNRESOLVED_COMMAND_IDENTITY",
+                    "absolute_blocker": False,
+                },
+            )
+        findings.append(finding)
+    return findings
+
+
 def _graph_entrypoint_call_witness(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
     entry: ast.FunctionDef | ast.AsyncFunctionDef,
     topology: RepositoryTopology | None,
     path: Path,
 ) -> ast.Call | None:
-    """Prove source/target equality from shared R1/R2/R3 typed edges.
+    """Prove source/target equality from shared call, lifecycle and schema typed edges.
 
     Only a high-confidence DIRECT_CALL to an exact callable-reference target
     qualifies. Dynamic dispatch or an unresolved edge is not upgraded.
@@ -1362,15 +838,16 @@ def _graph_entrypoint_call_witness(
     # this graph proof.
     reachable = set(targets)
     frontier = list(targets)
-    # Reverse traversal is bounded by known symbols, not by an arbitrary depth.
-    incoming = {}
-    for edge in topology.edges:
-        if edge.kind != UsageKind.DIRECT_CALL or edge.confidence != "high":
-            continue
-        incoming.setdefault(edge.target_id, set()).add(edge.source_id)
+    # Reuse the topology's already constructed reverse-edge index. Walking
+    # every repository edge for each Case method makes this test rule scale as
+    # O(cases * edges), even though most targets have only a few callers.
+    # Keep the identical high-confidence DIRECT_CALL proof requirement.
     while frontier:
         target = frontier.pop()
-        for source in incoming.get(target, ()):
+        for edge in topology.incoming(target, (UsageKind.DIRECT_CALL,)):
+            if edge.confidence != "high":
+                continue
+            source = edge.source_id
             if source not in reachable:
                 reachable.add(source)
                 frontier.append(source)
@@ -1872,7 +1349,7 @@ def _finding(
     return Finding(
         code=code,
         severity="critical"
-        if code in {"QG240", "QG241", "QG242", "QG244", "QG245", "QG246"}
+        if code in {"QG241", "QG242", "QG244", "QG245"}
         else "error",
         confidence="high",
         path=path.as_posix(),

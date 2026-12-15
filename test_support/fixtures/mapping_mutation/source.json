@@ -1,0 +1,10 @@
+{
+  "fixture": "agent_resources.py.txt",
+  "repository": "agent-0030",
+  "commit": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+  "path": "core/agent_runtime/resources.py",
+  "git_blob": "b2a668a90137d055c873f5dc728d6120abd1d0bb",
+  "sha256": "3abcdabaa9dce83642a08d590370e0adae8df1d7b0fa6ce71c1d6f799e6179a3",
+  "scope": "unmodified full source file; not a whole-repository audit",
+  "contract": "构造期空 store；按资源 hash 追加，名称到 hash 单独映射；删除名称保留资源对象。合法缺键填充不得作为确定缺陷。"
+}

@@ -2,68 +2,71 @@
 name: repository-quality-guard
 description: 审计 Git 与源码目录的代码质量、接口契约和真实测试行为。用于代码新增、重构、质量治理及合并交付前的证据审计与验收。
 metadata:
-  version: "0.22.6"
+  version: "0.22.7"
   status: stable
 ---
 
 # Repository Quality Guard
 
-RQG 为 Coding Agent 提供**接口检索 → 代码修改 → 行为测试 → 质量审计 → 证据裁决 → 最终验收**的工作流。机器负责可复算的源码、Git 和规则事实；Agent 结合真实生产者、数据契约、消费者及副作用完成语义分析。
+先查已有实现与影响范围，再验证行为，最后完成质量审计。命令从 Skill 根目录执行，示例中的 `/repo` 是目标项目，`BASE` 是双方约定的 Git 起点。
 
-## 任务入口
+## 修改前
 
-命令在 Skill 根目录运行；宿主仓库安装路径为 `.agents/skills/repository-quality-guard/`。
+读项目指令和[开发指南](references/develop_guide.md)。明确目标、验收行为与允许修改的范围。已有项目先找能力所有者，沿真实调用点阅读相关源码。根据问题选择查询，不要求逐条执行。
 
-| 场景 | 命令 | 详细协议 |
-| --- | --- | --- |
-| 检索已有接口 | `python scripts/quality_guard.py doc-generate /repo`、`doc-search /repo "能力"` | [CODING_GUIDE.md](references/CODING_GUIDE.md) |
-| 理解静态架构与变量来源 | `evidence --repo /repo --symbol pkg.module.func --direction both --trace` | [ARCHITECTURE.md](references/ARCHITECTURE.md) |
-| 查询规则与源码证据 | `python scripts/quality_guard.py evidence --rule QG003` | [RULES.md](references/RULES.md) |
-| 生成质量报告 | `python scripts/quality_guard.py audit /repo --diff-base BASE` | [AUDIT.md](references/AUDIT.md) |
-| 验收最新报告 | `python scripts/quality_guard.py verify /repo --diff-base BASE` | [AUDIT.md](references/AUDIT.md) |
-| 编写和运行行为测试 | `python -m rqgtest.run` | [TEST.md](references/TEST.md)、[TEST_CASE_PROTOCOL.md](references/TEST_CASE_PROTOCOL.md) |
+| 要回答的问题 | `python scripts/quality_guard.py` 后接的命令 |
+|---|---|
+| 有哪些接口可以复用？ | `doc-search /repo "订单计税" --limit 5` |
+| 调用方和下游分别是谁？ | `evidence --repo /repo --symbol calculate_tax --trace --direction both --depth 5` |
+| 这一行属于哪个声明？ | `evidence --repo /repo --file src/tax.py --line 42` |
+| 两个声明之间有静态路径吗？ | `evidence --repo /repo --symbol checkout --to calculate_tax --direction callees` |
+| 值从哪里来？ | `evidence --repo /repo --symbol calculate_tax --variable amount` |
+| 有什么参数契约证据？ | `evidence --repo /repo --symbol calculate_tax --contract-evidence` |
+| 哪些关系尚未解析？ | `evidence --repo /repo --graph-stats` |
 
-`python scripts/quality_guard.py --help` 提供完整参数；`evidence --help` 提供文件、符号、变量、调用方向及深度等检索选项。静态 Trace 不等于运行时调用栈。
+类名也可直接作为 `--symbol`。箭头从基类指向派生类，菱形继承保留经过不同父类的路径。函数箭头从调用方指向被调用方。当前节点入度和出度只数已观察到的不同直接邻居，同一调用者的多个调用点保留行号但只计一次。单向查询的另一侧为 `?`。换用相邻声明的限定名可继续以它为中心追踪。
 
-## 交付工作流
+查询声明被谁引用用 `--symbol calculate_tax --references`。终端默认显示定义、紧邻注释、调用点和行号。用 `--context 2` 展开定义周围的源码，用 `--snippet-lines 1` 展开调用点。需要核对证明时加 `--full`，输出较大，建议重定向到项目外。契约查询仍输出 JSON。
 
-1. **确定基线**：使用用户指定 revision，或在任务开始时冻结当前 Git 起点；记录本轮改动范围与适用 Profile。
-2. **先形成架构记忆再实现**：搜索现有接口，按需查询目标符号的静态上下游、变量来源及源码注释；确认能力所有者、影响范围与 UNKNOWN，再决定最小修改。见 [ARCHITECTURE.md](references/ARCHITECTURE.md)。
-3. **独立验证行为**：以需求/协议确定 Case、输入与 Oracle，运行受影响测试；以真实功能与可观察结果为判断依据。
-4. **生成审计报告**：运行 `audit`，阅读 `修改说明.md`，根据证据完成 ADD、SEM、架构审查和 Reduction Pass。自动生成字段由工具维护。
-5. **闭环问题**：修复新增质量债务，处理本轮触达范围内的历史债务；源码变化后更新测试与审计结果。
-6. **最终验收**：以相同基线、Profile、模式运行只读 `verify`；交付实际退出码、C/E/W、剩余待裁决项、测试结果和报告。
+同名时先限定文件，再补行号。只查上游用 `callers`，下游用 `callees`。默认上下游各 5 层，用 `--depth 1` 到 `--depth 5` 指定。每行从调用方读到被调方，当前帧上方是上游，下方是下游。变量按原生形参与实参绑定追踪，遇到不能证明的传递关系停止。每侧边数用 `--max-edges` 限定在 1–80。接口检索会刷新目录，需要显式重建时用 `doc-generate /repo`。未召回时继续阅读源码。
 
-`修改说明.md` 是独立审计产物，默认与生产 Git commit 分开交付。具体裁决标准及报告格式见 [AUDIT.md](references/AUDIT.md)。
+静态调用关系不能证明某次运行实际经过的调用栈。遇到动态派发、外部回调、截断或开放边界，保留未确定结论。沿生产者、字段约束、消费者与实际副作用核对行为。需要参数细节时用 `evidence --help`。
 
-## Finding 裁决
+## 修改中
 
-先执行 `evidence --rule QGxxx` 获取规则语义和修复方向，再验证源码中的 **Producer → Schema/Guard → Consumer → Side Effect**。结合真实控制流、数据流、测试和项目合同确认 TP、FP、FN 或待复核状态。
+先确定输入和独立预期，再改生产实现。冻结测试的输入、预期和比较逻辑，修改旧测试前说明差异并取得授权。按[测试指南](references/TEST.md)在目标项目运行受影响的用例。
 
 ```bash
-python scripts/quality_guard.py evidence --repo /repo --symbol pkg.module.consumer --direction callers --depth 3
-python scripts/quality_guard.py evidence --repo /repo --file pkg/module.py --line 88 --name Handler --kind class
+python -m rqgtest.run --list
+python -m rqgtest.run --file tests/test_tax.py
 ```
 
-动态调用、反射、多态和框架入口以实际证据界定可达性；尚未闭合的关系标为 `UNKNOWN`。规则语义变动以独立正反例与维护者授权为依据。受支持语言由仓库自动识别，具体语义深度与原生编译事实按项目实际依赖报告。
+## 交付前
 
-## 审计模式与结果
+```bash
+python scripts/quality_guard.py audit /repo --diff-base BASE --json-output /tmp/findings.json
+python scripts/quality_guard.py evidence --rule QG004
+```
 
-`normal` 为默认模式。`--mode ignore-diff` 用于当前源码整体审计，`--mode cleanup` 用于生产范围普通 C/E/W 清零；专项模式由用户明确授权。`audit` 和 `verify` 使用相同的基线、模式和 Profile。无 Git 目录的当前源码审计将历史差分标记为 N/A。
+阅读 `修改说明.md`。源码、基线、哈希和机器发现由工具生成。按[规则索引](references/RULES.md)核实报告要求的每项审阅义务。
 
-| `verify` 状态 | 退出码 | 处理 |
-| --- | ---: | --- |
-| `ACCEPT` | 0 | 验收完成 |
-| `REVIEW_REQUIRED` | 5 | 完成人工语义裁决后复核 |
-| `REJECT` | 1 | 修复拒绝项后重新审计 |
-| 报告待完善 | 3 | 补齐报告合同与证据 |
-| 环境 / 完整性异常 | 2 / 4 | 恢复运行环境或发行完整性后复核 |
+- ADD 说明新增接口的职责、复用候选、真实调用方，以及不能删除、内联或合并的原因。
+- SEM 逐项绑定当前源码证据，核对成功、失败及合法例外。规则与真实合同冲突时记录可复现的误报、漏报和对照，保留原发现。
+- 完成架构复核、测试结论与减法复审，核对能否减少分支、状态、重复逻辑和转发层。Git 项目按完整补丁填写提交建议，未经授权不得执行提交或推送。
+- 修复新增或恶化的问题，核对触达范围的历史债务。源码变化后重测并重新生成报告。只缺答卷时填写现有报告，避免覆盖已完成的裁决。
 
-## 安装与发布
+用相同范围、模式、Profile 和报告路径只读复核。
 
-- 完整 Skill ZIP 用于源码恢复和离线部署，已部署的 `.agents/skills/repository-quality-guard/` 作为宿主 Git 的协作资产提交。
-- 依赖安装：`python runtime/install_dependencies.py`；部署：`python runtime/deploy.py <skill-root> <target-skill-dir>`。
-- 项目 Profile 按实际目录及授权配置加载；报告记录最终 Profile 及来源。
-- Git 推送门禁使用 `python scripts/git_hook_install.py <repo>` 安装，fresh clone 验证托管 `pre-push` hook。
+```bash
+python scripts/quality_guard.py verify /repo --diff-base BASE
+```
 
-按任务读取对应参考文件，保持主流程上下文精简。
+| 结果 | 下一步 |
+|---|---|
+| Audit 0 / 3 | 已可复核 / 尚待填写。两者都需要 Verify。 |
+| Verify 0 | ACCEPT，交付实际范围、测试结果、报告和剩余限制。 |
+| Verify 1 / 3 | 拒绝或报告不完整，按诊断修复。 |
+| Verify 5 | REVIEW_REQUIRED，保留兼容性、协议或 Profile 指定的审批。 |
+| 2 / 4 | 核实参数、环境或完整性错误。 |
+
+默认使用 normal。仅经授权使用 ignore-diff 全量审计或 cleanup 清零模式，两者不与差分参数混用。裸目录省略 Git 参数，基线和提交建议为 N/A。Git 元数据错误不得冒充裸目录。审计报告独立交付，默认不入 Git。项目使用托管 pre-push 时，确认钩子有效，不覆盖外部钩子或绕过检查。

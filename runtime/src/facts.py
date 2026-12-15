@@ -1,55 +1,71 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
-from itertools import chain
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 
 from .ast_utils import (
+    parent_nodes,
     ComplexityVisitor,
     annotation_is_mapping,
     assigned_names,
     decorator_names,
     dotted_name,
+    inheritance_base_name,
     is_constant_default,
     is_trivial_wrapper,
     normalized_function_body,
 )
 from .config import GuardConfig, is_test_path
 from .docstrings import definition_code_lines, function_parameter_names, parse_docstring
-from .model import Confidence, Definition, Finding, Severity, Usage
+from .local_material import (
+    load_local_material,
+    local_material_path,
+    local_rule_revision,
+    pack_module_material,
+    restore_module_material,
+    save_local_material,
+)
 from .mapping_get_semantics import MappingGetSemantics
-from .visitor_rule_objects import (
-    CallRuleContext,
-    MissingMappingKeyRule,
-    MappingAccessRule,
-    UnknownMappingOwnerRule,
-    MappingSetdefaultRule,
-    MappingPopDefaultRule,
-    HasattrContractRule,
-    GetattrDefaultContractRule,
-    SuppressedExceptionRule,
-    ExceptionRuleContext,
-    BroadExceptionRule,
-    SwallowedContractExceptionRule,
-    FallbackImportRule,
-    ProjectionRuleContext,
-    ManualMappingProjectionRule,
-    NestedDefinitionRuleContext,
-    NestedDefinitionVisibilityRule,
-    ContractClaimRuleContext,
-    UnsupportedCompatibilityClaimRule,
-    MappingFallbackContext,
-    GuardedMappingFallbackRule,
-    UnreachableRuleContext,
-    UnreachableControlFlowRule,
+from .model import Confidence, Definition, Finding, Severity, Usage
+from .reflection_member_contract import (
+    member_contract_at,
+    member_contracts_for_path,
+    reflection_builtin,
 )
 from .topology_facts import (
     ContractFact,
     ContractOwnership,
     RepositoryTopology,
     UsageKind,
+)
+from .visitor_rule_objects import (
+    BroadExceptionRule,
+    CallRuleContext,
+    ContractClaimRuleContext,
+    ExceptionRuleContext,
+    FallbackImportRule,
+    GetattrDefaultContractRule,
+    GuardedMappingFallbackRule,
+    HasattrContractRule,
+    ManualMappingProjectionRule,
+    MappingAccessRule,
+    MappingFallbackContext,
+    MappingPopDefaultRule,
+    MappingSetdefaultRule,
+    MissingMappingKeyRule,
+    NestedDefinitionRuleContext,
+    NestedDefinitionVisibilityRule,
+    ProjectionRuleContext,
+    SuppressedExceptionRule,
+    SwallowedContractExceptionRule,
+    UnknownMappingOwnerRule,
+    UnreachableControlFlowRule,
+    UnreachableRuleContext,
+    UnsupportedCompatibilityClaimRule,
 )
 
 DICT_DEFAULT_ARG_COUNT = 2
@@ -406,6 +422,9 @@ class ModuleFacts:
     findings: list[Finding] = field(default_factory=list)
     imports: dict[str, str] = field(default_factory=dict)
     mapping_names: set[str] = field(default_factory=set)
+    native_boolean_flow: dict[tuple[int, int], str | bool] = field(
+        default_factory=dict, repr=False
+    )
     contracts: list[ContractFact] = field(default_factory=list)
     external_api_lexical_bindings: dict[ast.AST, frozenset[str]] = field(
         default_factory=dict, repr=False
@@ -413,6 +432,98 @@ class ModuleFacts:
     external_api_local_module_cache: dict[str, bool] = field(
         default_factory=dict, repr=False
     )
+    test_context: bool = False
+
+    def collect(
+        self,
+        config: GuardConfig,
+        topology: RepositoryTopology | None,
+        native_overrides: frozenset[tuple[str, int, str]],
+        native_imports: frozenset[tuple[str, str]],
+        *,
+        cacheable: bool,
+    ) -> None:
+        """Reuse local visitor facts after verifying their actual semantic inputs.
+
+        Args:
+            config: Effective rule policy, including strict mapping defaults.
+            topology: Latest resolved inheritance for previously inspected owners.
+            native_overrides: Proven local get method ownership for this module.
+            native_imports: Proven repository-local import bindings for this module.
+            cacheable: Whether the source and AST belong to a captured Python unit.
+
+        Returns:
+            None. Populates fresh facts for the module and may persist visitor material.
+        """
+        material = None
+        if cacheable:
+            revision = local_rule_revision(
+                (
+                    "facts",
+                    "ast_utils",
+                    "docstrings",
+                    "mapping_get_semantics",
+                    "visitor_rule_objects",
+                    "lexical_scope_facts",
+                    "state_boundary_rules",
+                    "reflection_member_contract",
+                    "source_inputs",
+                    "typed_consumers",
+                    "typed_guard_flow",
+                    "typed_receiver_graph",
+                    "source_call_contracts",
+                    "python_import_resolution",
+                    "policy_common",
+                    "core_rule_contract",
+                    "topology_facts",
+                    "config",
+                    "model",
+                )
+            )
+            key = (
+                revision,
+                self.path.as_posix(),
+                self.module,
+                self.test_context,
+                hashlib.sha256(self.source.encode()).digest(),
+                config.strict_get,
+                tuple(sorted(native_overrides)),
+                tuple(sorted(native_imports)),
+                tuple(
+                    (
+                        fact.line,
+                        fact.receiver,
+                        fact.operation,
+                        fact.selector,
+                        fact.owner_id,
+                        fact.ownership.value,
+                        fact.confidence,
+                        fact.evidence,
+                    )
+                    for fact in member_contracts_for_path(topology, self.path)
+                ),
+            )
+            material = local_material_path("local-facts-v1", key)
+            cached = load_local_material(material)
+            if cached is not None and len(cached) == 2:
+                dependencies, state = cached
+                if isinstance(dependencies, dict) and all(
+                    isinstance(owner, str)
+                    and _external_inheritance(topology, owner) == evidence
+                    for owner, evidence in dependencies.items()
+                ):
+                    if restore_module_material(self, state):
+                        return
+
+        collector = FactsCollector(self, config, topology)
+        collector.native_mapping_overrides = native_overrides
+        collector.native_mapping_local_imports = native_imports
+        collector.visit(self.tree)
+        if material is not None:
+            save_local_material(
+                material,
+                (collector.external_inheritance_reads, pack_module_material(self)),
+            )
 
     def make_finding(
         self,
@@ -467,8 +578,25 @@ class _MappingCallContext:
     ownership_evidence: tuple[str, ...]
 
 
-class _FactsCollectorNodeVisitor(ast.NodeVisitor):
-    """保存 AST 收集所需状态，并提供统一 finding 写入边界。"""
+def _external_inheritance(
+    topology: RepositoryTopology | None, owner: str
+) -> tuple[str, ...]:
+    """Resolve the exact external inheritance facts consumed by a module."""
+    if topology is None:
+        return ()
+    return tuple(
+        f"resolved_external_base:{edge.target_id.removeprefix('external:')}"
+        for edge in topology.outgoing(owner, (UsageKind.INHERITANCE,))
+        if edge.target_id.startswith("external:")
+    )
+
+
+class FactsCollector(ast.NodeVisitor):
+    """为单个模块集中收集定义、控制流和引用的 AST 事实。
+
+    维护统一的访问状态与 Finding 写入边界，供质量规则消费已收集事实。
+    使用标准 ``ast.NodeVisitor`` 分派各类节点；职责分组不再形成继承层。
+    """
 
     def __init__(
         self,
@@ -497,15 +625,21 @@ class _FactsCollectorNodeVisitor(ast.NodeVisitor):
             if facts.tree is not None
             else {}
         )
+        self.native_mapping_overrides: frozenset[tuple[str, int, str]] = frozenset()
+        self.native_mapping_local_imports: frozenset[tuple[str, str]] = frozenset()
         self.mapping_get_semantics = MappingGetSemantics(self)
         self.config = config
         self.topology = topology
+        self.reflection_members = member_contracts_for_path(topology, facts.path)
+        self.reflection_parents = None
+        self.external_inheritance_reads: dict[str, tuple[str, ...]] = {}
         self.class_stack: list[str] = []
         self.function_stack: list[str] = []
         self.function_node_stack: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self.mapping_scope_stack: list[set[str]] = [set()]
         self.typed_scope_stack: list[set[str]] = [set()]
         self.annotation_scope_stack: list[dict[str, str]] = [{}]
+        self.annotation_node_scope_stack: list[dict[str, ast.expr]] = [{}]
         self.external_class_bases: list[tuple[str, ...]] = []
         self.class_local_fields: list[set[str]] = []
         self.call_nodes: set[int] = set()
@@ -575,6 +709,18 @@ class _FactsCollectorNodeVisitor(ast.NodeVisitor):
         root, dot, tail = name.partition(".")
         imported = self.facts.imports[root] if root in self.facts.imports else root
         return f"{imported}.{tail}" if dot else imported
+
+    @property
+    def annotation_nodes(self) -> dict[str, ast.expr]:
+        """保留当前注解的原 AST 位置，供词法绑定验证使用。
+
+        Returns:
+            当前作用域可见的源码注解，内层同名声明覆盖外层声明。
+        """
+        result: dict[str, ast.expr] = {}
+        for scope_annotations in self.annotation_node_scope_stack:
+            result.update(scope_annotations)
+        return result
 
     def is_external_symbol(self, name: str) -> bool:
         """判断限定名是否由显式 import 指向当前项目包之外的依赖。
@@ -653,7 +799,7 @@ class _FactsCollectorNodeVisitor(ast.NodeVisitor):
 
     def _resolved_external_contract_evidence(self) -> tuple[str, ...]:
         """从 normalized topology 返回当前类已解析的外部继承契约。"""
-        if self.topology is None or not self.class_stack:
+        if not self.class_stack:
             return ()
         class_qualname = ".".join(self.class_stack)
         class_id = (
@@ -661,11 +807,12 @@ class _FactsCollectorNodeVisitor(ast.NodeVisitor):
             if self.facts.module
             else class_qualname
         )
-        return tuple(
-            f"resolved_external_base:{edge.target_id.removeprefix('external:')}"
-            for edge in self.topology.outgoing(class_id, (UsageKind.INHERITANCE,))
-            if edge.target_id.startswith("external:")
-        )
+        if class_id not in self.external_inheritance_reads:
+            self.external_inheritance_reads[class_id] = _external_inheritance(
+                self.topology,
+                class_id,
+            )
+        return self.external_inheritance_reads[class_id]
 
     def contract_ownership(
         self,
@@ -824,9 +971,7 @@ class _FactsCollectorNodeVisitor(ast.NodeVisitor):
                 )
             )
 
-
-class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
-    """收集导入、定义、作用域与函数签名事实。"""
+    # 定义、导入、作用域和签名：以下方法属于同一个 FactsCollector。
 
     def visit_Import(self, node: ast.Import) -> None:
         """
@@ -936,6 +1081,8 @@ class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
         if annotation_is_mapping(node.annotation):
             self.mapping_scope_stack[-1].update(target_names)
         self.typed_scope_stack[-1].update(target_names)
+        for target_name in target_names:
+            self.annotation_node_scope_stack[-1][target_name] = node.annotation
         annotation_name = dotted_name(node.annotation)
         if annotation_name:
             for target_name in target_names:
@@ -992,7 +1139,9 @@ class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
                 column=node.col_offset + 1,
                 code_line_count=definition_code_lines(node),
                 decorators=decorator_names(node.decorator_list),
-                bases=tuple(name for base in node.bases if (name := dotted_name(base))),
+                bases=tuple(
+                    name for base in node.bases if (name := inheritance_base_name(base))
+                ),
                 direct_method_count=len(direct_methods),
                 public_method_count=len(public_methods),
                 tiny_method_count=len(tiny_methods),
@@ -1005,7 +1154,8 @@ class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
         external_bases = tuple(
             self.resolve_imported_name(base_name)
             for base in node.bases
-            if (base_name := dotted_name(base)) and self.is_external_symbol(base_name)
+            if (base_name := inheritance_base_name(base))
+            and self.is_external_symbol(base_name)
         )
         self.class_stack.append(node.name)
         self.external_class_bases.append(external_bases)
@@ -1149,8 +1299,16 @@ class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
         self.mapping_scope_stack.append(parameter_mappings)
         self.typed_scope_stack.append(typed_parameters)
         self.annotation_scope_stack.append(parameter_annotations)
+        self.annotation_node_scope_stack.append(
+            {
+                argument.arg: argument.annotation
+                for argument in arguments
+                if argument.annotation is not None
+            }
+        )
         for child in node.body:
             self.visit(child)
+        self.annotation_node_scope_stack.pop()
         self.annotation_scope_stack.pop()
         self.typed_scope_stack.pop()
         self.mapping_scope_stack.pop()
@@ -1200,9 +1358,7 @@ class _DefinitionFactsVisitor(_FactsCollectorNodeVisitor):
             boolean_flags += int(annotation_name == "bool" or default_is_bool)
         return parameter_count, boolean_flags
 
-
-class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
-    """检查条件、循环、异常分支及不可达控制流。"""
+    # 条件、循环、异常和不可达控制流：以下方法属于同一个 FactsCollector。
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
         """检查条件表达式是否以另一种语法继续猜测映射契约。
@@ -1221,20 +1377,8 @@ class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
             fallback = guarded_mapping_fallback(node.test, present_value, missing_value)
             if fallback is not None:
                 receiver_name, field_name = fallback
-                receiver_tail = receiver_name.rsplit(".", 1)[-1]
-                confirmed_mapping = receiver_tail in self.mapping_names
-                self.facts.findings.extend(
-                    GuardedMappingFallbackRule().evaluate(
-                        MappingFallbackContext(
-                            self.facts,
-                            node,
-                            self.scope,
-                            receiver_name,
-                            field_name,
-                            confirmed_mapping,
-                            "expression",
-                        )
-                    )
+                self._check_mapping_fallback(
+                    node, receiver_name, field_name, "expression"
                 )
         self.generic_visit(node)
 
@@ -1263,20 +1407,8 @@ class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
                     )
                     if fallback is not None:
                         receiver_name, field_name = fallback
-                        receiver_tail = receiver_name.rsplit(".", 1)[-1]
-                        confirmed_mapping = receiver_tail in self.mapping_names
-                        self.facts.findings.extend(
-                            GuardedMappingFallbackRule().evaluate(
-                                MappingFallbackContext(
-                                    self.facts,
-                                    node,
-                                    self.scope,
-                                    receiver_name,
-                                    field_name,
-                                    confirmed_mapping,
-                                    "assignment",
-                                )
-                            )
+                        self._check_mapping_fallback(
+                            node, receiver_name, field_name, "assignment"
                         )
         static_result = _static_truth_value(node.test)
         self.facts.findings.extend(
@@ -1352,7 +1484,7 @@ class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
                 else {""}
             )
             self._check_keyerror_fallback(handler, try_assignment, exception_names)
-            self._check_exception_contracts(handler, exception_names)
+            self._check_exception_contracts(node, handler, exception_names)
         blocks = [
             ("body", node.body),
             ("orelse", node.orelse),
@@ -1391,24 +1523,61 @@ class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
         ):
             return
         receiver_name, field_name = access
-        receiver_tail = receiver_name.rsplit(".", 1)[-1]
-        confirmed_mapping = receiver_tail in self.mapping_names
+        self._check_mapping_fallback(handler, receiver_name, field_name, "exception")
+
+    def _check_mapping_fallback(
+        self, node: ast.AST, receiver: str, field: str, mode: str
+    ) -> None:
+        """复用映射 owner 和 required Schema，普通 lookup miss 不构成违约。
+
+        Args:
+            node: 当前访问形态的真实源码节点。
+            receiver: 成员判断及下标读取共同引用的接收者。
+            field: 两条路径共同引用的字面量字段。
+            mode: 条件表达式、分支赋值或异常回退。
+
+        Returns:
+            None；仅把既有来源事实交给 QG157，不推测未知字段是否必需。
+        """
+        ownership, confidence, evidence = self.contract_ownership(
+            receiver,
+            selector=field,
+            confirmed_mapping=(
+                self.mapping_get_semantics.local_get_owner(receiver) == "mapping"
+            ),
+        )
+        requirement = (
+            self.mapping_get_semantics.schema_key_requirement(receiver, field)
+            if ownership is ContractOwnership.INTERNAL_FORMAL
+            else None
+        )
         self.facts.findings.extend(
             GuardedMappingFallbackRule().evaluate(
                 MappingFallbackContext(
                     self.facts,
-                    handler,
+                    node,
                     self.scope,
-                    receiver_name,
-                    field_name,
-                    confirmed_mapping,
-                    "exception",
+                    receiver=receiver,
+                    field=field,
+                    mode=mode,
+                    ownership=ownership,
+                    ownership_confidence=confidence,
+                    ownership_evidence=evidence,
+                    required_schema_key=requirement,
+                    established_key_guard=(
+                        requirement is True
+                        and isinstance(node, ast.IfExp)
+                        and self.mapping_get_semantics.established_key_guard(
+                            receiver, field, node
+                        )
+                    ),
                 )
             )
         )
 
     def _check_exception_contracts(
         self,
+        protected: ast.Try,
         handler: ast.ExceptHandler,
         exception_names: set[str],
     ) -> None:
@@ -1426,14 +1595,13 @@ class _ControlFlowFactsVisitor(_DefinitionFactsVisitor):
             frozenset(exception_names),
             swallowed,
             has_fallback_import,
+            protected,
         )
         self.facts.findings.extend(BroadExceptionRule().evaluate(context))
         self.facts.findings.extend(SwallowedContractExceptionRule().evaluate(context))
         self.facts.findings.extend(FallbackImportRule().evaluate(context))
 
-
-class _UsageFactsVisitor(_ControlFlowFactsVisitor):
-    """收集调用、名称、属性使用并检查调用契约。"""
+    # 调用、名称、属性和调用契约：以下方法属于同一个 FactsCollector。
 
     def visit_Constant(self, node: ast.Constant) -> None:
         """检查代码字符串中的无基线契约比较声明。
@@ -1526,33 +1694,40 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
 
     def _check_dynamic_attribute_probe(self, node: ast.Call) -> None:
         """检查 hasattr/getattr(default) 的契约所有权与运行时形状猜测。"""
-        if not isinstance(node.func, ast.Name) or node.func.id not in {
-            "hasattr",
-            "getattr",
-        }:
+        if len(node.args) < 2 or self.facts.tree is None:
             return
-        if node.func.id == "getattr" and len(node.args) < GETATTR_DEFAULT_ARG_COUNT:
+        if self.reflection_parents is None:
+            self.reflection_parents = parent_nodes(self.facts.tree)
+        operation = reflection_builtin(node, self.facts.tree, self.reflection_parents)
+        if operation not in {"hasattr", "getattr"}:
             return
-        receiver_name = dotted_name(node.args[0]) if node.args else ""
-        receiver_tail = receiver_name.rsplit(".", 1)[-1] if receiver_name else ""
+        if operation == "getattr" and len(node.args) < GETATTR_DEFAULT_ARG_COUNT:
+            return
+        receiver_name = dotted_name(node.args[0])
         selector = (
             node.args[1].value
-            if len(node.args) >= 2
-            and isinstance(node.args[1], ast.Constant)
+            if isinstance(node.args[1], ast.Constant)
             and isinstance(node.args[1].value, str)
             else ""
         )
-        statically_typed = (
-            receiver_tail in self.typed_names
-            or receiver_name.startswith(("self", "cls"))
+        contract = member_contract_at(
+            self.reflection_members, node.lineno, receiver_name, operation, selector
         )
-        ownership, confidence, ownership_evidence = self.contract_ownership(
-            receiver_name, selector=selector, statically_typed=statically_typed
-        )
+        if contract is not None:
+            ownership, confidence, ownership_evidence = (
+                contract.ownership,
+                contract.confidence,
+                contract.evidence,
+            )
+        else:
+            ownership, confidence, ownership_evidence = self.contract_ownership(
+                receiver_name, selector=selector
+            )
+        statically_typed = ownership is ContractOwnership.INTERNAL_FORMAL
         self.record_contract(
             node,
             receiver_name,
-            node.func.id,
+            operation,
             selector,
             ownership,
             confidence,
@@ -1562,7 +1737,7 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
             facts=self.facts,
             node=node,
             scope=self.scope,
-            full_name=node.func.id,
+            full_name=operation,
             receiver_name=receiver_name,
             ownership=ownership,
             ownership_confidence=confidence,
@@ -1572,7 +1747,7 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
         )
         rule = (
             HasattrContractRule()
-            if node.func.id == "hasattr"
+            if operation == "hasattr"
             else GetattrDefaultContractRule()
         )
         self.facts.findings.extend(rule.evaluate(rule_context))
@@ -1593,10 +1768,24 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
         confirmed_mapping = (
             isinstance(receiver, ast.Dict) or receiver_name in self.mapping_names
         )
+        mapping_receiver = (
+            self.mapping_get_semantics.source_bound_receiver(receiver_name, node)
+            if attribute == "get"
+            else receiver_name
+        )
         if attribute == "get":
             if self.mapping_get_semantics.rebound_formal_receiver(receiver_name):
                 confirmed_mapping = False
             owner = self.mapping_get_semantics.local_get_owner(receiver_name)
+            if receiver_name in self.annotation_nodes and owner == "unknown":
+                confirmed_mapping = False
+            if mapping_receiver != receiver_name:
+                alias_owner = self.mapping_get_semantics.local_get_owner(
+                    mapping_receiver
+                )
+                if alias_owner == "method":
+                    return
+                confirmed_mapping = confirmed_mapping or alias_owner == "mapping"
             if owner == "method":
                 # A proven authored method is not Mapping.get; its body is
                 # independently scanned, including any nested dictionary read.
@@ -1612,16 +1801,6 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
                 return
             if owner == "mapping":
                 confirmed_mapping = True
-        mapping_receiver = (
-            self.mapping_get_semantics.source_bound_receiver(receiver_name, node)
-            if attribute == "get"
-            else receiver_name
-        )
-        if attribute == "get" and mapping_receiver != receiver_name:
-            alias_owner = self.mapping_get_semantics.local_get_owner(mapping_receiver)
-            if alias_owner == "method":
-                return
-            confirmed_mapping = confirmed_mapping or alias_owner == "mapping"
         self._check_mapping_call(
             node,
             attribute,
@@ -1674,7 +1853,7 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
             receiver_name=receiver_name,
             receiver_tail=receiver_tail,
             confirmed_mapping=confirmed_mapping,
-            test_context=is_test_path(self.facts.path),
+            test_context=self.facts.test_context or is_test_path(self.facts.path),
             ownership=ownership,
             ownership_confidence=ownership_confidence,
             ownership_evidence=ownership_evidence,
@@ -1712,6 +1891,17 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
             and isinstance(node.args[0].value, str)
             else ""
         )
+        producer = self.mapping_get_semantics.literal_return_key(node, selector)
+        if producer is not None:
+            context = _MappingCallContext(
+                receiver_name=context.receiver_name,
+                receiver_tail=context.receiver_tail,
+                confirmed_mapping=True,
+                test_context=context.test_context,
+                ownership=ContractOwnership.INTERNAL_FORMAL,
+                ownership_confidence="high",
+                ownership_evidence=(*context.ownership_evidence, producer),
+            )
         self.record_contract(
             node,
             context.receiver_name,
@@ -1729,8 +1919,8 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
             if context.ownership is ContractOwnership.INTERNAL_FORMAL
             else None
         )
-        required_schema_key = key_requirement is True
-        optional_schema_key = key_requirement is False
+        required_schema_key = producer is not None or key_requirement is True
+        optional_schema_key = producer is None and key_requirement is False
         established_key_guard = (
             self.mapping_get_semantics.established_key_guard(
                 context.receiver_name, selector, node
@@ -1764,38 +1954,77 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
         )
         self.facts.findings.extend(rule.evaluate(rule_context))
 
+    def _mapping_mutation_context(
+        self, node: ast.Call, context: _MappingCallContext, operation: str
+    ) -> CallRuleContext:
+        """沿既有映射声明解析实际变更操作的键合同及相邻 Guard。"""
+        selector = (
+            node.args[0].value
+            if node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            else ""
+        )
+        # 只使用同一接收者的现有 schema 事实；动态键、重绑及未知 owner
+        # 保持未决。get 的 owner 证明不等于任意自定义变更方法的证明。
+        requirement = (
+            self.mapping_get_semantics.schema_key_requirement(
+                context.receiver_name, selector
+            )
+            if context.ownership is ContractOwnership.INTERNAL_FORMAL
+            and context.receiver_name.isidentifier()
+            and self.mapping_get_semantics.local_get_owner(context.receiver_name)
+            == "mapping"
+            else None
+        )
+        if context.confirmed_mapping or requirement is not None:
+            self.record_contract(
+                node,
+                context.receiver_name,
+                f"mapping_{operation}",
+                selector,
+                context.ownership,
+                context.ownership_confidence,
+                context.ownership_evidence,
+            )
+        return CallRuleContext(
+            self.facts,
+            node,
+            self.scope,
+            full_name=operation,
+            receiver_name=context.receiver_name,
+            confirmed_mapping=context.confirmed_mapping or requirement is not None,
+            strict_get=self.config.strict_get,
+            is_aggregation=id(node) in self.aggregation_setdefault_calls,
+            ownership=context.ownership,
+            ownership_confidence=context.ownership_confidence,
+            ownership_evidence=context.ownership_evidence,
+            required_schema_key=requirement is True,
+            optional_schema_key=requirement is False,
+            established_key_guard=(
+                (context.confirmed_mapping or requirement is not None)
+                and self.mapping_get_semantics.established_key_guard(
+                    context.receiver_name, selector, node
+                )
+            ),
+            selector=selector,
+        )
+
     def _check_mapping_setdefault(
         self, node: ast.Call, context: _MappingCallContext
     ) -> None:
-        """Apply QG012 to already-resolved mapping ownership and aggregation facts."""
+        """消费同一映射变更合同，区分可缺填充与必需键兜底。"""
         self.facts.findings.extend(
             MappingSetdefaultRule().evaluate(
-                CallRuleContext(
-                    self.facts,
-                    node,
-                    self.scope,
-                    full_name="setdefault",
-                    receiver_name=context.receiver_name,
-                    confirmed_mapping=context.confirmed_mapping,
-                    strict_get=self.config.strict_get,
-                    is_aggregation=id(node) in self.aggregation_setdefault_calls,
-                )
+                self._mapping_mutation_context(node, context, "setdefault")
             )
         )
 
     def _check_mapping_pop(self, node: ast.Call, context: _MappingCallContext) -> None:
-        """Apply QG025 to one already-resolved mapping call."""
+        """消费同一映射变更合同，区分可缺清理与必需键兜底。"""
         self.facts.findings.extend(
             MappingPopDefaultRule().evaluate(
-                CallRuleContext(
-                    self.facts,
-                    node,
-                    self.scope,
-                    full_name="pop",
-                    receiver_name=context.receiver_name,
-                    confirmed_mapping=context.confirmed_mapping,
-                    strict_get=self.config.strict_get,
-                )
+                self._mapping_mutation_context(node, context, "pop")
             )
         )
 
@@ -1850,9 +2079,3 @@ class _UsageFactsVisitor(_ControlFlowFactsVisitor):
                 )
             )
         self.generic_visit(node)
-
-
-class FactsCollector(_UsageFactsVisitor, ast.NodeVisitor):
-    """组合模块静态事实收集 owner，保留 ast.NodeVisitor 公开接口。
-    所属职责由作用域、控制流与用法子类明确分担。
-    """

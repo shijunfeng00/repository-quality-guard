@@ -67,7 +67,7 @@ def _metadata_lines(
             "metadata",
             [
                 f"- 工具静态事实结论：**{status}**",
-                f"- Git 基线：`{facts.revision}`",
+                f"- Git 基线：`{facts.revision if report.git_repository else 'N/A'}`",
                 f"- 目标：`{report.comparison_target}`",
                 f"- 自动比较模式：{report.comparison_mode or '未记录'}",
                 f"- Profile：`{report.project_name or '通用'}`",
@@ -703,7 +703,7 @@ def _verification_and_question_lines(report: ScanReport) -> list[str]:
     return lines
 
 
-def _closing_lines() -> list[str]:
+def _closing_lines(report: ScanReport) -> list[str]:
     """构造剩余风险、人工结论和待填写的 commit 命令。"""
     return [
         report_schema.REQUIRED_SECTIONS[8],
@@ -716,13 +716,19 @@ def _closing_lines() -> list[str]:
         "",
         report_schema.REQUIRED_SECTIONS[9],
         "",
-        "```bash",
-        'git commit -m "PENDING: 按当前 Profile 概括整个 patch',
-        "",
-        "- PENDING",
-        "- PENDING",
-        '"',
-        "```",
+        *(
+            [
+                "```bash",
+                'git commit -m "PENDING: 按当前 Profile 概括整个 patch',
+                "",
+                "- PENDING",
+                "- PENDING",
+                '"',
+                "```",
+            ]
+            if report.git_repository
+            else _auto("commit_scope", ["- Git diff：N/A", "- Commit：N/A"])
+        ),
         "",
     ]
 
@@ -750,7 +756,7 @@ def fresh_template(report: ScanReport, revision: str) -> str:
         *_interface_lines(report, facts),
         *_quality_lines(report, facts, counts),
         *_verification_and_question_lines(report),
-        *_closing_lines(),
+        *_closing_lines(report),
     ]
     return "\n".join(lines)
 

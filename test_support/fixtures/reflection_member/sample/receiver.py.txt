@@ -1,0 +1,48 @@
+from typing import Any
+from builtins import hasattr as has_member
+
+class Payload:
+    def __init__(self, value: int):
+        self.value = value
+
+    def run(self):
+        return self.value
+
+class Consumer:
+    def __init__(self, payload: Any):
+        self.payload = payload
+        if hasattr(self.payload, 'value'):
+            self.payload.value += 1
+
+def declared(value: Payload):
+    return hasattr(value, 'value'), getattr(value, 'value', 0), getattr(value, 'run')
+
+def dynamic(value: Any):
+    return hasattr(value, 'value'), getattr(value, 'value', 0)
+
+def shadowed(value: Payload, hasattr):
+    return hasattr(value, 'value')
+
+def rebound(value: Payload, other: Any):
+    value = other
+    return hasattr(value, 'value')
+
+def absent(value: Payload):
+    return has_member(value, 'missing')
+
+def entry():
+    return Consumer(Payload(1))
+
+class Slotted:
+    __slots__ = ('value',)
+    def __init__(self, value: int):
+        self.value = value
+
+def invalid_slot(value: Slotted):
+    setattr(value, 'missing', 1)
+
+def plugin_dispatch(value: Any, selector: str):
+    return getattr(value, selector)()
+
+def private_dispatch(value: Any):
+    return getattr(value, '_private')()

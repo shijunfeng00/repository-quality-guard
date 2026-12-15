@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-swallow-name-operation",
+  "present": [],
+  "absent": [
+    "QG007"
+  ]
+}

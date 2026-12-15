@@ -1,5 +1,9 @@
-# Required semantic-analysis dependencies; no optional or weak-mode fallback.
+# Required RQG runtime and semantic-analysis dependencies; no weak-mode fallback.
+# rqgtest is independently released and separately SHA256-pinned in runtime/dependencies.lock.json.
 apted==1.0.3
 tree-sitter==0.26.0
 tree-sitter-python==0.25.0
+tree-sitter-language-pack==1.14.3
 ruff==0.15.20
+
+rqgtest @ https://github.com/shijunfeng00/rqgtest/releases/download/v0.3.2/rqgtest-0.3.2-py3-none-any.whl

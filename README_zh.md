@@ -64,7 +64,7 @@ RQG 当前覆盖 **Python、JavaScript、TypeScript、CSS、HTML 和 C/C++**。�
 | **JavaScript / TypeScript** | 能检查代码结构、复杂度、重复定义，以及部分调用和职责归属问题 |
 | **CSS** | 主要检查语法、重复样式块等结构问题 |
 | **HTML** | 主要检查基础结构问题，例如重复 `id` |
-| **C / C++** | 通过 Clang 分析本次修改涉及的函数、分支、嵌套和复杂度变化 |
+| **C / C++** | 使用 Tree-sitter 比较复杂度变化。简单 C++ 调用链结合 Bifrost 复核。常规审计无需 Clang，编译覆盖另列 |
 
 即使一个仓库同时包含多种语言，RQG 仍然可以统一管理本次修改范围、`修改说明.md`、项目定制规则和最终 Git 交付门禁。需要的语法分析器缺失时，RQG 不会悄悄降级后假装“检查通过”。
 
@@ -193,36 +193,9 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 
 # 快速开始
 
-### 官方 Skills CLI 安装
+先告诉 Coding Agent：**“请为当前项目安装并启用 [Repository Quality Guard](https://github.com/shijunfeng00/repository-quality-guard) Skill，配置 Git 质量门禁。”** 安装完成后，直接提出开发或审计需求，Agent 会使用 RQG 检索已有能力、检查代码、修复问题、完善 `修改说明.md` 并执行最终验收。
 
-在**目标项目**中运行（需要 Node.js 和 npm）：
-
-```bash
-cd my-project
-npx skills add shijunfeng00/repository-quality-guard
-```
-
-按提示选择 Coding Agent 与项目级安装位置；全局安装可加 `-g`。这是 Agent Skills 的标准安装入口，**不会自动执行** RQG 自有的发行完整性验证、锁定依赖安装或项目 Profile 绑定。
-
-### RQG 自有完整安装
-
-需要完整审计运行时，从 [Releases](https://github.com/shijunfeng00/repository-quality-guard/releases) 下载并解压 `.skill.zip`，按实际位置替换以下路径：
-
-```bash
-python repository-quality-guard/runtime/deploy.py repository-quality-guard my-project/.agents/skills/repository-quality-guard
-```
-
-`deploy.py` 会验证发行封印、准备锁定依赖与 `rqgtest`、绑定宿主项目 Profile（可通过 `--profile NAME` 显式指定，否则按仓库名精确匹配或使用通用规则），部署到固定的 `.agents/skills/repository-quality-guard/`。直接复制文件或仅执行 `npx skills add`，不能替代这套**完整运行时**安装流程。
-
-### 安装 Git pre-push 质量门禁
-
-**上述两种 Skill 安装方式都不会自动启用 Git hook**。完成完整运行时部署后，另行执行：
-
-```bash
-python my-project/.agents/skills/repository-quality-guard/scripts/git_hook_install.py my-project
-```
-
-目标项目必须是 Git 仓库。部署后的 Skill 应提交进宿主项目；每次重新 clone 后仍需安装 Git hook。安装完成即可向 Coding Agent 提出开发或审计需求；Agent 专用的 CLI 操作与证据查询方法见 [SKILL.md](SKILL.md) 及其 references。
+例如，可以直接告诉 Agent：**“请用 RQG 审计这次代码修改，修复质量问题，并给我完整验收结果。”**
 
 ### 三种审计模式
 
@@ -234,7 +207,7 @@ python my-project/.agents/skills/repository-quality-guard/scripts/git_hook_insta
 
 Agent 默认采用 `normal`；你可以按治理目标明确指定另两种模式。完整规则见 [QG 规则参考](references/RULES.md)。
 
-Agent 的静态调用图、变量来源及接口检索由 [SKILL.md](SKILL.md) 指导。
+改代码前可让 Agent 使用现有的静态调用图、变量来源和接口检索建立架构上下文；用法见 [静态架构证据](SKILL.md)。
 
 ---
 
@@ -253,6 +226,8 @@ RQG 不是靠一句“请认真检查代码”保证质量，而是把多种检�
 | **最终验证 `verify`** | 用最新代码、最新报告和最新证据重新计算最终状态；后续再改代码，旧结论立即失效 | 拿旧报告、旧测试结果冒充当前代码已经通过 |
 | **Git 交付门禁** | 保护 RQG 自己的规则不被 Agent 顺手改掉，并在 `git push` 前再次检查 | 防止 Agent 修改“裁判”或绕过 `REJECT` 正常交付 |
 
+测试质量按可执行合同与独立观测判断。普通 pytest 断言、共享 fixture、Callable 工厂及项目自己的测试运行入口均可使用。来源认证的 rqgtest Case 继续检查接口违约、不可调用入口、恒真 Oracle、空输入和已证明的提前执行；动态返回值保留明确的未知原因。
+
 其中 **QG 不是让 AI 凭感觉打分**。每条 QG 都有固定编号，代表一个可以被程序检查的质量问题或交付条件。比如：
 
 | 示例 | 关注问题 |
@@ -270,6 +245,10 @@ RQG 不是靠一句“请认真检查代码”保证质量，而是把多种检�
 # `修改说明.md`：Agent 不能跳过的交付答卷
 
 `修改说明.md` 是 RQG 最核心的交付物之一。它不是普通的“我改了什么”工作总结，而是一份**强制审计答卷**。RQG 会先自动写入本次改了哪些文件、接口、调用关系、测试，以及 QG 检查发现了什么问题；随后 Agent 必须继续回答“为什么必须这样改”。最后，`verify` 再检查这份报告是否完整、是否和当前代码真的一致。
+
+映射变更与字段投影的未决候选保留原始发现，并给出具体语义问题；仅有结构还不足以证明质量回归，已证合同违约仍然阻断交付。语义答卷未完成时，报告继续保持未验收。
+
+使用 `evidence --rule QG012` 可查询规则的质量目的、所需关系和合法边界。规则卡分别说明当前合同、已验版本变化、历史观察和计划中的分析能力。
 
 它至少要回答这些问题：
 
@@ -349,9 +328,7 @@ profiles/my-project/
       "QG203": "BLOCKER",
       "QG205": "SEMANTIC"
     },
-    "disable": [
-      "QG187"
-    ],
+    "disable": [],
     "scoped_disable": [
       {"code": "QG060", "path": "src/processor.py"},
       {"code": "QG060", "path": "src/models.py", "symbol": "Parser"},
@@ -380,6 +357,8 @@ profiles/my-project/
 - `nonblocking_paths`：这些路径仍然会被检查，但问题不会直接阻断正常交付；
 - `commit_policy`：可选的 QG984 提交信息策略。未配置时 Core 只要求存在非占位、可执行的 `git commit -m`；各项目可在 Profile 中自行定义主题正则、示例和正文要求。
 
+QG203 与 QG205 属于可选项目政策。上面的 `rules.levels` 明确启用本 Profile 的稳定路径与发布身份复核义务；通用审计保留依赖版本、摘要和版本化部署文件名的合法用途。现有 Profile 声明继续使用原等级，具体兼容处置见[政策迁移记录](maintainer/development/RELEASE-POLICY-MIGRATION.md)。
+
 具体有哪些 `QGxxx` 可以配置，可以直接查看 **[完整 QG 规则](references/RULES.md)**。不要为了让当前代码过审而临时关闭规则；Profile 本身也是受保护的质量配置。
 
 ### 新增 QG 时，也把“希望怎么修”写进 RULES
@@ -391,7 +370,7 @@ Profile 解决的是**这个项目要把某条规则管得多严**；`references
 - **不希望怎么改**：哪些 helper、fallback、兼容层或同义语法只是把问题换皮；
 - **关闭证据**：什么上下游事实和验证足以说明根因真的被处理。
 
-每个 QG 在索引中独占一行，分别说明问题、正确修复与禁止做法；不按规则族合并，也不写流水账。
+不要求给一两百条 QG 每条写一篇长文。相近规则可以共用一张“修复卡”；目标只是避免 Coding Agent 把“让 QG 编号消失”误当成“问题已经修好”。
 
 项目独有的约束仍然放在 Profile；只有足够通用、准备进入 RQG Core 的规则，才需要把通用修复意图同步沉淀到 `RULES.md`，让其他开发者不依赖私有项目背景也能理解。
 
@@ -462,3 +441,56 @@ class Profile(QualityGuardProfile):
 **➡️ [查看完整 Profile 示例：`profiles/qg-example-profile/`](profiles/qg-example-profile/)**
 
 ---
+
+### 开发预览：安装预编译 Graph CLI
+
+Bootstrap 现在支持本地资产和 HTTPS Release 资产目录，仍需提供已封存的源码包。
+这条安装链不使用 Rust 或 Cargo。
+
+```bash
+npx --package=. rqg-bootstrap --bundle /path/to/sealed-bundle \
+  --destination /path/to/project/.agents/skills/repository-quality-guard \
+  --release-url https://github.com/OWNER/REPO/releases/download/TAG \
+  --manifest-sha256 TRUSTED_TARGET_MANIFEST_SHA256
+```
+
+`OWNER/REPO`、`TAG` 和 Manifest 摘要须取自实际发布记录；示例不表示已发布对应版本或平台资产。
+资产命名为 `rqg-graph-<target>.json` 和 `rqg-graph-<target>[.exe]`。
+Bootstrap 先核对调用者提供的可信 Manifest 摘要，再使用其中的 binary SHA256 下载二进制。
+现有 Python 安装器继续核对版本、原始构建提交及 Tree、Graph 源码输入、Bifrost 源树与来源清单、Cargo.lock、`flow` feature、目标平台、glibc 要求和二进制内容，随后原子激活。
+仅修改 Python 的后续提交在原生输入不变时可复用二进制，原始构建记录保持不变。
+
+使用本地资产时，将 `--release-url` 换成 `--asset-root /assets --manifest /build.json`，
+二进制放在 `/assets/<target>/rqg-graph[.exe]`。需要时可添加 `--python /path/to/python`
+和 `--profile NAME`。本地与远端资产参数不能混用。
+下载文件在成功或失败后均清理；已安装的二进制和原始构建记录一起封存在 `runtime/bin`，
+不复制测试数据、Bifrost 源码和构建缓存。npm 包仍保持 private，真实平台与 Release 验收完成后再发布。
+
+从项目根目录运行上述命令。源码包只带依赖锁。Python、Node 与语法库由安装流程准备。预编译资产需要匹配的平台文件、构建清单与可信摘要。源码构建见[构建说明](references/RUST-INCREMENTAL-BUILD.md)。
+
+## 从源码安装开发环境
+
+在仓库根目录使用已激活的 Python 3.11+ 虚拟环境，准备 pip、Node/npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。被审计项目无需提供编译数据库。只在可信的源码工作区运行。
+
+```sh
+python scripts/install_source.py
+rqg-graph --help
+python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --direction both
+python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
+```
+
+脚本复用版本与协议匹配的 rqgtest。缺失时依次查找 packages/rqgtest、../rqgtest、../rqgtest-0.3.2-docs.bundle，均无时从独立 Git 仓库获取固定提交，在临时目录生成 wheel。显式 --rqgtest-source 可指定可信源码。已有 Graph 通过命令能力检查后复用，缺失时用 Cargo 构建带 flow 的调试版。升级 Graph 源码后用 --rebuild-graph 强制更新，若指定过 RQG_GRAPH_CLI 请同步调整。开发安装不替代平台发行清单。默认 Trace 上下游各 5 层，--depth 3 查看各 3 层，--full 展开证明。
+
+开发 ZIP 解压后同级的 rqgtest/ 只提供独立 Python SDK 构建源码。请保留它和 repository-quality-guard/ 的相对位置，在后者内执行安装命令。两个目录中的代码均需来自可信来源。单独 Git 克隆时可以自行提供该目录，或使用有访问权限的独立 SDK 仓库。普通用户无需恢复维护者缓存。首次安装从 PyPI、npm、crates.io 和 Tree-sitter 官方 GitHub Release 下载依赖。语法库按平台校验后写入用户缓存。
+
+也可在同一虚拟环境和仓库根目录用 npx 调用安装程序。此命令使用本机 Python 和 Cargo 准备开发环境。向其他项目部署封存包请使用上面的 `--bundle` 模式。
+
+```sh
+npx --yes --package=. rqg-bootstrap --source .
+```
+
+在被审计项目根目录启动时，S 指向已解压的可信 RQG 主仓库绝对路径。保留同级 rqgtest 目录并激活独立虚拟环境。缺少 Graph 时，安装器通过 Git 从 GitHub 获取固定的 Bifrost 提交，在临时目录裁剪、应用补丁并校验源码，再调用 Cargo。首次安装需要联网和足够的临时磁盘空间。无需将 RQG 写入被审计项目。
+
+```sh
+npx --yes --package="$S" rqg-bootstrap --source "$S"
+```

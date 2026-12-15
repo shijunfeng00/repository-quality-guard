@@ -9,14 +9,86 @@ from __future__ import annotations
 import ast
 import hashlib
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
-from .model import Finding
+from .model import Finding, ScanReport
 from .topology_facts import CompilerDiagnosticFact, RepositoryTopology
 
 
-def r1_bound_call_findings(
+def _call_conflict_key(finding: Finding) -> tuple[object, ...] | None:
+    """仅把同一冻结源码、实参和正式声明的同一种冲突视为同一问题。"""
+    evidence = finding.evidence
+    capabilities = {
+        "source-bound-call-contract": "SOURCE_UNIQUE_MODULE_DECLARATION_OPEN_RUNTIME",
+        "compiler-bound-call-contract": "COMPILER_UNIQUE_SOURCE_SIGNATURE",
+    }
+    if (
+        finding.code != "QG209" or finding.source not in capabilities
+        or evidence.get("capability") != capabilities[finding.source]
+        or evidence.get("dispatch") != "OPEN_WORLD"
+    ):
+        return None
+    source_identity = tuple(evidence.get(name) for name in (
+        "caller_sha256", "callee_path", "callee_sha256",
+    ))
+    if not all(isinstance(value, str) and value for value in source_identity):
+        return None
+    identity = (finding.path, finding.line, finding.column, finding.symbol, *source_identity)
+    kind = evidence.get("conflict_kind", "argument_binding")
+    if kind == "argument_type":
+        parameter, annotation = evidence.get("parameter"), evidence.get("annotation")
+        spans = tuple(evidence.get(name) for name in ("actual_span", "declaration_span"))
+        if not parameter or not annotation or any(not isinstance(span, dict) for span in spans):
+            return None
+        positions = tuple(span.get(name) for span in spans
+                          for name in ("line", "column", "end_line", "end_column"))
+        if not all(isinstance(value, int) and value > 0 for value in positions):
+            return None
+        return (*identity, kind, parameter, annotation, *positions)
+    conflict = evidence.get("signature_conflict")
+    if kind == "argument_binding" and isinstance(conflict, str) and conflict:
+        return (*identity, kind, conflict)
+    return None
+
+
+def merge_compiler_call_findings(
+    report: ScanReport, compiler_findings: Iterable[Finding],
+) -> ScanReport:
+    """合并同一 QG209 的独立证明，保留不同正式参数和冲突。
+
+    Args:
+        report: 已完成源码规则扫描的报告，包含其他规则的发现。
+        compiler_findings: 已核验 caller/callee 与编译器身份的发现。
+
+    Returns:
+        原地更新并排序的报告；同一问题保留编译器主证据及原源码证明。
+    """
+    from .reporting import merge_findings
+
+    sources: dict[tuple[object, ...], list[int]] = {}
+    for index, finding in enumerate(report.findings):
+        key = _call_conflict_key(finding)
+        if finding.source == "source-bound-call-contract" and key is not None:
+            sources.setdefault(key, []).append(index)
+    additional: list[Finding] = []
+    for finding in compiler_findings:
+        key = _call_conflict_key(finding)
+        matches = sources.get(key, []) if finding.source == "compiler-bound-call-contract" else []
+        if len(matches) != 1:
+            additional.append(finding)
+            continue
+        index = matches.pop()
+        # 保留两套原始证据；只合并一对唯一来源，歧义记录仍原样交付。
+        report.findings[index] = replace(finding, evidence={
+            **finding.evidence,
+            "source_evidence": dict(report.findings[index].evidence),
+        })
+    return merge_findings(report, additional)
+
+
+def compiler_bound_call_findings(
     snapshot: RepositoryAnalysisSnapshot,
     witnesses: Iterable[dict[str, object]],
     *,
@@ -36,7 +108,10 @@ def r1_bound_call_findings(
     seen: set[tuple[str, int, int]] = set()
     for witness in witnesses:
         if (
-            witness.get("verdict") != "STATIC_ARITY_MISMATCH_REVIEW_REQUIRED"
+            witness.get("verdict") not in {
+                "STATIC_ARITY_MISMATCH_REVIEW_REQUIRED",
+                "STATIC_ARGUMENT_TYPE_MISMATCH_REVIEW_REQUIRED",
+            }
             or witness.get("runtime_dispatch") != "OPEN_WORLD"
             or witness.get("capability") != "COMPILER_UNIQUE_SOURCE_SIGNATURE"
         ):
@@ -87,6 +162,38 @@ def r1_bound_call_findings(
             raise ValueError(
                 "Compiler witness symbol does not match authored declaration"
             )
+        argument_type = witness["verdict"] == "STATIC_ARGUMENT_TYPE_MISMATCH_REVIEW_REQUIRED"
+        evidence_extension: dict[str, object] = {}
+        if argument_type:
+            from .source_call_contracts import source_function_signature, python_source_span
+
+            if witness.get("native_rule") != "reportArgumentType":
+                raise ValueError("Argument type witness requires the original checker rule")
+            call = calls[0]
+            if any(isinstance(value, ast.Starred) for value in call.args) or any(
+                keyword.arg is None for keyword in call.keywords
+            ):
+                raise ValueError("Argument type witness cannot bind dynamic arguments")
+            signature = source_function_signature(declarations[0])
+            bound = signature.bind(*call.args, **{keyword.arg: keyword.value for keyword in call.keywords})
+            name = witness.get("parameter")
+            if name not in bound.arguments:
+                raise ValueError("Argument type witness has no authored formal binding")
+            annotation = signature.parameters[name].annotation
+            if not isinstance(annotation, ast.expr) or ast.unparse(annotation) != witness.get("annotation"):
+                raise ValueError("Argument type witness differs from the authored annotation")
+            value = bound.arguments[name]
+            actuals = value.values() if isinstance(value, dict) else value if isinstance(value, tuple) else (value,)
+            matched = [actual for actual in actuals if python_source_span(actual) == witness.get("actual_span")]
+            if len(matched) != 1 or python_source_span(annotation) != witness.get("declaration_span"):
+                raise ValueError("Argument type witness location differs from authored source")
+            line, column = matched[0].lineno, matched[0].col_offset + 1
+            evidence_extension = {
+                "conflict_kind": "argument_type", "native_rule": "reportArgumentType",
+                "parameter": name, "annotation": witness["annotation"],
+                "actual_span": witness["actual_span"],
+                "declaration_span": witness["declaration_span"],
+            }
         key = (path, line, column)
         if key in seen:
             continue
@@ -103,7 +210,7 @@ def r1_bound_call_findings(
                 message="编译器绑定声明的实参契约冲突；运行时重绑定仍开放，需复核。",
                 suggestion="核对真实入口、装饰器、运行时重绑定及签名与调用方。",
                 evidence={
-                    "kind": "R1_COMPILER_BOUND_CALL",
+                    "kind": "COMPILER_BOUND_CALL",
                     "capability": "COMPILER_UNIQUE_SOURCE_SIGNATURE",
                     "dispatch": "OPEN_WORLD",
                     "caller_sha256": witness["caller_sha256"],
@@ -111,14 +218,15 @@ def r1_bound_call_findings(
                     "callee_path": target_path,
                     "signature_conflict": str(witness.get("witness", "")),
                     "provider_identity": dict(provider_identity or {}),
+                    **evidence_extension,
                 },
-                source="compiler-bound-r1",
+                source="compiler-bound-call-contract",
             )
         )
     return tuple(sorted(result, key=lambda row: (row.path, row.line, row.column)))
 
 
-def r2_initialization_observations(
+def compiler_initialization_observations(
     snapshot: RepositoryAnalysisSnapshot,
     diagnostics: Iterable[dict[str, object]],
     topology: RepositoryTopology,
@@ -140,9 +248,31 @@ def r2_initialization_observations(
     Returns:
         Source-bound, capability-limited facts for the shared repository topology.
     """
-    required = ("pyright_sha256", "typeshed_sha256")
-    if any(not provider_identity.get(key) for key in required):
-        raise ValueError("R2 requires actual Pyright executable and typeshed identity")
+    required_versions = ("pyright_version", "node_version", "pyrefly_version")
+    if any(
+        not isinstance(provider_identity.get(key), str)
+        or not provider_identity[key].strip()
+        for key in required_versions
+    ):
+        raise ValueError(
+            "Initialization observations require actual Pyright, Node.js and Pyrefly versions"
+        )
+    required_hashes = (
+        "pyright_sha256",
+        "node_sha256",
+        "typeshed_sha256",
+        "pyrefly_sha256",
+    )
+    for key in required_hashes:
+        value = provider_identity.get(key)
+        if (
+            not isinstance(value, str)
+            or len(value) != 64
+            or any(character not in "0123456789abcdef" for character in value)
+        ):
+            raise ValueError(
+                f"Initialization observations require a valid SHA-256 provider identity: {key}"
+            )
     provider = tuple(sorted(provider_identity.items()))
     symbols = {
         (item.path.as_posix(), item.line): item.symbol_id
@@ -163,15 +293,19 @@ def r2_initialization_observations(
             or line < 1
             or column < 1
         ):
-            raise ValueError("R2 diagnostic references an invalid snapshot position")
+            raise ValueError(
+                "Initialization diagnostic references an invalid snapshot position"
+            )
         unit = snapshot.units[path]
         if hashlib.sha256(unit.source.encode()).hexdigest() != report.get(
             "source_sha256"
         ):
-            raise ValueError("R2 diagnostic source digest differs from snapshot")
+            raise ValueError(
+                "Initialization diagnostic source digest differs from snapshot"
+            )
         lines = unit.source.splitlines()
         if unit.tree is None or line > len(lines):
-            raise ValueError("R2 diagnostic has no valid Python AST source")
+            raise ValueError("Initialization diagnostic has no valid Python AST source")
         # Pyright uses zero-indexed UTF-16 code-unit columns, while Python AST
         # uses UTF-8 byte offsets. Match the exact attribute token span.
         parent = {

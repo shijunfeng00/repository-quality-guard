@@ -1,0 +1,563 @@
+# -*- coding: utf-8 -*-
+"""
+knowledge_graph.py
+
+使用传统 NLP 规则 + 可选 NER 做知识图谱信息抽取：
+- NER：抽取 ORG / ROLE
+- 正则：抽取标准号 / 条款号
+- 规则：抽取 cites_std / cites_clause / replaces / defines / references_org 等关系
+
+输入：
+- Docling.export_opensearch_json() 导出的 OpenSearch bulk NDJSON（两行一条，action + source）
+
+输出：
+- {"mentions": [...], "triples": [...]}
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+
+from tqdm import tqdm
+
+Json = Dict[str, Any]
+
+
+@dataclass
+class TraditionalKGConfig:
+    fragment_max_chars: int = 256
+    fragment_min_chars: int = 80
+    fragment_stride_chars: int = 200
+
+    ner_model_name: str = "uer/roberta-base-finetuned-cluener2020-chinese"
+    ner_device: int = -1
+    enable_ner: bool = True
+
+    max_evidence_chars: int = 240
+
+    entity_types: List[str] = field(
+        default_factory=lambda: ["STANDARD", "CLAUSE", "CONCEPT", "ORG", "ROLE"]
+    )
+    relation_types: List[str] = field(
+        default_factory=lambda: [
+            "cites_std",
+            "cites_clause",
+            "replaces",
+            "defines",
+            "references_org",
+            "alias_of",
+            "related_to",
+        ]
+    )
+
+
+@dataclass
+class Mention:
+    chunk_id: int
+    text: str
+    type: str
+    start: int
+    end: int
+    canonical_id: str
+    confidence: float
+
+    def to_json(self) -> Json:
+        return {
+            "chunk_id": int(self.chunk_id),
+            "text": str(self.text),
+            "type": str(self.type),
+            "start": int(self.start),
+            "end": int(self.end),
+            "canonical_id": str(self.canonical_id),
+            "confidence": float(self.confidence),
+        }
+
+
+@dataclass
+class Triple:
+    head: str
+    rel: str
+    tail: str
+    weight: float
+    evidence: Dict[str, Any]
+
+    def to_json(self) -> Json:
+        return {
+            "head": str(self.head),
+            "rel": str(self.rel),
+            "tail": str(self.tail),
+            "weight": float(self.weight),
+            "evidence": {
+                "chunk_id": int(self.evidence["chunk_id"]),
+                "text": str(self.evidence["text"]),
+            },
+        }
+
+
+@dataclass
+class _Fragment:
+    chunk_id: int
+    seg_idx: int
+    text: str
+    offset: int
+
+
+class TraditionalKnowledgeGraph:
+    """
+    传统 NLP 信息抽取器（doc -> mentions/triples）。
+    """
+
+    def __init__(self, cfg: Optional[TraditionalKGConfig] = None) -> None:
+        self.cfg = TraditionalKGConfig() if cfg is None else cfg
+        self._ner = None
+        if self.cfg.enable_ner:
+            self._ner = self._init_ner_pipeline()
+
+        self._std_patterns: List[re.Pattern] = [
+            re.compile(r"\b(GB|AQ|HG\/T|HG|JGJ|JJF|GB\/T)\s*([0-9]{2,6}(?:\.[0-9]+)*)\s*[-－—]?\s*([0-9]{4})\b"),
+            re.compile(r"\b(JGJ)\s*([0-9]{1,5})\b"),
+        ]
+
+        self._clause_patterns: List[re.Pattern] = [
+            re.compile(r"\b([0-9]{1,3}(?:\.[0-9]{1,3}){0,4})\b"),
+            re.compile(r"第\s*([0-9]{1,4}(?:\.[0-9]{1,3}){0,4})\s*条"),
+        ]
+
+        self._kw_replaces = ("代替", "替代", "取代", "废止", "废除")
+        self._kw_cites = ("应符合", "应按", "按照", "参照", "执行", "引用", "符合")
+        self._kw_defines = ("术语和定义", "定义", "是指", "指")
+        self._kw_org = ("提出", "归口", "起草", "发布", "委员会")
+
+        self._role_lexicon = [
+            "作业负责人",
+            "监护人",
+            "审批人",
+            "安全员",
+            "作业人员",
+            "负责人",
+            "现场负责人",
+        ]
+
+    def forward(self, ndjson_path: Union[str, Path]) -> Json:
+        path = Path(ndjson_path)
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+
+        sources = list(self._iter_bulk_sources(path))
+        mentions: List[Mention] = []
+        triples: List[Triple] = []
+
+        doc_std = self._guess_doc_standard_id(sources)
+
+        pbar = tqdm(total=len(sources), desc="TraditionalKG 抽取", unit="chunk")
+        for src in sources:
+            chunk_id = int(src["chunk_id"])
+            content = self._pick_content_text(src)
+            if content == "":
+                pbar.update(1)
+                continue
+
+            fragments = self._split_fragments(chunk_id=chunk_id, text=content)
+            std_mentions = self._extract_standard_mentions(chunk_id, content)
+            clause_mentions = self._extract_clause_mentions(chunk_id, content, doc_std)
+
+            mentions.extend(std_mentions)
+            mentions.extend(clause_mentions)
+
+            triples.extend(
+                self._extract_triples_by_rules(
+                    chunk_id=chunk_id,
+                    text=content,
+                    doc_std=doc_std,
+                    std_mentions=std_mentions,
+                    clause_mentions=clause_mentions,
+                )
+            )
+
+            if self._ner is not None:
+                for fragment in fragments:
+                    mentions.extend(self._extract_org_role_by_ner(fragment))
+                    mentions.extend(self._extract_roles_by_lexicon(fragment))
+
+            pbar.update(1)
+
+        pbar.close()
+
+        mentions = self._dedup_mentions(mentions)
+        triples = self._dedup_triples(triples)
+
+        return {
+            "mentions": [m.to_json() for m in mentions],
+            "triples": [t.to_json() for t in triples],
+        }
+
+    @staticmethod
+    def _iter_bulk_sources(path: Path) -> Iterable[Json]:
+        with path.open("r", encoding="utf-8") as f:
+            for line_no, line in enumerate(f, start=1):
+                text = line.strip()
+                if text == "":
+                    continue
+
+                try:
+                    obj = json.loads(text)
+                except json.JSONDecodeError as e:
+                    raise RuntimeError(f"bulk NDJSON 解析失败: line={line_no}") from e
+
+                if not isinstance(obj, dict):
+                    raise RuntimeError(f"bulk NDJSON 非 dict 记录: line={line_no}")
+
+                if "index" in obj and len(obj) == 1:
+                    continue
+
+                if "chunk_id" not in obj:
+                    raise RuntimeError(f"bulk NDJSON source 缺少 chunk_id: line={line_no}")
+
+                if "content" not in obj and "content_raw" not in obj:
+                    raise RuntimeError(f"bulk NDJSON source 缺少 content/content_raw: line={line_no}")
+
+                if "embedding" in obj:
+                    del obj["embedding"]
+                if "lexical_weights" in obj:
+                    del obj["lexical_weights"]
+
+                yield obj
+
+    @staticmethod
+    def _pick_content_text(src: Json) -> str:
+        if "content_raw" in src and isinstance(src["content_raw"], str) and src["content_raw"].strip() != "":
+            return src["content_raw"].strip()
+        if "content" in src and isinstance(src["content"], str) and src["content"].strip() != "":
+            return src["content"].strip()
+        return ""
+
+    def _guess_doc_standard_id(self, sources: List[Json]) -> Optional[str]:
+        for key in ("file_name", "source_path"):
+            for src in sources[:50]:
+                if key in src and isinstance(src[key], str) and src[key].strip() != "":
+                    std = self._first_standard_in_text(src[key])
+                    if std is not None:
+                        return std.replace("STD:", "").strip()
+
+        for src in sources[:20]:
+            txt = self._pick_content_text(src)
+            std = self._first_standard_in_text(txt)
+            if std is not None:
+                return std.replace("STD:", "").strip()
+
+        return None
+
+    def _first_standard_in_text(self, text: str) -> Optional[str]:
+        mentions = self._extract_standard_mentions(chunk_id=-1, text=text)
+        if len(mentions) == 0:
+            return None
+        return mentions[0].canonical_id
+
+    def _split_fragments(self, chunk_id: int, text: str) -> List[_Fragment]:
+        max_chars = int(self.cfg.fragment_max_chars)
+        min_chars = int(self.cfg.fragment_min_chars)
+        stride = int(self.cfg.fragment_stride_chars)
+
+        if len(text) <= max_chars:
+            return [_Fragment(chunk_id=chunk_id, seg_idx=0, text=text, offset=0)]
+
+        out: List[_Fragment] = []
+        seg_idx = 0
+        pos = 0
+        while pos < len(text):
+            fragment = text[pos: pos + max_chars]
+            if len(fragment) < min_chars and len(out) > 0:
+                break
+            out.append(_Fragment(chunk_id=chunk_id, seg_idx=seg_idx, text=fragment, offset=pos))
+            seg_idx += 1
+            pos += stride if stride > 0 else max_chars
+        return out
+
+    def _extract_standard_mentions(self, chunk_id: int, text: str) -> List[Mention]:
+        out: List[Mention] = []
+        for pattern in self._std_patterns:
+            for match in pattern.finditer(text):
+                full = match.group(0)
+                start = match.start()
+                end = match.end()
+
+                normalized = re.sub(r"\s+", "", full)
+                normalized = normalized.replace("－", "-").replace("—", "-").replace("–", "-")
+                canonical_id = self._canonical_standard_id(normalized)
+
+                out.append(
+                    Mention(
+                        chunk_id=chunk_id,
+                        text=full,
+                        type="STANDARD",
+                        start=start,
+                        end=end,
+                        canonical_id=canonical_id,
+                        confidence=1.0,
+                    )
+                )
+        return out
+
+    @staticmethod
+    def _canonical_standard_id(norm: str) -> str:
+        match = re.match(r"^(GB\/T|HG\/T|GB|AQ|HG|JGJ|JJF)([0-9].*)$", norm)
+        if match is None:
+            return f"STD:{norm}"
+        prefix = match.group(1)
+        rest = match.group(2).replace("--", "-")
+        return f"STD:{prefix} {rest}"
+
+    def _extract_clause_mentions(self, chunk_id: int, text: str, doc_std: Optional[str]) -> List[Mention]:
+        out: List[Mention] = []
+        seen: set[Tuple[str, int, int]] = set()
+
+        for pattern in self._clause_patterns:
+            for match in pattern.finditer(text):
+                clause = match.group(1)
+                if clause.isdigit() and int(clause) > 5000:
+                    continue
+
+                key = (clause, match.start(), match.end())
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                standard = doc_std if doc_std is not None else "UNKNOWN"
+                canonical_id = f"CLAUSE:{standard}#{clause}"
+
+                out.append(
+                    Mention(
+                        chunk_id=chunk_id,
+                        text=match.group(0),
+                        type="CLAUSE",
+                        start=match.start(),
+                        end=match.end(),
+                        canonical_id=canonical_id,
+                        confidence=0.95,
+                    )
+                )
+        return out
+
+    def _extract_triples_by_rules(
+        self,
+        chunk_id: int,
+        text: str,
+        doc_std: Optional[str],
+        std_mentions: List[Mention],
+        clause_mentions: List[Mention],
+    ) -> List[Triple]:
+        out: List[Triple] = []
+        evidence = self._evidence_text(chunk_id, text)
+        doc_std_canon = f"STD:{doc_std}" if doc_std is not None else None
+
+        if any(keyword in text for keyword in self._kw_replaces):
+            standards = [m.canonical_id for m in std_mentions]
+            if doc_std_canon is not None and doc_std_canon not in standards:
+                standards = [doc_std_canon] + standards
+            if len(standards) >= 2:
+                head = standards[0]
+                for tail in standards[1:]:
+                    if head != tail:
+                        out.append(
+                            Triple(
+                                head=head,
+                                rel="replaces",
+                                tail=tail,
+                                weight=0.99,
+                                evidence=evidence,
+                            )
+                        )
+
+        if any(keyword in text for keyword in self._kw_cites):
+            standards = [m.canonical_id for m in std_mentions]
+            if doc_std_canon is not None and doc_std_canon not in standards:
+                standards = [doc_std_canon] + standards
+            if len(standards) >= 2:
+                head = standards[0]
+                for tail in standards[1:]:
+                    if head != tail:
+                        out.append(
+                            Triple(
+                                head=head,
+                                rel="cites_std",
+                                tail=tail,
+                                weight=0.85,
+                                evidence=evidence,
+                            )
+                        )
+
+        if len(clause_mentions) > 0 and any(keyword in text for keyword in self._kw_cites):
+            if doc_std_canon is not None:
+                head = doc_std_canon
+            elif len(std_mentions) > 0:
+                head = std_mentions[0].canonical_id
+            else:
+                head = "STD:UNKNOWN"
+
+            for clause_mention in clause_mentions:
+                out.append(
+                    Triple(
+                        head=head,
+                        rel="cites_clause",
+                        tail=clause_mention.canonical_id,
+                        weight=0.80,
+                        evidence=evidence,
+                    )
+                )
+
+        if doc_std_canon is not None and any(keyword in text for keyword in self._kw_org):
+            org = self._first_org_surface(text)
+            if org is not None:
+                out.append(
+                    Triple(
+                        head=doc_std_canon,
+                        rel="references_org",
+                        tail=f"ORG:{org}",
+                        weight=0.70,
+                        evidence=evidence,
+                    )
+                )
+
+        if any(keyword in text for keyword in self._kw_defines):
+            if doc_std_canon is not None:
+                head = doc_std_canon
+            elif len(std_mentions) > 0:
+                head = std_mentions[0].canonical_id
+            else:
+                head = "STD:UNKNOWN"
+
+            concept = self._guess_defined_concept(text)
+            if concept is not None:
+                out.append(
+                    Triple(
+                        head=head,
+                        rel="defines",
+                        tail=f"CONCEPT:{concept}",
+                        weight=0.75,
+                        evidence=evidence,
+                    )
+                )
+
+        return out
+
+    def _evidence_text(self, chunk_id: int, text: str) -> Dict[str, Any]:
+        value = text.strip().replace("\n", " ")
+        if len(value) > int(self.cfg.max_evidence_chars):
+            value = value[: int(self.cfg.max_evidence_chars)] + "..."
+        return {"chunk_id": int(chunk_id), "text": value}
+
+    @staticmethod
+    def _first_org_surface(text: str) -> Optional[str]:
+        match = re.search(r"([\u4e00-\u9fff]{2,30}(?:委员会|协会|部|局|集团|公司|中心|研究院))", text)
+        if match is None:
+            return None
+        return match.group(1)
+
+    @staticmethod
+    def _guess_defined_concept(text: str) -> Optional[str]:
+        match = re.search(r"([\u4e00-\u9fff]{2,20})\s*(?:是指|指)\s*", text)
+        if match is not None:
+            return match.group(1).strip()
+
+        match = re.search(r"([\u4e00-\u9fff]{2,20})\s*[：:]\s*", text)
+        if match is not None:
+            return match.group(1).strip()
+
+        return None
+
+    def _init_ner_pipeline(self):
+        from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
+
+        model = AutoModelForTokenClassification.from_pretrained(self.cfg.ner_model_name)
+        tokenizer = AutoTokenizer.from_pretrained(self.cfg.ner_model_name)
+
+        return pipeline(
+            "ner",
+            model=model,
+            tokenizer=tokenizer,
+            aggregation_strategy="simple",
+            device=int(self.cfg.ner_device),
+        )
+
+    def _extract_org_role_by_ner(self, frag: _Fragment) -> List[Mention]:
+        if self._ner is None:
+            return []
+
+        items = self._ner(frag.text)
+        out: List[Mention] = []
+
+        for item in items:
+            word = item["word"]
+            score = float(item["score"])
+            start = int(item["start"])
+            end = int(item["end"])
+            entity_group = str(item["entity_group"] if "entity_group" in item else item["entity"]).lower()
+
+            if word == "" or start < 0 or end < 0:
+                continue
+
+            if entity_group in ("organization", "company", "government"):
+                mention_type = "ORG"
+            elif entity_group == "position":
+                mention_type = "ROLE"
+            else:
+                continue
+
+            out.append(
+                Mention(
+                    chunk_id=frag.chunk_id,
+                    text=word,
+                    type=mention_type,
+                    start=frag.offset + start,
+                    end=frag.offset + end,
+                    canonical_id=f"{mention_type}:{word}",
+                    confidence=max(0.01, min(0.99, score)),
+                )
+            )
+
+        return out
+
+    def _extract_roles_by_lexicon(self, frag: _Fragment) -> List[Mention]:
+        out: List[Mention] = []
+        for role in self._role_lexicon:
+            for match in re.finditer(re.escape(role), frag.text):
+                out.append(
+                    Mention(
+                        chunk_id=frag.chunk_id,
+                        text=role,
+                        type="ROLE",
+                        start=frag.offset + match.start(),
+                        end=frag.offset + match.end(),
+                        canonical_id=f"ROLE:{role}",
+                        confidence=0.90,
+                    )
+                )
+        return out
+
+    @staticmethod
+    def _dedup_mentions(items: List[Mention]) -> List[Mention]:
+        best: Dict[Tuple[int, str, str, int, int, str], Mention] = {}
+        for item in items:
+            key = (item.chunk_id, item.type, item.canonical_id, item.start, item.end, item.text)
+            if key not in best or item.confidence > best[key].confidence:
+                best[key] = item
+        return list(best.values())
+
+    @staticmethod
+    def _dedup_triples(items: List[Triple]) -> List[Triple]:
+        best: Dict[Tuple[str, str, str, int, str], Triple] = {}
+        for item in items:
+            key = (
+                item.head,
+                item.rel,
+                item.tail,
+                int(item.evidence["chunk_id"]),
+                str(item.evidence["text"])[:80],
+            )
+            if key not in best or item.weight > best[key].weight:
+                best[key] = item
+        return list(best.values())

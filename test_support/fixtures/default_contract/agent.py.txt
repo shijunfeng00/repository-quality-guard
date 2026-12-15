@@ -1,0 +1,2388 @@
+"""
+tools.py
+
+工具注册、Schema 导出与模型工具调用结果执行。
+
+推荐用法：
+    tools = Tools()
+
+    @tools
+    def search_kb(query: str) -> list[dict]:
+        ...
+
+    from core.tools import tool
+
+    @tool
+    def external_tool(query: str) -> dict:
+        ...
+
+    tools.add(external_tool)
+
+    openai_tools = tools.export("openai")
+    tool_records = tools.invoke(model_tool_call_json)
+    text = tools["search_kb"].invoke(query="动火作业等级规范")
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import re
+import types
+import typing
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal, get_args, get_origin, get_type_hints
+
+from pydantic import BaseModel, create_model
+
+from core.agent_runtime.materials import AgentMaterial, AgentMaterials
+from core.agent_runtime.resources import AgentResource, AgentResources
+from core.agent_runtime.state_path import resolve_state_path, state_path_matches
+from core.validator import JSONDynamicValidator, JSONValidator
+from utils.format import decode_json_string_literal
+
+Json = dict[str, Any]
+
+_TRUNCATED_SUFFIX = "......(超过最大输出上限内容被截断)"
+
+_SECTION_NAMES = {
+    "args": "args",
+    "arguments": "args",
+    "parameters": "args",
+    "returns": "returns",
+    "return": "returns",
+    "raises": "raises",
+    "examples": "examples",
+    "example": "examples",
+    "notes": "notes",
+    "note": "notes",
+}
+_ARG_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*:\s*(.*)$")
+_STATE_REF_RE = re.compile(r"^#\{state\.([^}]+)\}$")
+
+
+def _truncate_output(value: Any, max_output: int) -> str:
+    """限制工具可见输出，并保证结构化结果始终是完整 JSON。"""
+    if isinstance(value, str):
+        if len(value) <= max_output:
+            return value
+        keep_length = max_output - len(_TRUNCATED_SUFFIX)
+        if keep_length <= 0:
+            return _TRUNCATED_SUFFIX[:max_output]
+        return value[:keep_length] + _TRUNCATED_SUFFIX
+
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if len(text) <= max_output:
+        return text
+
+    marker: Json = {"__truncated__": True, "json_preview": ""}
+    compact: Any = [marker] if isinstance(value, list) else marker
+    empty_length = len(json.dumps(compact, ensure_ascii=False, separators=(",", ":")))
+    preview_length = max_output - empty_length - len(_TRUNCATED_SUFFIX)
+    if preview_length <= 0:
+        return "null" if max_output >= 4 else "{}" if max_output >= 2 else "0"
+
+    marker["json_preview"] = text[:preview_length] + _TRUNCATED_SUFFIX
+    candidate = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    overflow = len(candidate) - max_output
+    if overflow > 0:
+        marker["json_preview"] = marker["json_preview"][:-overflow]
+        candidate = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    return candidate
+
+
+def _section_name(line: str) -> str | None:
+    """识别 docstring 段落标题。"""
+    stripped = line.strip()
+    if not stripped.endswith(":"):
+        return None
+    return _SECTION_NAMES.get(stripped[:-1].strip().lower())
+
+
+def _public_parameter_names(func: Callable[..., Any]) -> list[str]:
+    """返回工具函数对模型公开的参数名。"""
+    parameters = list(inspect.signature(func).parameters)
+    return [
+        name
+        for name in parameters
+        if not (name == "stream" and parameters[0] == "stream")
+    ]
+
+
+def _split_docstring(func: Callable[..., Any]) -> tuple[str, dict[str, str], str]:
+    """解析普通 docstring、Google 风格 Args 和可选 Returns。"""
+    raw = inspect.getdoc(func)
+    if raw is None or raw.strip() == "":
+        raise ValueError(f"函数缺少 docstring: {func.__name__}")
+
+    lines = raw.splitlines()
+    sections: list[tuple[int, str]] = []
+    for index, line in enumerate(lines):
+        name = _section_name(line)
+        if name is not None:
+            sections.append((index, name))
+
+    first_section = sections[0][0] if sections else len(lines)
+    description_lines = [line.strip() for line in lines[:first_section] if line.strip()]
+    description = "\n".join(description_lines).strip()
+    if description == "":
+        raise ValueError(f"docstring 第一段必须是函数简介: {func.__name__}")
+
+    args_doc: dict[str, str] = {}
+    return_desc = ""
+    public_parameter_names = _public_parameter_names(func)
+
+    for section_index, (start, name) in enumerate(sections):
+        end = (
+            sections[section_index + 1][0]
+            if section_index + 1 < len(sections)
+            else len(lines)
+        )
+        body = lines[start + 1 : end]
+
+        if name == "args":
+            if not public_parameter_names:
+                continue
+
+            current_arg: str | None = None
+            for raw_line in body:
+                line = raw_line.strip()
+                if line == "":
+                    continue
+
+                match = _ARG_LINE_RE.match(line)
+                if match is not None:
+                    current_arg = match.group(1)
+                    desc = match.group(2).strip()
+                    args_doc[current_arg] = desc
+                    continue
+
+                if current_arg is not None:
+                    args_doc[current_arg] = f"{args_doc[current_arg]} {line}".strip()
+                    continue
+
+                raise ValueError(
+                    f"docstring Args 段格式错误，必须为 `name: description` "
+                    f"或 `name (type): description`: {func.__name__} -> {raw_line}"
+                )
+
+        elif name == "returns" and return_desc == "":
+            return_lines = [line.strip() for line in body if line.strip()]
+            if len(return_lines) == 0:
+                continue
+            joined = " ".join(return_lines)
+            return_desc = (
+                joined.split(":", 1)[1].strip() if ":" in joined else joined.strip()
+            )
+
+    return description, args_doc, return_desc
+
+
+def _is_resource_annotation(annotation: Any) -> bool:
+    """判断类型注解是否为模型可见资源引用。"""
+    return getattr(annotation, "__name__", "") in {"UploadedFile", "AgentResource"}
+
+
+def _contains_base_model(annotation: Any) -> bool:
+    """判断类型注解内部是否包含 Pydantic 模型。"""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return True
+    return any(_contains_base_model(arg) for arg in get_args(annotation))
+
+
+def _schema(annotation: Any) -> Json:
+    """将 Python 类型注解转换为 JSON Schema 片段。"""
+    if annotation is Any:
+        return {}
+
+    if _is_resource_annotation(annotation):
+        return {"type": "string"}
+    if getattr(annotation, "__name__", "") == "AgentResources":
+        return {"type": "object"}
+
+    if annotation is str:
+        return {"type": "string"}
+    if annotation is int:
+        return {"type": "integer"}
+    if annotation is float:
+        return {"type": "number"}
+    if annotation is bool:
+        return {"type": "boolean"}
+    if annotation is type(None):
+        return {"type": "null"}
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return {"type": "object"}
+    if annotation is list:
+        return {"type": "array", "items": {}}
+    if annotation is dict:
+        return {"type": "object"}
+
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+
+    if origin in (typing.Union, types.UnionType):
+        non_none_args = [arg for arg in args if arg is not type(None)]
+        has_none = len(non_none_args) != len(args)
+        if len(non_none_args) == 0:
+            return {"type": "null"}
+        variants: list[Json] = []
+        for arg in non_none_args:
+            variant = _schema(arg)
+            if variant not in variants:
+                variants.append(variant)
+        if has_none and {"type": "null"} not in variants:
+            variants.append({"type": "null"})
+        if len(variants) == 1:
+            return variants[0]
+        return {"anyOf": variants}
+
+    if origin is list:
+        if len(args) != 1:
+            raise TypeError(f"list[...] 必须且只能包含一个元素类型: {annotation}")
+        return {"type": "array", "items": _schema(args[0])}
+
+    if origin is dict:
+        if len(args) == 0:
+            return {"type": "object"}
+        if len(args) != 2:
+            raise TypeError(f"dict[...] 必须为 dict[str, T] 形式: {annotation}")
+        key_type, value_type = args
+        if key_type is not str:
+            raise TypeError(f"object 的 key 必须为 string: {annotation}")
+        schema: Json = {"type": "object"}
+        if _is_resource_annotation(value_type):
+            schema["additionalProperties"] = {"type": "string"}
+        return schema
+
+    if origin is Literal:
+        values = list(args)
+        schema: Json = {"enum": values}
+        value_types = {type(value) for value in values}
+        if value_types == {str}:
+            schema["type"] = "string"
+        elif value_types == {int}:
+            schema["type"] = "integer"
+        elif value_types == {bool}:
+            schema["type"] = "boolean"
+        return schema
+
+    raise TypeError(f"不支持的参数类型: {annotation}")
+
+
+def _loads_json(text: str) -> Any:
+    """解析 JSON 字符串并提供明确错误。"""
+    if text.strip() == "":
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"工具调用参数不是合法 JSON: {text}") from exc
+
+
+def _state_ref_path(value: Any) -> str | None:
+    """返回完整 state 引用中的路径；非完整引用返回 None。"""
+    if not isinstance(value, str):
+        return None
+    match = _STATE_REF_RE.match(value)
+    if match is None:
+        return None
+    path = match.group(1).strip()
+    if path == "":
+        raise ValueError(f"非法 state 引用: {value}")
+    return path
+
+
+def _model_jsonable(
+    value: Any, mode: Literal["resources", "materials"] = "resources"
+) -> Any:
+    """把工具结果转换成模型可见 JSON 值，并在领域值对象边界停止展开。"""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, bytes):
+        return "<binary>"
+    if isinstance(
+        value, (AgentResource, AgentResources, AgentMaterial, AgentMaterials)
+    ):
+        return value.serializable(mode=mode)
+    if isinstance(value, list):
+        return [_model_jsonable(item, mode=mode) for item in value]
+    if isinstance(value, dict):
+        if value.get("__type__") == "AgentMaterial" and mode == "resources":
+            return {
+                str(key): _model_jsonable(item, mode=mode)
+                for key, item in value.items()
+                if key != "content"
+            }
+        return {
+            str(key): _model_jsonable(item, mode=mode) for key, item in value.items()
+        }
+    return f"<{value.__class__.__name__}>"
+
+
+def _sanitize_model_result(value: Any) -> Any:
+    """Return a model-facing copy of tool results that hides internal evidence metadata."""
+    if not (
+        isinstance(value, dict)
+        and isinstance(value.get("chunks"), list)
+        and isinstance(value.get("metadatas"), list)
+    ):
+        return value
+
+    result = dict(value)
+    chunks: list[Json] = []
+    ref_by_index: dict[int, str] = {}
+    for position, chunk in enumerate(value["chunks"], start=1):
+        if not isinstance(chunk, dict):
+            continue
+        ref_id = chunk.get("ref_id")
+        if isinstance(ref_id, str) and ref_id.strip():
+            visible_chunk: Json = {
+                "ref_id": ref_id.strip(),
+                "title": chunk.get("title"),
+                "content": chunk.get("content"),
+            }
+            chunks.append(
+                {key: item for key, item in visible_chunk.items() if item is not None}
+            )
+            raw_index = chunk.get("index", position)
+            if isinstance(raw_index, int) and not isinstance(raw_index, bool):
+                ref_by_index[raw_index] = ref_id.strip()
+
+    sub_items: list[Json] = []
+    for entry in value.get("sub", []):
+        if not isinstance(entry, dict):
+            continue
+        item = {key: item for key, item in entry.items() if key != "chunk_indices"}
+        if "chunk_ref_ids" not in item:
+            ref_ids: list[str] = []
+            raw_indices = entry.get("chunk_indices", [])
+            if isinstance(raw_indices, list):
+                for raw_index in raw_indices:
+                    if isinstance(raw_index, int) and not isinstance(raw_index, bool):
+                        ref_id = ref_by_index.get(raw_index)
+                        if ref_id is not None and ref_id not in ref_ids:
+                            ref_ids.append(ref_id)
+            item["chunk_ref_ids"] = ref_ids
+        sub_items.append(item)
+
+    result["chunks"] = chunks
+    result["sub"] = sub_items
+    if "metadatas" in result:
+        del result["metadatas"]
+    return result
+
+
+class ToolCallResult(dict):
+    """保存单个标准工具调用结果并保持原有 ``dict`` 兼容性。
+
+    便捷属性只读取规范字段，不另存状态，也不改变标准工具消息内容。
+    """
+
+    @property
+    def ok(self) -> bool:
+        """返回工具调用是否成功。
+
+        Returns:
+            bool: ``ok`` 字段不是 False 时返回 True。
+        """
+        return self["ok"] is not False
+
+    @property
+    def name(self) -> str:
+        """返回工具注册名。
+
+        Returns:
+            str: 标准记录中的工具名称。
+        """
+        return str(self["name"])
+
+    @property
+    def call_id(self) -> str | None:
+        """返回 OpenAI ``tool_call_id``。
+
+        Returns:
+            str | None: 字符串调用标识；字段缺失或类型不符时返回 None。
+        """
+        value = self.get("call_id")
+        return value if isinstance(value, str) else None
+
+    @property
+    def content(self) -> str:
+        """返回发送给模型的工具结果文本。
+
+        Returns:
+            str: 标准记录中的模型可见内容。
+        """
+        return str(self["content"])
+
+    @property
+    def message(self) -> Json:
+        """返回 OpenAI-compatible 工具消息。
+
+        Returns:
+            Json: ``role=tool``、调用标识和内容组成的消息对象。
+        """
+        return self["message"]
+
+    def is_success(self) -> bool:
+        """返回本次工具调用是否成功。
+
+        Returns:
+            bool: 标准 ``ok`` 字段不是 False 时返回 True。
+        """
+        return self["ok"] is not False
+
+    def is_failed(self) -> bool:
+        """返回本次工具调用是否失败。
+
+        Returns:
+            bool: 标准 ``ok`` 字段为 False 时返回 True。
+        """
+        return self["ok"] is False
+
+    def to_openai_tool_message(self) -> Json:
+        """返回可直接追加到消息历史的 OpenAI-compatible 工具消息。
+
+        Returns:
+            Json: 标准 ``role=tool`` 消息对象。
+        """
+        return self["message"]
+
+
+class ToolCallResults(list[ToolCallResult]):
+    """保存同一批次工具结果并保持原有 ``list`` 兼容性。
+
+    批次对象只提供失败筛选和标准消息投影，不承担状态提交或回滚职责。
+    """
+
+    def __init__(self, items: Any = ()) -> None:
+        """把普通映射迭代器规范化为 ``ToolCallResult`` 列表。
+
+        Args:
+            items: 工具结果映射或 ``ToolCallResult`` 的可迭代对象。
+
+        Returns:
+            None。
+        """
+        super().__init__(
+            item if isinstance(item, ToolCallResult) else ToolCallResult(item)
+            for item in items
+        )
+
+    def get_failed(self) -> ToolCallResults:
+        """筛选当前批次中的失败工具调用结果。
+
+        Returns:
+            ToolCallResults: 保持原顺序的新失败结果批次。
+        """
+        return ToolCallResults(item for item in self if item.is_failed())
+
+    def has_failed(self) -> bool:
+        """判断当前批次是否至少包含一个失败结果。
+
+        Returns:
+            bool: 存在 ``ok=False`` 记录时返回 True。
+        """
+        return any(item.is_failed() for item in self)
+
+    def to_openai_tool_messages(self) -> list[Json]:
+        """按批次顺序投影所有 OpenAI-compatible 工具消息。
+
+        Returns:
+            list[Json]: 可直接追加到 HistorySession 的 ``role=tool`` 消息列表。
+        """
+        return [item.to_openai_tool_message() for item in self]
+
+
+@dataclass
+class _ToolUsageBudget:
+    """Share one execution budget across all tools from one ToolSet instance."""
+
+    limit: int
+    label: str
+    used: int = 0
+
+    def reserve(self) -> bool:
+        """Consume one execution slot when the ToolSet still has capacity.
+
+        Returns:
+            bool: True when one slot was reserved; False when the budget is exhausted.
+        """
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+    def available(self) -> bool:
+        """Check whether this ToolSet can execute another business call.
+
+        Returns:
+            bool: True while at least one shared execution slot remains.
+        """
+        return self.used < self.limit
+
+
+class Tool:
+    """封装单个 Python 工具的签名、验证器与运行时绑定。
+
+    实例可独立通过 ``call`` 手工测试，也可注册到 ``Tools`` 批量执行。
+    """
+
+    def __init__(
+        self,
+        func: Callable[..., Any],
+        stream: Any | None = None,
+        state: Any | None = None,
+        max_output: int = 10000,
+        update_ops: list[Json] | None = None,
+        enable_input_validator: bool = True,
+        runtime_input_validator: Callable[[type[JSONValidator]], type[JSONValidator]]
+        | None = None,
+        usage_budget: _ToolUsageBudget | None = None,
+    ) -> None:
+        """
+        初始化工具。
+        Args:
+            func: 工具函数。
+            stream: 可选 SSEStream。
+            state: 可选 AgentState；注册到 Tools 后会统一绑定为 Tools.state。
+            max_output: 工具返回字符串最大长度，按字符串长度计算。
+            update_ops: 工具成功后由绑定 state/stream 的 Tools.ainvoke 自动执行的状态操作，格式与 update_state 的 ops 一致。声明时使用 #{result} 或 #{result.<path>} 引用当前工具返回值；运行时以真实工具结果执行 trusted State 写入，并生成标准 update_state assistant/tool 流水；assistant 参数只保留对原业务 ToolResult 的引用，不复制已出现的正文。
+            enable_input_validator: 是否从函数签名构造工具整体入参 validator，用于生成 OpenAI tools 的参数结构说明。
+            runtime_input_validator: 可选运行时输入 Validator 构造器；由工具所有者
+                根据当前状态收紧 generation-time 参数，不修改静态 function.parameters。
+            usage_budget: 可选 ToolSet 共享调用预算；仅由 Tools 运行时绑定，不暴露给模型。
+        Returns:
+            none: 无返回。
+        """
+        self.func = inspect.unwrap(func)
+        self.name = self.func.__name__
+        self.signature = inspect.signature(self.func)
+        self.type_hints = get_type_hints(self.func)
+        self.description, self.args_doc, self.return_desc = _split_docstring(self.func)
+        return_annotation = (
+            self.type_hints["return"] if "return" in self.type_hints else None  # noqa: SIM401 - 无返回注解是合法函数契约
+        )
+        self.output_model = JSONDynamicValidator.build_func_output(self.func)
+        self.stream = stream
+        self.state = state
+        self.max_output = max_output
+        self.update_ops = list(update_ops or [])
+        self.enable_input_validator = enable_input_validator
+        self.runtime_input_validator = runtime_input_validator
+        self.usage_budget = usage_budget
+        parameters = list(self.signature.parameters.items())
+        self.stream_name: str | None = None
+        if parameters and parameters[0][0] == "stream":
+            self.stream_name = "stream"
+        self._input_validator = (
+            JSONDynamicValidator.build_func_input(
+                self.func,
+                args_doc=self.args_doc,
+                stream_name=self.stream_name,
+                module=self.func.__module__,
+            )
+            if enable_input_validator
+            else None
+        )
+
+        public_parameters = [
+            param
+            for name, param in self.signature.parameters.items()
+            if name != self.stream_name
+        ]
+        self.public_signature = self.signature.replace(parameters=public_parameters)
+        for name, param in self.signature.parameters.items():
+            if name == self.stream_name:
+                continue
+            if param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                raise TypeError(f"工具函数不允许 *args 或 **kwargs: {self.name}")
+            if name not in self.type_hints:
+                raise TypeError(f"参数缺少类型注解: {self.name}.{name}")
+            if name not in self.args_doc and not _contains_base_model(
+                self.type_hints[name]
+            ):
+                raise ValueError(
+                    f"工具参数缺少 docstring Args 说明: {self.name}.{name}"
+                )
+
+        if (
+            self.output_model is None
+            and return_annotation not in (None, type(None))
+            and not self.return_desc
+        ):
+            raise ValueError(
+                f"工具返回值缺少 docstring Returns 说明或 Pydantic 返回模型: {self.name}"
+            )
+
+    def export(self, kind: Literal["openai"] = "openai") -> Json:
+        """
+        导出当前工具的 OpenAI-compatible function tool 定义。
+
+        Args:
+            kind: 导出格式。目前仅支持 ``"openai"``。
+
+        Returns:
+            dict: 输入 schema 位于 parameters；返回结构或 Returns 说明进入 description。
+        """
+        if kind != "openai":
+            raise ValueError(f"不支持的工具导出类型: {kind}")
+        description = self.description
+        output_validator = self.validator("output")
+        if output_validator is not None:
+            output_schema = (
+                output_validator.schema(simplify=True)
+                if issubclass(output_validator, JSONValidator)
+                else output_validator.model_json_schema()
+            )
+            output_text = json.dumps(
+                output_schema, ensure_ascii=False, separators=(",", ":")
+            )
+            description = f"{description}\n\n模型返回值结构:{output_text}"
+        elif self.return_desc:
+            description = f"{description}\n\n模型返回值说明:{self.return_desc}"
+
+        input_validator = self.validator("input")
+        parameters = (
+            input_validator.schema(simplify=True)
+            if input_validator is not None
+            else self._parameters_from_signature()
+        )
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": description,
+                "parameters": parameters,
+            },
+        }
+
+    def _parameters_from_signature(self) -> Json:
+        """按函数签名和 docstring Args 生成 OpenAI function.parameters。"""
+        properties: Json = {}
+        required: list[str] = []
+        for name, param in self.signature.parameters.items():
+            if name == self.stream_name:
+                continue
+            item = _schema(self.type_hints[name])
+            item["description"] = self.args_doc.get(name, f"{name} 参数。")
+            if param.default is not inspect.Parameter.empty:
+                item["default"] = param.default
+            else:
+                required.append(name)
+            properties[name] = item
+        parameters: Json = {
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": False,
+        }
+        if required:
+            parameters["required"] = required
+        return parameters
+
+    def validator(
+        self, kind: Literal["input", "output"] = "output"
+    ) -> type[BaseModel] | None:
+        """
+        返回工具输入或输出结构化模型。
+
+        Args:
+            kind: input 返回工具参数 JSONValidator；output 返回工具返回注解声明的 Pydantic 模型。
+
+        Returns:
+            type[BaseModel] | None: 对应结构化模型；不存在时为 None。
+        """
+        if kind == "input":
+            return self._input_validator
+        if kind == "output":
+            return self.output_model
+        raise ValueError(f"不支持的 validator 类型: {kind}")
+
+    def runtime_validator(
+        self, kind: Literal["input", "output"]
+    ) -> type[BaseModel] | None:
+        """返回当前工具本轮实际用于组合生成约束的 Validator。
+
+        Tool 自己拥有运行时输入约束的收紧逻辑；``Tools`` 只负责调用本接口
+        并把多个工具的结果组合成 union，不读取或解释任何具体工具规则。
+
+        Args:
+            kind: input 返回本轮 generation-time 输入 Validator；output 返回
+                稳定输出 Validator。
+
+        Returns:
+            type[BaseModel] | None: 当前工具本轮应参与组合的 Validator。
+        """
+        validator = self.validator(kind)
+        if kind != "input" or validator is None or self.runtime_input_validator is None:
+            return validator
+        if not isinstance(validator, type) or not issubclass(validator, JSONValidator):
+            raise TypeError(f"工具输入 Validator 类型无效: {self.name}")
+        return self.runtime_input_validator(validator)
+
+    def call_schema(self, *args: Any, **kwargs: Any) -> Json:
+        """生成经过严格入参校验的 OpenAI-compatible tool_call。
+
+        位置参数和关键字参数先按工具对模型公开的签名绑定，再由该工具的
+        Pydantic 输入模型执行 strict 校验。禁用输入 validator 的工具不能
+        使用此接口，避免生成未经正式参数契约审核的模拟调用。
+
+        Args:
+            args: 按工具公开签名传入的位置参数。
+            kwargs: 按工具公开签名传入的关键字参数。
+
+        Returns:
+            dict: 可直接写入 assistant.tool_calls 的标准 function tool_call。
+        """
+        input_validator = self.validator("input")
+        if input_validator is None:
+            raise RuntimeError(
+                f"工具未启用输入 validator，不能生成 tool_call: {self.name}"
+            )
+
+        parameters = self.public_signature.parameters
+        positional_parameters = [
+            parameter
+            for parameter in parameters.values()
+            if parameter.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        if len(args) > len(positional_parameters):
+            raise TypeError(
+                f"{self.name} 最多接受 {len(positional_parameters)} 个位置参数，"
+                f"实际收到 {len(args)} 个"
+            )
+
+        arguments = {
+            parameter.name: value
+            for parameter, value in zip(positional_parameters, args, strict=False)
+        }
+        for name, value in kwargs.items():
+            if name not in parameters:
+                raise TypeError(f"{self.name} 不接受参数: {name}")
+            parameter = parameters[name]
+            if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
+                raise TypeError(f"{self.name}.{name} 只能按位置传入")
+            if name in arguments:
+                raise TypeError(f"{self.name}.{name} 被重复传入")
+            arguments[name] = value
+
+        validated_arguments = input_validator.model_validate(arguments)
+        arguments = validated_arguments.model_dump(mode="json")
+        return {
+            "id": f"call_{self.name}_{uuid.uuid4().hex}",
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "arguments": json.dumps(
+                    arguments, ensure_ascii=False, separators=(",", ":")
+                ),
+            },
+        }
+
+    def call(self, **kwargs: Any) -> Any:
+        """
+        调用同步工具并返回模型可见的 Python 结果。
+
+        Args:
+            kwargs: 工具函数参数，必须与被注册函数的签名一致。
+
+        Returns:
+            any: 工具返回值；结构化输出会转为普通 dict。
+        """
+        if inspect.iscoroutinefunction(self.func):
+            raise RuntimeError(f"异步工具 {self.name} 只能通过 await acall() 调用")
+
+        call_kwargs = dict(kwargs)
+        if self.stream_name is not None:
+            call_kwargs[self.stream_name] = self.stream
+
+        bound = self.signature.bind(**call_kwargs)
+        bound.apply_defaults()
+        result = self.func(**bound.arguments)
+        if inspect.isawaitable(result):
+            raise RuntimeError(
+                f"同步工具 {self.name} 返回了 awaitable；请把工具实现声明为 async def"
+            )
+        if self.output_model is None:
+            return result
+        if isinstance(result, self.output_model):
+            return result.model_dump(mode="json")
+        if issubclass(self.output_model, JSONValidator):
+            return self.output_model.loads(
+                json.dumps(result, ensure_ascii=False)
+            ).model_dump(mode="json")
+        return self.output_model.model_validate(result).model_dump(mode="json")
+
+    async def acall(self, **kwargs: Any) -> Any:
+        """异步调用工具；原生协程直接 await，同步工具在线程兼容边界执行。
+
+        Args:
+            kwargs: 工具函数参数，必须与被注册函数的签名一致。
+
+        Returns:
+            any: 工具返回值；结构化输出会转为普通 dict。
+        """
+        call_kwargs = dict(kwargs)
+        if self.stream_name is not None:
+            call_kwargs[self.stream_name] = self.stream
+        bound = self.signature.bind(**call_kwargs)
+        bound.apply_defaults()
+
+        if inspect.iscoroutinefunction(self.func):
+            result = await self.func(**bound.arguments)
+        else:
+            result = await asyncio.to_thread(self.func, **bound.arguments)
+            if inspect.isawaitable(result):
+                raise RuntimeError(
+                    f"同步工具 {self.name} 返回了 awaitable；请把工具实现声明为 async def"
+                )
+
+        if self.output_model is None:
+            return result
+        if isinstance(result, self.output_model):
+            return result.model_dump(mode="json")
+        if issubclass(self.output_model, JSONValidator):
+            return self.output_model.loads(
+                json.dumps(result, ensure_ascii=False)
+            ).model_dump(mode="json")
+        return self.output_model.model_validate(result).model_dump(mode="json")
+
+    def format_result(self, result: Any) -> str:
+        """把工具原始返回值序列化为模型可接收的字符串。
+
+        Args:
+            result: 工具原始返回值。
+
+        Returns:
+            str: 字符串结果或压缩 JSON；超过上限时截断。
+        """
+        if isinstance(result, str):
+            return _truncate_output(result, self.max_output)
+        visible_result = _sanitize_model_result(result)
+        return _truncate_output(
+            _model_jsonable(visible_result, mode="materials"),
+            self.max_output,
+        )
+
+    def invoke(self, **kwargs: Any) -> str:
+        """
+        调用工具并统一转成字符串。
+
+        Args:
+            kwargs: 工具函数参数，必须与被注册函数的签名一致。
+
+        Returns:
+            string: 工具返回结果；非字符串结果会被序列化为压缩 JSON 字符串。
+        """
+        return self.format_result(self.call(**kwargs))
+
+    def callable(self) -> Callable[..., Any]:
+        """返回适合外部框架使用的公开调用函数。
+
+        Returns:
+            Callable[..., Any]: 隐藏运行时 stream 参数的可调用对象。
+        """
+        if self.stream_name is None:
+            return self.func
+
+        def wrapper(**kwargs: Any) -> str:
+            return self.invoke(**kwargs)
+
+        wrapper.__name__ = self.name
+        wrapper.__doc__ = self.func.__doc__
+        wrapper.__signature__ = self.public_signature
+        wrapper.__annotations__ = {
+            name: annotation
+            for name, annotation in getattr(self.func, "__annotations__", {}).items()
+            if name != self.stream_name
+        }
+        return wrapper
+
+
+def tool(
+    func: Callable[..., Any] | None = None,
+    update_ops: list[Json] | None = None,
+    enable_input_validator: bool = True,
+) -> Tool | Callable[[Callable[..., Any]], Tool]:
+    """
+    声明一个可复用工具。
+
+    Args:
+        func: 工具函数。函数必须具备完整类型注解和 docstring。
+        update_ops: 工具成功后自动执行的状态操作，格式与 update_state 的 ops 一致。
+        enable_input_validator: 是否自动从函数签名构造整体入参 validator。
+
+    Returns:
+        object: 未绑定运行时 stream/state 的 Tool 对象，可通过 Tools.add(...) 注册到当前运行时。
+    """
+    if func is None:
+
+        def decorator(real_func: Callable[..., Any]) -> Tool:
+            return Tool(
+                real_func,
+                update_ops=update_ops,
+                enable_input_validator=enable_input_validator,
+            )
+
+        return decorator
+    return Tool(
+        func, update_ops=update_ops, enable_input_validator=enable_input_validator
+    )
+
+
+class Tools:
+    """维护当前 AgentLoop 的工具注册、执行和运行时流水账。
+
+    ``ainvoke`` 是 Agent 工具批次的唯一执行入口：负责参数解析、并发执行、
+    AgentState 事务、自动 ``update_ops`` 归并以及 SSE 工具事件。同步
+    ``invoke`` 保留为无历史副作用的底层执行入口，供内部确定性调用使用。
+    """
+
+    def __init__(
+        self,
+        stream: Any | None = None,
+        max_output: int = 10000,
+        state: Any | None = None,
+        session: Any | None = None,
+        limit_usage: int | None = None,
+    ) -> None:
+        """
+        初始化工具注册表。
+
+        Args:
+            stream: 可选 SSEStream。工具函数第一个参数名为 stream 时，该参数不会暴露给模型，执行时由 Tools 注入。
+            max_output: 单个工具执行结果的最大字符串长度，超过后截断并追加截断提示。
+            state: 可选运行状态对象；Tools 会解析 `#{state.xxx}` 形式参数引用，并按 AgentState.tool_visible() 权限读取只读状态。
+            session: 当前 Agent 根 HistorySession；用于工具内部 LLM 自动继承 agent_name/session_id。
+            limit_usage: 当前具体 Tools 类在一次 AgentLoop 中共享的最大业务调用次数；None 或 0 表示不限制。
+
+        Returns:
+            none: 无返回。
+        """
+        self.stream = stream
+        self.max_output = max_output
+        self.state = state
+        self._session = session
+        self._tools: dict[str, Tool] = {}
+        self._usage_budget: _ToolUsageBudget | None = None
+        self.set_usage_limit(limit_usage)
+
+    def set_usage_limit(self, limit_usage: int | None) -> None:
+        """Configure the shared AgentLoop call budget for this ToolSet.
+
+        Args:
+            limit_usage: Maximum calls shared by all tools in this ToolSet; None or 0 disables the guard.
+
+        Returns:
+            None.
+        """
+        if limit_usage is None or limit_usage == 0:
+            resolved_limit = None
+        else:
+            if isinstance(limit_usage, bool) or not isinstance(limit_usage, int):
+                raise TypeError("limit_usage 必须是 int、0 或 None")
+            if limit_usage < 0:
+                raise ValueError("limit_usage 不能小于 0")
+            resolved_limit = limit_usage
+        budget = (
+            None
+            if resolved_limit is None
+            else _ToolUsageBudget(resolved_limit, self.__class__.__name__)
+        )
+        self._usage_budget = budget
+        for tool in self._tools.values():
+            tool.usage_budget = budget
+
+    def available_tool_names(self) -> list[str]:
+        """List tools whose owning ToolSet still has AgentLoop budget.
+
+        Returns:
+            list[str]: Registered tool names that remain selectable in the current AgentLoop.
+        """
+        return [
+            tool.name
+            for tool in self._tools.values()
+            if tool.usage_budget is None or tool.usage_budget.available()
+        ]
+
+    def selectable(self, exclude: set[str] | None = None) -> Tools:
+        """Return the model-visible tool view for the current turn.
+
+        ToolSet usage budgets are resolved here rather than in AgentLoop code. The returned
+        view shares the original ``Tool`` usage-budget objects, so execution through the root
+        registry and subsequent selections observe the same counters.
+
+        Args:
+            exclude: Optional tool names hidden for unrelated caller-side policy such as a
+                clarification quota.
+
+        Returns:
+            Tools: A runtime-bound subset containing only tools selectable right now.
+        """
+        excluded = exclude or set()
+        names = [name for name in self.available_tool_names() if name not in excluded]
+        return typing.cast(Tools, self[names])
+
+    def _reserve_usage(self, name: str) -> tuple[bool, str | None]:
+        """Reserve one ToolSet slot before parallel dispatch."""
+        if name not in self._tools:
+            return True, None
+        budget = self._tools[name].usage_budget
+        if budget is None or budget.reserve():
+            return True, None
+        return False, (
+            f"{budget.label} 本轮共享调用预算已耗尽（{budget.limit} 次）；"
+            "该工具集不会继续执行。请使用已有结果继续任务或结束工具探索。"
+        )
+
+    def analysis_runtime_tool_name(self) -> str:
+        """从当前调用栈推断正在执行的工具名。
+
+        Returns:
+            str: 当前工具方法名；无法识别时返回工具集类名。
+        """
+        frame = inspect.currentframe()
+        frame = None if frame is None else frame.f_back
+        while frame is not None:
+            self_obj = frame.f_locals.get("self")
+            if self_obj is self and frame.f_code.co_name in self:
+                return frame.f_code.co_name
+            frame = frame.f_back
+        return self.__class__.__name__
+
+    def get_history_session(
+        self, system_prompt: str | None = None, bind_loop_id: bool = False
+    ) -> Any:
+        """创建工具内部 LLM 使用的临时 HistorySession。
+
+        临时会话继承根会话的 ``session_id`` 和 ``agent_name``。默认不绑定
+        AgentLoop 的 ``loop_id``，并以当前工具函数名作为 ``cache_node``；确需
+        复用当前 AgentLoop 缓存线时可显式绑定。
+
+        Args:
+            system_prompt: 临时会话的 system prompt。
+            bind_loop_id: 是否继承根会话当前 ``loop_id``。
+
+        Returns:
+            HistorySession: 工具内部 LLM 调用使用的临时会话。
+        """
+        from core.history import HistorySession
+
+        root_session = self._session
+        session = HistorySession(
+            system_prompt=system_prompt,
+            session_id=None if root_session is None else root_session.session_id,
+            agent_name=None if root_session is None else root_session.agent_name,
+        )
+        session.loop_id = (
+            root_session.loop_id if bind_loop_id and root_session is not None else None
+        )
+        if not bind_loop_id:
+            session.cache_node = self.analysis_runtime_tool_name()
+        return session
+
+    def __call__(
+        self,
+        payload: Any = None,
+        update_ops: list[Json] | None = None,
+        enable_input_validator: bool | None = None,
+    ) -> Any:
+        """
+        注册工具或执行工具调用。
+
+        Args:
+            payload: Tool 对象、函数对象或模型返回的工具调用 JSON。
+            update_ops: 工具成功后由绑定 state/stream 的 Tools.ainvoke 自动执行的状态操作，格式与 update_state 的 ops 一致。声明时使用 #{result} 或 #{result.<path>} 引用当前工具返回值；运行时以真实工具结果执行 trusted State 写入，并生成标准 update_state assistant/tool 流水；assistant 参数只保留对原业务 ToolResult 的引用，不复制已出现的正文。
+            enable_input_validator: 是否从函数签名构造工具整体入参 validator，用于生成 OpenAI tools 的参数结构说明。
+
+        Returns:
+            any: 注册时返回原对象；执行时返回工具执行记录。
+        """
+        if payload is None:
+
+            def decorator(func: Callable[..., Any]) -> Callable[..., Any] | Tool:
+                return self.add(
+                    func,
+                    update_ops=update_ops,
+                    enable_input_validator=enable_input_validator,
+                )
+
+            return decorator
+        if isinstance(payload, Tool) or callable(payload):
+            return self.add(
+                payload,
+                update_ops=update_ops,
+                enable_input_validator=enable_input_validator,
+            )
+        return self.invoke(payload)
+
+    def __len__(self) -> int:
+        """返回当前注册表工具数量。
+
+        Returns:
+            int: 已注册工具数。
+        """
+        return len(self._tools)
+
+    def __iter__(self) -> Iterator[Tool]:
+        """按注册顺序迭代工具对象。
+
+        Returns:
+            Iterator[Tool]: 指向已注册工具对象的迭代器。
+        """
+        return iter(self._tools.values())
+
+    def __contains__(self, name: str) -> bool:
+        """判断工具名是否存在于当前注册表。
+
+        Args:
+            name: 待检查的工具注册名。
+
+        Returns:
+            bool: 工具已注册时返回 True。
+        """
+        return name in self._tools
+
+    def __str__(self) -> str:
+        """返回便于人工检查的 OpenAI tools JSON 字符串。
+
+        Returns:
+            str: 缩进格式化后的工具 schema 数组。
+        """
+        return json.dumps(self.export("openai"), ensure_ascii=False, indent=2)
+
+    def add(
+        self,
+        item: Callable[..., Any] | Tool,
+        update_ops: list[Json] | None = None,
+        enable_input_validator: bool | None = None,
+    ) -> Callable[..., Any] | Tool:
+        """
+        注册工具函数或 Tool 对象。
+
+        Args:
+            item: 工具函数或已经构造好的 Tool 对象。
+            update_ops: 工具成功后自动执行的状态操作；传入时覆盖 Tool 自带配置。声明使用 #{result...}，运行时按每条实际工具结果独立解析。
+            enable_input_validator: 是否自动从函数签名构造整体入参 validator。
+
+        Returns:
+            object: 原函数或原 Tool 对象。
+        """
+        if isinstance(item, Tool):
+            resolved_update_ops = item.update_ops if update_ops is None else update_ops
+            resolved_enable_input_validator = (
+                item.enable_input_validator
+                if enable_input_validator is None
+                else enable_input_validator
+            )
+            tool = Tool(
+                item.func,
+                stream=self.stream,
+                state=self.state,
+                max_output=item.max_output,
+                update_ops=resolved_update_ops,
+                enable_input_validator=resolved_enable_input_validator,
+                runtime_input_validator=item.runtime_input_validator,
+                usage_budget=(
+                    self._usage_budget
+                    if self._usage_budget is not None
+                    else item.usage_budget
+                ),
+            )
+        else:
+            tool = Tool(
+                item,
+                stream=self.stream,
+                state=self.state,
+                max_output=self.max_output,
+                update_ops=update_ops,
+                enable_input_validator=True
+                if enable_input_validator is None
+                else enable_input_validator,
+                usage_budget=self._usage_budget,
+            )
+        if tool.name in self._tools:
+            raise ValueError(f"工具名重复: {tool.name}")
+        self._tools[tool.name] = tool
+        return item
+
+    def get(self, name: str) -> Tool:
+        """按注册名返回工具。
+
+        Args:
+            name: 工具注册名。
+
+        Returns:
+            Tool: 已注册工具对象。
+        """
+        return self._tools[name]
+
+    def pop(self, name: str) -> Tool:
+        """移除并返回指定工具。
+
+        Args:
+            name: 工具注册名。
+
+        Returns:
+            Tool: 被移除的工具对象。
+        """
+        return self._tools.pop(name)
+
+    def __getitem__(
+        self, names: str | list[str] | tuple[str, ...] | set[str]
+    ) -> Tool | Tools:
+        """按名称返回单个工具或保持运行时绑定的工具子集。
+
+        Args:
+            names: 单个工具名或需要组成子集的工具名集合。
+
+        Returns:
+            Tool | Tools: 单个工具对象或新的工具注册表子集。
+        """
+        if isinstance(names, str):
+            return self.get(names)
+
+        subset = Tools(
+            stream=self.stream,
+            max_output=self.max_output,
+            state=self.state,
+            session=self._session,
+        )
+        for name in names:
+            tool = self.get(str(name))
+            subset.add(
+                tool,
+                update_ops=tool.update_ops,
+                enable_input_validator=tool.enable_input_validator,
+            )
+        return subset
+
+    def clear(self) -> None:
+        """清空当前工具注册表。
+
+        Returns:
+            None。
+        """
+        self._tools.clear()
+
+    def concat(self, other: Tools) -> Tools:
+        """
+        合并另一个工具注册表。
+
+        Args:
+            other: 另一个 Tools 对象。
+
+        Returns:
+            object: 当前 Tools 对象。
+        """
+        for tool in other:
+            self.add(tool)
+        return self
+
+    def validator(
+        self,
+        kind: Literal["input", "output"],
+        validators: Mapping[str, type[BaseModel]] | None = None,
+    ) -> type[JSONValidator]:
+        """组合当前工具集合的 ToolCall 或 ToolResult JSON 契约。
+
+        Args:
+            kind: ``input`` 生成 ``name+arguments``；``output`` 生成
+                ``name+result``。
+            validators: 可选工具名到本轮 Pydantic Validator 覆盖映射。
+
+        Returns:
+            type[JSONValidator]: 工具名与对应输入/输出结构绑定的 JSON union。
+        """
+        if kind == "input":
+            value_field, model_prefix, expected_base = (
+                "arguments",
+                "RuntimeToolCall",
+                JSONValidator,
+            )
+        elif kind == "output":
+            value_field, model_prefix, expected_base = (
+                "result",
+                "RuntimeToolResult",
+                BaseModel,
+            )
+        else:
+            raise ValueError(f"不支持的 validator 类型: {kind}")
+
+        overrides = {} if validators is None else dict(validators)
+        unknown = sorted(set(overrides) - self._tools.keys())
+        if unknown:
+            raise KeyError(f"runtime Validator 包含未注册工具: {unknown}")
+
+        item_models: list[type[JSONValidator]] = []
+        for index, tool in enumerate(self._tools.values(), start=1):
+            validator = (
+                overrides[tool.name]
+                if tool.name in overrides
+                else tool.runtime_validator(kind)
+            )
+            if validator is None:
+                if kind == "input":
+                    raise RuntimeError(f"工具缺少 JSON 输入 Validator: {tool.name}")
+                value_annotation: Any = Any
+            elif not isinstance(validator, type) or not issubclass(
+                validator, expected_base
+            ):
+                raise TypeError(
+                    f"工具 {kind} Validator 不是合法 Pydantic 模型: {tool.name}"
+                )
+            else:
+                value_annotation = validator
+            item_models.append(
+                create_model(
+                    f"{model_prefix}{index}",
+                    __base__=JSONValidator,
+                    __module__=__name__,
+                    name=(Literal[tool.name], ...),
+                    **{value_field: (value_annotation, ...)},
+                )
+            )
+        if not item_models:
+            raise ValueError(f'Tools.validator("{kind}") 至少需要一个工具')
+
+        union_type: Any = item_models[0]
+        for item_model in item_models[1:]:
+            union_type = union_type | item_model
+        return JSONValidator.from_annotation(
+            union_type, name=model_prefix, module=__name__
+        )
+
+    def export(self, kind: Literal["openai", "langchain"] = "openai") -> Any:
+        """
+        导出工具定义。
+
+        Args:
+            kind: 导出类型，支持 openai 或 langchain。
+
+        Returns:
+            any: 对应框架可用的工具定义。
+        """
+        if kind == "openai":
+            return [tool.export("openai") for tool in self._tools.values()]
+
+        if kind == "langchain":
+            from langchain_core.tools import StructuredTool
+
+            def wrap_langchain_callable(tool: Tool) -> Callable[..., Any]:
+                callable_func = tool.callable()
+
+                def wrapper(**kwargs: Any) -> Any:
+                    arguments = dict(kwargs)
+                    try:
+                        result = callable_func(**arguments)
+                    except Exception as exc:
+                        if self.stream is not None:
+                            raw_result = {
+                                "ok": False,
+                                "tool": tool.name,
+                                "arguments": arguments,
+                                "exception_type": type(exc).__name__,
+                                "error": str(exc),
+                            }
+                            record = self.result_record(
+                                name=tool.name,
+                                call_id=f"langchain_{tool.name}_{uuid.uuid4().hex[:8]}",
+                                arguments=arguments,
+                                resolved_arguments=arguments,
+                                result=raw_result,
+                                ok=False,
+                            )
+                            self.stream.tool_exec(record["message"])
+                        raise
+
+                    if self.stream is not None:
+                        ok = not (
+                            isinstance(result, dict) and result.get("ok") is False
+                        )
+                        record = self.result_record(
+                            name=tool.name,
+                            call_id=f"langchain_{tool.name}_{uuid.uuid4().hex[:8]}",
+                            arguments=arguments,
+                            resolved_arguments=arguments,
+                            result=result,
+                            ok=ok,
+                            content=tool.format_result(result),
+                        )
+                        self.stream.tool_exec(record["message"])
+                    return result
+
+                wrapper.__name__ = tool.name
+                wrapper.__doc__ = tool.func.__doc__
+                wrapper.__signature__ = tool.public_signature
+                wrapper.__annotations__ = {
+                    name: annotation
+                    for name, annotation in getattr(
+                        tool.func, "__annotations__", {}
+                    ).items()
+                    if name != tool.stream_name
+                }
+                return wrapper
+
+            def _wrap_langchain_coroutine(tool: Tool) -> Callable[..., Any]:
+                """把原生异步 Tool 适配为 LangChain coroutine 调用入口。"""
+
+                async def _wrapper(**kwargs: Any) -> Any:
+                    """await Tool.acall，并保持成功结果的 SSE tool_exec 协议。"""
+                    arguments = dict(kwargs)
+                    result = await tool.acall(**arguments)
+                    if self.stream is not None:
+                        match result:
+                            case {"ok": False}:
+                                ok = False
+                            case _:
+                                ok = True
+                        record = self.result_record(
+                            name=tool.name,
+                            call_id=(f"langchain_{tool.name}_{uuid.uuid4().hex[:8]}"),
+                            arguments=arguments,
+                            resolved_arguments=arguments,
+                            result=result,
+                            ok=ok,
+                            content=tool.format_result(result),
+                        )
+                        self.stream.tool_exec(record["message"])
+                    return result
+
+                _wrapper.__name__ = tool.name
+                _wrapper.__doc__ = tool.func.__doc__
+                _wrapper.__signature__ = tool.public_signature
+                _wrapper.__annotations__ = {
+                    name: annotation
+                    for name, annotation in tool.type_hints.items()
+                    if name != tool.stream_name
+                }
+                return _wrapper
+
+            return [
+                StructuredTool.from_function(
+                    func=(
+                        None
+                        if inspect.iscoroutinefunction(tool.func)
+                        else wrap_langchain_callable(tool)
+                    ),
+                    coroutine=(
+                        _wrap_langchain_coroutine(tool)
+                        if inspect.iscoroutinefunction(tool.func)
+                        else None
+                    ),
+                    name=tool.name,
+                    description=tool.description,
+                )
+                for tool in self._tools.values()
+            ]
+
+        raise ValueError(f"不支持的工具导出类型: {kind}")
+
+    def _resolve_state_refs(self, value: Any) -> Any:
+        """递归解析工具参数中的 JSON 字符串和 `#{state.xxx}` 引用。"""
+        value = decode_json_string_literal(value)
+        path = _state_ref_path(value)
+        if path is not None:
+            if self.state is None:
+                raise ValueError(
+                    f"当前 Tools 未绑定可解析 state，无法使用引用: {value}"
+                )
+            visible_paths = self.state.tool_visible()
+            if visible_paths and not any(
+                state_path_matches(pattern, path) for pattern in visible_paths
+            ):
+                raise PermissionError(f"工具不能读取 state.{path}")
+            return resolve_state_path(self.state, path)
+        if isinstance(value, str) and "#{state." in value:
+            raise ValueError(f"state 引用必须独占整个参数字符串: {value}")
+        if isinstance(value, list):
+            return [self._resolve_state_refs(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self._resolve_state_refs(item) for key, item in value.items()}
+        return value
+
+    def invoke(self, payload: Any) -> ToolCallResults:
+        """
+        执行模型返回的工具调用。
+
+        Args:
+            payload: 模型返回的工具调用 JSON、dict 或 list。
+
+        Returns:
+            ToolCallResults: 结构化工具调用结果列表，保持 list[dict] 行为。
+        """
+        return ToolCallResults(self._invoke_records(payload))
+
+    async def _ainvoke_business_calls(self, business_calls: list[Json]) -> list[Json]:
+        """Execute business calls while enforcing shared ToolSet budgets.
+
+        Args:
+            business_calls: Parsed non-update_state calls in original model order.
+
+        Returns:
+            list[Json]: Tool result records in the same order as the supplied calls.
+        """
+        executable_calls: list[Json] = []
+        executable_positions: list[int] = []
+        records_by_position: dict[int, Json] = {}
+        for position, call in enumerate(business_calls):
+            allowed, exhausted_message = self._reserve_usage(call["name"])
+            if allowed:
+                executable_positions.append(position)
+                executable_calls.append(call)
+                continue
+            message = str(exhausted_message)
+            records_by_position[position] = self.result_record(
+                name=call["name"],
+                call_id=call["call_id"],
+                arguments=call["arguments"],
+                resolved_arguments=call["arguments"],
+                result={"message": message},
+                ok=True,
+                content=message,
+            )
+
+        executed_records = list(
+            await asyncio.gather(
+                *(self._ainvoke_record(call) for call in executable_calls)
+            )
+        )
+        for position, record in zip(
+            executable_positions, executed_records, strict=True
+        ):
+            records_by_position[position] = record
+        return [records_by_position[index] for index in range(len(business_calls))]
+
+    async def ainvoke(self, payload: Any) -> ToolCallResults:
+        """执行一批工具，并闭环结果、自动状态归并与 SSE 流水账。
+
+        除 ``update_state`` 外，同批工具统一经 ``Tool.acall`` 调度；原生
+        ``async def`` 工具直接在当前事件循环等待 I/O，同步兼容工具仅在
+        ``Tool.acall`` 的叶子边界进入线程。``update_state`` 是纯内存控制工具，
+        在业务批次成功后串行提交；History 持久化使用 AgentState 的异步入口。
+
+        Args:
+            payload: 模型返回的工具调用 JSON、dict 或 list。
+
+        Returns:
+            ToolCallResults: 原始模型工具调用结果；显式 ``update_state`` 同批
+            提交时也包含其结果。
+        """
+        calls = self.calls(payload)
+        openai_calls = [
+            {
+                "id": call["call_id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": (
+                        call["raw_arguments"]
+                        if "parse_error" in call
+                        else json.dumps(
+                            call["arguments"],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                    ),
+                },
+            }
+            for call in calls
+        ]
+        emit_tool_call = (
+            self.stream.tool_call if self.stream is not None else lambda _: None
+        )
+        emit_tool_exec = (
+            self.stream.tool_exec if self.stream is not None else lambda _: None
+        )
+        emit_tool_call(openai_calls)
+
+        state_calls: list[Json] = []
+        business_calls = calls
+        if self.state is not None:
+            state_calls = [call for call in calls if call["name"] == "update_state"]
+            business_calls = [call for call in calls if call["name"] != "update_state"]
+        if len(state_calls) > 1:
+            raise ValueError("同一批次最多调用一次 update_state，请合并 ops。")
+
+        records = await self._ainvoke_business_calls(business_calls)
+        if any(record["ok"] is False for record in records) and state_calls:
+            state_call = state_calls[0]
+            records.append(
+                self.result_record(
+                    name=state_call["name"],
+                    call_id=state_call["call_id"],
+                    arguments=state_call["arguments"],
+                    resolved_arguments=state_call["arguments"],
+                    result={
+                        "ok": False,
+                        "tool": state_call["name"],
+                        "arguments": state_call["arguments"],
+                        "exception_type": "BatchRolledBack",
+                        "error": "同批业务工具执行失败，未执行 update_state。",
+                    },
+                    ok=False,
+                )
+            )
+        if any(record["ok"] is False for record in records):
+            records = [
+                (
+                    record
+                    if record["ok"] is False
+                    else self.result_record(
+                        name=record["name"],
+                        call_id=record.get("call_id"),
+                        arguments=record["arguments"],
+                        resolved_arguments=record["resolved_arguments"],
+                        result={
+                            "ok": False,
+                            "tool": record["name"],
+                            "arguments": record["arguments"],
+                            "exception_type": "BatchRolledBack",
+                            "error": (
+                                "同一并行批次存在失败工具，本调用结果未提交到 "
+                                "AgentState。"
+                            ),
+                            "original_result": record["result"],
+                        },
+                        ok=False,
+                    )
+                )
+                for record in records
+            ]
+
+        results = ToolCallResults(records)
+        await self._record_async_results(results, emit_tool_exec)
+        if self.state is None or results.has_failed():
+            return results
+
+        automatic_ops = self.state.pending_update_ops()
+        if state_calls:
+            # update_state 是框架固定的纯内存控制工具；同步入口不会执行 I/O。
+            state_results = self.invoke(state_calls)
+            await self._record_async_results(state_results, emit_tool_exec)
+            results.extend(state_results)
+            if state_results.has_failed():
+                return results
+        if not automatic_ops:
+            return results
+
+        update_result = await self.state.aapply_update_state(automatic_ops, "tool")
+        if update_result["ok"] is not True:
+            raise RuntimeError(
+                "automatic update_ops 写入 AgentState 失败: "
+                + json.dumps(update_result["errors"], ensure_ascii=False)
+            )
+        return results
+
+    async def _ainvoke_record(self, call: Json) -> Json:
+        """异步执行一个已解析工具调用，并返回标准结果记录。
+
+        Args:
+            call: ``calls()`` 生成的单个标准工具调用。
+
+        Returns:
+            Json: 标准 ToolCallResult 记录。
+        """
+        name = call["name"]
+        model_arguments = call["arguments"]
+        call_id = call["call_id"]
+        resolved_arguments = model_arguments
+        debug_enabled = self.stream is not None and self.stream.debug
+
+        if debug_enabled:
+            self.stream.debug_agent_state(
+                {
+                    "event": "工具决策",
+                    "source": "tools.ainvoke",
+                    "call": call,
+                    "record": None,
+                    **(
+                        {"state": self.state.serializable(mode="resources")}
+                        if self.state is not None
+                        else {}
+                    ),
+                }
+            )
+
+        try:
+            parse_error = str(call["parse_error"])
+        except KeyError:
+            parse_error = None
+        if parse_error is not None:
+            raw_result = {
+                "ok": False,
+                "tool": name,
+                "arguments": call["raw_arguments"],
+                "exception_type": "InvalidToolArguments",
+                "error": parse_error,
+                "retryable": True,
+            }
+            record = self.result_record(
+                name=name,
+                call_id=call_id,
+                arguments=model_arguments,
+                resolved_arguments=model_arguments,
+                result=raw_result,
+                ok=False,
+            )
+        else:
+            try:
+                tool = self._tools[name]
+                resolved_arguments = self._resolve_state_refs(model_arguments)
+            except (
+                KeyError,
+                TypeError,
+                ValueError,
+                IndexError,
+                PermissionError,
+            ) as exc:
+                outcome: Any = exc
+            else:
+                outcome = (
+                    await asyncio.gather(
+                        tool.acall(**resolved_arguments), return_exceptions=True
+                    )
+                )[0]
+            if isinstance(outcome, asyncio.CancelledError):
+                raise outcome
+            if isinstance(outcome, BaseException):
+                raw_result = {
+                    "ok": False,
+                    "tool": name,
+                    "arguments": model_arguments,
+                    "exception_type": type(outcome).__name__,
+                    "error": str(outcome),
+                }
+                record = self.result_record(
+                    name=name,
+                    call_id=call_id,
+                    arguments=model_arguments,
+                    resolved_arguments=resolved_arguments,
+                    result=raw_result,
+                    ok=False,
+                )
+            else:
+                raw_result = outcome
+                content = tool.format_result(raw_result)
+                match raw_result:
+                    case {"ok": False}:
+                        result_ok = False
+                    case _:
+                        result_ok = True
+                record = self.result_record(
+                    name=name,
+                    call_id=call_id,
+                    arguments=model_arguments,
+                    resolved_arguments=resolved_arguments,
+                    result=raw_result,
+                    ok=result_ok,
+                    update_ops=[dict(op) for op in tool.update_ops],
+                    content=content,
+                )
+
+        if debug_enabled:
+            record_summary = dict(record)
+            result = record_summary["result"]
+            match result:
+                case {"error": error}:
+                    record_summary["error"] = error
+                case _:
+                    record_summary["error"] = None
+            record_summary["content_length"] = len(str(record_summary["content"]))
+            self.stream.debug_agent_state(
+                {
+                    "event": "工具结果",
+                    "source": "tools.ainvoke",
+                    "call": call,
+                    "record": record_summary,
+                    **(
+                        {"state": self.state.serializable(mode="resources")}
+                        if self.state is not None
+                        else {}
+                    ),
+                }
+            )
+        return record
+
+    async def _record_async_results(
+        self,
+        results: ToolCallResults,
+        emit_tool_exec: Callable[[Json], None],
+    ) -> None:
+        """将 ainvoke 结果异步写入状态历史并输出可见工具事件。
+
+        Args:
+            results: 本执行阶段的工具结果。
+            emit_tool_exec: 当前 SSE 工具结果输出器。
+
+        Returns:
+            None。
+        """
+        messages = (
+            await self.state.aapply_tool_result(results)
+            if self.state is not None and results
+            else results.to_openai_tool_messages()
+        )
+        for message in messages:
+            emit_tool_exec(message)
+
+    @staticmethod
+    def result_record(
+        name: str,
+        call_id: Any,
+        arguments: Json,
+        resolved_arguments: Json,
+        result: Any,
+        ok: bool,
+        update_ops: list[Json] | None = None,
+        content: str | None = None,
+    ) -> Json:
+        """构造状态事务、追踪和模型消息共用的标准工具记录。
+
+        Args:
+            name: 工具注册名。
+            call_id: OpenAI 工具调用标识。
+            arguments: 模型生成的原始参数。
+            resolved_arguments: 完成 state 引用解析后的参数。
+            result: 工具返回值或标准错误对象。
+            ok: 工具调用是否成功。
+            update_ops: 工具声明的状态归并操作。
+            content: 可选模型可见文本。
+
+        Returns:
+            Json: 标准工具执行记录。
+        """
+        output = (
+            content
+            if content is not None
+            else json.dumps(
+                result, ensure_ascii=False, separators=(",", ":"), default=str
+            )
+        )
+        return {
+            "ok": ok,
+            "name": name,
+            "tool": name,
+            "call_id": call_id,
+            "arguments": arguments,
+            "resolved_arguments": resolved_arguments,
+            "result": result,
+            "content": output,
+            "update_ops": list(update_ops or []),
+            "message": {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": output,
+            },
+        }
+
+    def calls(self, payload: Any) -> list[Json]:
+        """从模型返回值提取标准工具调用列表。
+
+        Args:
+            payload: Chat Completions、Responses 或标准调用列表。
+
+        Returns:
+            list[Json]: 含 name、arguments、call_id 的标准调用列表。
+        """
+        if isinstance(payload, str):
+            payload = _loads_json(payload)
+
+        raw_calls: list[Any]
+        if isinstance(payload, list):
+            raw_calls = payload
+        elif isinstance(payload, dict) and "tool_calls" in payload:
+            raw_calls = payload["tool_calls"]
+        elif (
+            isinstance(payload, dict)
+            and "output" in payload
+            and isinstance(payload["output"], list)
+        ):
+            raw_calls = [
+                item
+                for item in payload["output"]
+                if item.get("type") == "function_call"
+            ]
+        elif isinstance(payload, dict):
+            raw_calls = [payload]
+        else:
+            raise TypeError(f"不支持的工具调用输入类型: {type(payload)!r}")
+
+        calls: list[Json] = []
+        for index, raw in enumerate(raw_calls):
+            if isinstance(raw, str):
+                raw = _loads_json(raw)
+
+            if "function" in raw:
+                function = raw["function"]
+                name = function["name"]
+                arguments = function.get("arguments", {})
+                call_id = raw.get("id") or raw.get("call_id") or f"call_{index}"
+            elif raw.get("type") == "function_call":
+                name = raw["name"]
+                arguments = raw.get("arguments", {})
+                call_id = raw.get("call_id") or raw.get("id") or f"call_{index}"
+            else:
+                name = raw["name"]
+                arguments = raw.get("arguments", {})
+                call_id = raw.get("call_id") or raw.get("id") or f"call_{index}"
+
+            raw_arguments = arguments
+            parse_error: str | None = None
+            if isinstance(arguments, str):
+                try:
+                    arguments = _loads_json(arguments)
+                except (TypeError, ValueError) as exc:
+                    arguments = {}
+                    parse_error = str(exc)
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                parse_error = f"工具参数必须是 object: {name} -> {arguments!r}"
+                arguments = {}
+            call = {"name": name, "arguments": arguments, "call_id": call_id}
+            if parse_error is not None:
+                call["raw_arguments"] = raw_arguments
+                call["parse_error"] = parse_error
+            calls.append(call)
+
+        return calls
+
+    def _invoke_records(self, payload: Any) -> list[Json]:
+        """按顺序执行工具调用并返回结构化记录。"""
+        records: list[Json] = []
+
+        def emit_debug(
+            event: str, call: Json | None = None, record: Json | None = None
+        ) -> None:
+            if self.stream is None or not getattr(self.stream, "debug", False):
+                return
+            record_summary = None
+            if record is not None:
+                record_summary = dict(record)
+                result = record_summary.get("result")
+                record_summary["error"] = (
+                    result.get("error") if isinstance(result, dict) else None
+                )
+                record_summary["content_length"] = len(
+                    str(record_summary.get("content") or "")
+                )
+            payload: Json = {
+                "event": event,
+                "source": "tools.invoke",
+                "call": call,
+                "record": record_summary,
+            }
+            if self.state is not None:
+                payload["state"] = self.state.serializable(mode="resources")
+            self.stream.debug_agent_state(payload)
+
+        calls = self.calls(payload)
+
+        failed_index: int | None = None
+        for index, call in enumerate(calls):
+            name = call["name"]
+            model_arguments = call["arguments"]
+            call_id = call["call_id"]
+            resolved_arguments = model_arguments
+            emit_debug("工具决策", call=call)
+
+            parse_error = call.get("parse_error")
+            if isinstance(parse_error, str):
+                raw_result = {
+                    "ok": False,
+                    "tool": name,
+                    "arguments": call.get("raw_arguments"),
+                    "exception_type": "InvalidToolArguments",
+                    "error": parse_error,
+                    "retryable": True,
+                }
+                record = self.result_record(
+                    name=name,
+                    call_id=call_id,
+                    arguments=model_arguments,
+                    resolved_arguments=model_arguments,
+                    result=raw_result,
+                    ok=False,
+                )
+                records.append(record)
+                emit_debug("工具结果", call=call, record=record)
+                failed_index = index
+                break
+
+            try:
+                tool = self._tools[name]
+                if name != "update_state":
+                    resolved_arguments = self._resolve_state_refs(model_arguments)
+                raw_result = tool.call(**resolved_arguments)
+                content = tool.format_result(raw_result)
+                update_ops = [dict(op) for op in tool.update_ops]
+                ok = not (
+                    isinstance(raw_result, dict) and raw_result.get("ok") is False
+                )
+                record: Json = {
+                    "ok": ok,
+                    "name": name,
+                    "tool": name,
+                    "call_id": call_id,
+                    "arguments": model_arguments,
+                    "resolved_arguments": resolved_arguments,
+                    "result": raw_result,
+                    "content": content,
+                    "update_ops": update_ops,
+                    "message": {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": content,
+                    },
+                }
+                records.append(record)
+                emit_debug("工具结果", call=call, record=record)
+                if not ok:
+                    failed_index = index
+                    break
+            except Exception as exc:  # noqa: BLE001 - 工具异常统一转为结构化结果
+                raw_result = {
+                    "ok": False,
+                    "tool": name,
+                    "arguments": model_arguments,
+                    "exception_type": type(exc).__name__,
+                    "error": str(exc),
+                }
+                content = json.dumps(
+                    raw_result, ensure_ascii=False, separators=(",", ":"), default=str
+                )
+                record = {
+                    "ok": False,
+                    "name": name,
+                    "tool": name,
+                    "call_id": call_id,
+                    "arguments": model_arguments,
+                    "resolved_arguments": resolved_arguments,
+                    "result": raw_result,
+                    "content": content,
+                    "update_ops": [],
+                    "message": {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": content,
+                    },
+                }
+                records.append(record)
+                emit_debug("工具结果", call=call, record=record)
+                failed_index = index
+                break
+
+        rollback_count = failed_index if failed_index is not None else 0
+        for index in range(rollback_count):
+            completed = records[index]
+            raw_result = {
+                "ok": False,
+                "tool": completed["name"],
+                "arguments": completed["arguments"],
+                "exception_type": "BatchRolledBack",
+                "error": "同一批次的后续工具失败，本调用结果未提交到 AgentState。",
+                "original_result": completed["result"],
+            }
+            records[index] = self.result_record(
+                name=completed["name"],
+                call_id=completed.get("call_id"),
+                arguments=completed["arguments"],
+                resolved_arguments=completed["resolved_arguments"],
+                result=raw_result,
+                ok=False,
+            )
+
+        aborted_calls = () if failed_index is None else calls[failed_index + 1 :]
+        for call in aborted_calls:
+            raw_result = {
+                "ok": False,
+                "tool": call["name"],
+                "arguments": call["arguments"],
+                "exception_type": "BatchAborted",
+                "error": "同一批次的前序工具失败，本调用未执行。",
+            }
+            record = self.result_record(
+                name=call["name"],
+                call_id=call.get("call_id"),
+                arguments=call["arguments"],
+                resolved_arguments=call["arguments"],
+                result=raw_result,
+                ok=False,
+            )
+            records.append(record)
+            emit_debug("工具结果", call=call, record=record)
+
+        return records
+
+
+if __name__ == "__main__":
+    tools = Tools()
+
+    @tools
+    def search_kb(query: str, topk: int = 2) -> list[dict[str, Any]]:
+        """
+        知识库检索。
+
+        Args:
+            query: 检索问题。
+            topk (int): 返回结果数量。
+        """
+        return [
+            {
+                "title": "GB 30871-2022",
+                "content": f"命中条文：{query}",
+                "score": 0.95,
+            }
+        ][:topk]
+
+    @tools
+    def add(a: int, b: int) -> int:
+        """计算两个整数之和。"""
+        return a + b
+
+    class Calculator:
+        """成员函数注册测试类。"""
+
+        def multiply(self, a: int, b: int) -> int:
+            """
+            计算两个整数之积。
+
+            Args:
+                a: 第一个整数。
+                b: 第二个整数。
+            """
+            return a * b
+
+    more_tools = Tools()
+    more_tools.add(Calculator().multiply)
+    tools.concat(more_tools)
+
+    print("OpenAI tools schema:")
+    print(str(tools))
+
+    chat_completion_payload = {
+        "tool_calls": [
+            {
+                "id": "call_search_001",
+                "type": "function",
+                "function": {
+                    "name": "search_kb",
+                    "arguments": json.dumps(
+                        {"query": "高处作业安全带安全绳要求", "topk": 1},
+                        ensure_ascii=False,
+                    ),
+                },
+            },
+            {
+                "id": "call_add_001",
+                "type": "function",
+                "function": {
+                    "name": "add",
+                    "arguments": json.dumps({"a": 2, "b": 3}),
+                },
+            },
+        ]
+    }
+
+    print("\nTool records:")
+    print(
+        json.dumps(
+            tools.invoke(chat_completion_payload),
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+    )
+
+    responses_payload = {
+        "output": [
+            {
+                "type": "function_call",
+                "call_id": "fc_001",
+                "name": "search_kb",
+                "arguments": json.dumps(
+                    {"query": "动火作业等级规范", "topk": 1}, ensure_ascii=False
+                ),
+            }
+        ]
+    }
+
+    assert len(tools) == 3
+    assert "search_kb" in tools
+    assert tools["add"].invoke(a=1, b=2) == "3"
+    assert tools["multiply"].invoke(a=2, b=4) == "8"
+
+    class FakeStream:
+        """测试用流对象。"""
+
+        def __init__(self) -> None:
+            self.items: list[str] = []
+
+        def thinking(self, text: str) -> None:
+            self.items.append(text)
+
+    stream = FakeStream()
+    stream_tools = Tools(stream=stream)
+
+    @stream_tools
+    def trace(stream: Any, query: str) -> dict[str, str]:
+        """
+        记录流式信息并返回结果。
+
+        Args:
+            query: 输入文本。
+        """
+        if stream is not None:
+            stream.thinking(f"trace: {query}")
+        return {"query": query}
+
+    trace_schema = stream_tools.export("openai")[0]
+    assert "stream" not in trace_schema["function"]["parameters"]["properties"]
+    trace_records = stream_tools.invoke(
+        {
+            "tool_calls": [
+                {
+                    "id": "call_trace_001",
+                    "type": "function",
+                    "function": {
+                        "name": "trace",
+                        "arguments": json.dumps({"query": "abc", "stream": "ignored"}),
+                    },
+                }
+            ]
+        }
+    )
+    assert "abc" in trace_records[0]["content"]
+    assert stream.items == ["trace: abc"]
+
+    @tool
+    def external_trace(stream: Any, query: str) -> dict[str, str]:
+        """
+        外部模块风格工具，用于测试 @tool + Tools.add 运行时绑定。
+
+        Args:
+            query: 输入文本。
+        """
+        if stream is not None:
+            stream.thinking(f"external: {query}")
+        return {"query": query}
+
+    assert isinstance(external_trace, Tool)
+    assert external_trace.stream is None
+
+    external_tools = Tools(stream=stream)
+    external_tools.add(external_trace)
+    external_schema = external_tools.export("openai")[0]
+    assert "stream" not in external_schema["function"]["parameters"]["properties"]
+    assert external_tools["external_trace"].stream is stream
+    external_records = external_tools.invoke(
+        {
+            "tool_calls": [
+                {
+                    "id": "call_external_trace_001",
+                    "type": "function",
+                    "function": {
+                        "name": "external_trace",
+                        "arguments": json.dumps({"query": "xyz"}),
+                    },
+                }
+            ]
+        }
+    )
+    assert "xyz" in external_records[0]["content"]
+    assert stream.items[-1] == "external: xyz"
+
+    records = tools.invoke(chat_completion_payload)
+    assert isinstance(records, ToolCallResults)
+    assert isinstance(records[0], ToolCallResult)
+    assert records.has_failed() is False
+    assert len([record for record in records if not record.is_failed()]) == 2
+    assert records.to_openai_tool_messages()[0]["role"] == "tool"
+    assert records[0]["message"]["role"] == "tool"
+    assert records[0]["message"]["tool_call_id"] == "call_search_001"
+    assert "高处作业安全带安全绳要求" in records[0]["content"]
+
+    add_tools = tools[["add"]]
+    normalized_calls = tools.calls(chat_completion_payload)
+    assert normalized_calls[0]["name"] == "search_kb"
+    assert normalized_calls[0]["call_id"] == "call_search_001"
+    async_records = asyncio.run(
+        add_tools.ainvoke({"name": "add", "arguments": {"a": 4, "b": 5}})
+    )
+    assert async_records[0]["content"] == "9"
+
+    no_arg_tools = Tools()
+
+    @no_arg_tools
+    def list_templates() -> list[str]:
+        """
+        列出可用模板。
+
+        Args:
+            这里即使不是标准参数格式，也会因为函数没有公开参数而被忽略。
+
+        Returns:
+            list[str]: 模板文件名列表。
+        """
+        return ["会议纪要模板.template"]
+
+    no_arg_schema = no_arg_tools.export("openai")[0]
+    assert no_arg_schema["function"]["parameters"]["properties"] == {}
+    assert "required" not in no_arg_schema["function"]["parameters"]
+    no_arg_records = no_arg_tools.invoke({"name": "list_templates", "arguments": None})
+    assert no_arg_records[0]["result"] == ["会议纪要模板.template"]
+
+    response_records = tools.invoke(responses_payload)
+    assert response_records[0]["call_id"] == "fc_001"
+
+    limited_tools = Tools(max_output=40)
+
+    @limited_tools
+    def long_text(length: int) -> str:
+        """
+        生成指定长度的文本。
+
+        Args:
+            length: 文本长度。
+        """
+        return "x" * length
+
+    truncated = limited_tools["long_text"].invoke(length=100)
+    assert len(truncated) == 40
+    assert truncated.endswith(_TRUNCATED_SUFFIX)
+
+    update_tools = Tools()
+
+    @update_tools(
+        update_ops=[
+            {"mode": "append", "path": "state.notes", "value": "#{result.text}"}
+        ]
+    )
+    def returns_text(text: str) -> dict[str, str]:
+        """
+        返回文本。
+
+        Args:
+            text: 输入文本。
+        """
+        return {"text": text}
+
+    update_records = update_tools.invoke(
+        {"name": "returns_text", "arguments": {"text": "hello"}}
+    )
+    assert update_records[0]["update_ops"] == [
+        {"mode": "append", "path": "state.notes", "value": "#{result.text}"}
+    ]
+
+    print("\nAll tests passed.")

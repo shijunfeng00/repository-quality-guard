@@ -8,7 +8,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
-from .config import GuardConfig
+from .config import GuardConfig, is_test_source_path
 from .git_utils import run_readonly_git
 from .core_rule_contract import CoreQualityRule
 from .model import Finding
@@ -410,6 +410,8 @@ def semantic_heuristic_candidate_findings(
         _changed_line_map(root, revision, staged).items()
     ):
         if any(fnmatch(relative, pattern) for pattern in config.exclude):
+            continue
+        if is_test_source_path(relative, config.test_roots):
             continue
         path = root / relative
         if not path.is_file():

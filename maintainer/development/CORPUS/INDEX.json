@@ -1,0 +1,886 @@
+{
+  "format_version": 1,
+  "recorded_date": "2026-12-12",
+  "timezone": "Asia/Shanghai",
+  "goal": "真实修复前后/合法控制/协议边界分开，所有语料服务于提高代码质量。",
+  "history_limitations": [
+    "本轮personal_context返回unavailable，未恢复7/8月逐字对话。",
+    "原始Git/归档/业务测试优先于历史摘要；不把PCA摘要当用户原话。",
+    "手写/AI身份独立于缺陷真值，用户指定候选与逐行作者证明分开。"
+  ],
+  "archives": {
+    "slowjson": {
+      "library_file_id": "libfile_79b74d49801c8191b747ab75aae5336d",
+      "library_path": "/checkpoints/repository-quality-guard/reference-corpora/slowjson.zip",
+      "local_path": "/workspace/scratch/c0b03b35a49e/replan-work/corpus-downloads/checkpoints/repository-quality-guard/reference-corpora/slowjson.zip",
+      "bytes": 903910,
+      "sha256": "1c48771848a24ef56e5dfc17b39fa14aa87127a3f4013551f0e369f5d65bc2eb"
+    },
+    "hy-algorithm": {
+      "library_file_id": "libfile_dcbd82235ef48191bb46c78be81d1db6",
+      "library_path": "/checkpoints/repository-quality-guard/reference-corpora/HY_Algorithm.git.zip",
+      "local_path": "/workspace/scratch/c0b03b35a49e/replan-work/corpus-downloads/checkpoints/repository-quality-guard/reference-corpora/HY_Algorithm.git.zip",
+      "bytes": 21376060,
+      "sha256": "3b95f7b36bd3d75a69463ae534d18db56fe0a52e1d28d1aa6a09cfc59f68a62c"
+    },
+    "plate-recognition": {
+      "library_file_id": "libfile_6db43e110b948191a8f65941a60ec80a",
+      "library_path": "/端到端车牌识别模型.zip",
+      "local_path": "/workspace/scratch/c0b03b35a49e/replan-work/corpus-downloads/端到端车牌识别模型.zip",
+      "bytes": 697802,
+      "sha256": "8389b2e0782fea70d7fa7d8e4d51b4553dbf20314aaa1eaac0efd555ce02a33c"
+    },
+    "slowjson-gcc14-compat": {
+      "library_file_id": "libfile_140d982e30b08191acd8dc90de0a9c31",
+      "library_path": "/checkpoints/repository-quality-guard/reference-corpora/RQG-slowjson-GCC14-compat-from-b6b6eab.patch",
+      "local_path": "/workspace/scratch/c0b03b35a49e/replan-work/corpus-downloads/checkpoints/repository-quality-guard/reference-corpora/RQG-slowjson-GCC14-compat-from-b6b6eab.patch",
+      "bytes": 7750,
+      "sha256": "41b9db108424be8ab622b2836fc37daae5f5ca078a8999abaa73f8810464abe6"
+    },
+    "agent-legacy": {
+      "library_file_id": "libfile_c41ac2cf93248191b999f01789bf1616",
+      "name": "GEEK-AI-AGENT-LEGACY-FINAL-20261209.zip",
+      "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-agent/GEEK-AI-AGENT-LEGACY-FINAL-20261209.zip",
+      "bytes": 6934951,
+      "sha256": "aae568222ef214e9e31618e798d62a7c8c82686c4c79345362d2c4b7b7a9f7c9"
+    },
+    "rag-v0135": {
+      "library_file_id": "libfile_f503fabcd5d88191897bc8f09aa3d2c0",
+      "name": "geek-ai-rag-202612111009.7z",
+      "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/releases/geek-ai-rag/v0.13.5/geek-ai-rag-202612111009.7z",
+      "bytes": 6814440,
+      "sha256": "e9da4ec894515420643bf7a0344068d4b327c4c00da67fe5f3ee1144472f78de"
+    },
+    "rag-v0140-delta": {
+      "library_file_id": "libfile_596d60f85db08191a7922d17414076bb",
+      "name": "Geek-AI-RAG-v0.14.0-Codex.zip",
+      "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/checkpoints/geek-ai-rag/Geek-AI-RAG-v0.14.0-Codex.zip",
+      "bytes": 60366,
+      "sha256": "cdb87ea65d5f3f27a9164a9c4cfa54ba06ff9ac8fca5f445ea5e66b11c10e102"
+    },
+    "geek-ai": {
+      "library_file_id": "libfile_814d6b5dea5881918140b62c9072290a",
+      "name": "geek-ai-develop-20261209-e1fce3e.7z",
+      "path": "/workspace/scratch/c0b03b35a49e/baseline/return/acceptance-inputs/geek-ai-develop-20261209-e1fce3e.7z",
+      "bytes": 11766193,
+      "sha256": "e8222299adc0974bdb4f424af27d08e85ebbbe5d581132944cf1d2318c337a70"
+    },
+    "qg001-original": {
+      "library_file_id": "libfile_b08625c0a4a0819184091d59966762c9",
+      "name": "RQG-QG001-BUG-REPORT-0.22.6-20261208.zip",
+      "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/library/checkpoints/repository-quality-guard/RQG-QG001-BUG-REPORT-0.22.6-20261208.zip",
+      "bytes": 51364,
+      "sha256": "5404bb040a5f2e652585525bf9d7a01d12fcb544c95ae8724bd596e4fcc9d0f9"
+    }
+  },
+  "projects": {
+    "slowjson": {
+      "key": "slowjson",
+      "root": "/workspace/scratch/c0b03b35a49e/replan-work/real-corpora/slowjson",
+      "archive_key": "slowjson",
+      "head": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+      "tree": "0c56df7e4b5fc575b1cb223cf24d1123b8ea6df3",
+      "git_fsck_full_exit": 0,
+      "clean_worktree": true,
+      "reachable_commits_all_refs": 245,
+      "authored_commit_date_range": {
+        "earliest": "2024-07-30T10:03:34+08:00",
+        "latest": "2025-09-03T14:01:26+08:00"
+      },
+      "head_commit_date": "2025-09-03T14:01:26+08:00",
+      "attribution": {
+        "label": "user_designated_handwritten_reference_candidate",
+        "independent_human_vs_ai_proof": false,
+        "limitations": [
+          "用户本轮指定候选身份，不等于逐行作者或无AI参与证明。",
+          "Git author/date与Library model_generated=false不足以证明完全手写。",
+          "不能预设全部无缺陷，不能把所有告警称误报。"
+        ]
+      },
+      "counts": {
+        "tracked": 111,
+        "dependency_subtree_paths": 38,
+        "nonvendor_paths": 73,
+        "primary_source_paths": 26,
+        "test_source_paths": 37,
+        "benchmark_source_paths": 7,
+        "nonvendor_source_paths": 70,
+        "nonvendor_source_lines": 9289,
+        "nonvendor_source_bytes": 361219,
+        "notebooks": 0
+      },
+      "language_counts": {
+        ".cpp": 42,
+        ".hpp": 28
+      },
+      "audit_this_task": "NOT_RUN",
+      "business_build_this_task": "NOT_RUN",
+      "business_tests_this_task": "NOT_RUN",
+      "default_profile": "generic; do not invent project-specific allowlists",
+      "build": {
+        "entry": "CMakeLists.txt",
+        "readme": "readme.md",
+        "test_entry": "tests/test.cpp",
+        "configuration": "cmake -S . -B <derived-build> -DBUILD_TEST=ON -DCMAKE_BUILD_TYPE=Debug",
+        "constraints": [
+          "C++20; bundled RapidJSON is dependency context.",
+          "Archive worktree has CRLF; clean Git checkout is normalized source identity.",
+          "GCC14 compatibility patch is separate derived-input overlay, never silently applied or counted as a business repair.",
+          "Default CMake branch asks for untracked main.cpp; use declared BUILD_TEST target."
+        ],
+        "test_source_paths": 37
+      },
+      "normal_audit": {
+        "base": "e7722fdf14376ab568a6c4f4852501e0bf981b54",
+        "head": "b6b6eab4ea317f960213e6c49b0340f3c4844d76",
+        "base_tree": "82215d8cfe39747b0356325f291c5ea991afd14d",
+        "head_tree": "0c56df7e4b5fc575b1cb223cf24d1123b8ea6df3",
+        "changed_name_status": [
+          "M\tslowjson/dict.hpp",
+          "A\tslowjson/wrapper.hpp"
+        ],
+        "shortstat": "2 files changed, 405 insertions(+), 365 deletions(-)",
+        "mode": "normal",
+        "source_delta": "genuine_repository_commits",
+        "purpose": "真实2路径wrapper提取变更；不能伪造首次导入的全仓diff。"
+      }
+    },
+    "hy-algorithm": {
+      "key": "hy-algorithm",
+      "root": "/workspace/scratch/c0b03b35a49e/replan-work/real-corpora/hy-algorithm",
+      "archive_key": "hy-algorithm",
+      "head": "21f4d4309064451dc91e9472817282894da00723",
+      "tree": "481277abc95f45bcfafbc6604162b683f6ad9eb8",
+      "git_fsck_full_exit": 0,
+      "clean_worktree": true,
+      "reachable_commits_all_refs": 2320,
+      "authored_commit_date_range": {
+        "earliest": "2024-06-19T19:31:33+08:00",
+        "latest": "2025-11-05T17:36:11+08:00"
+      },
+      "head_commit_date": "2025-11-05T17:36:11+08:00",
+      "attribution": {
+        "label": "user_designated_handwritten_reference_candidate",
+        "independent_human_vs_ai_proof": false,
+        "limitations": [
+          "用户本轮指定候选身份，不等于逐行作者或无AI参与证明。",
+          "Git author/date与Library model_generated=false不足以证明完全手写。",
+          "不能预设全部无缺陷，不能把所有告警称误报。"
+        ]
+      },
+      "counts": {
+        "tracked": 4605,
+        "dependency_subtree_paths": 4158,
+        "nonvendor_paths": 447,
+        "primary_source_paths": 323,
+        "test_source_paths": 44,
+        "benchmark_source_paths": 0,
+        "nonvendor_source_paths": 367,
+        "nonvendor_source_lines": 44473,
+        "nonvendor_source_bytes": 1982686,
+        "notebooks": 0
+      },
+      "language_counts": {
+        ".hpp": 181,
+        ".h": 1,
+        ".tpp": 3,
+        ".cpp": 175,
+        ".tcc": 4,
+        ".py": 3
+      },
+      "audit_this_task": "NOT_RUN",
+      "business_build_this_task": "NOT_RUN",
+      "business_tests_this_task": "NOT_RUN",
+      "default_profile": "generic; do not invent project-specific allowlists",
+      "build": {
+        "entry": "CMakeLists.txt",
+        "readme": "README.md",
+        "test_entries": "algorithm/test_unit/** and projects/可配置报警模块项目/test.cpp",
+        "constraints": [
+          "C++20; MAIN and RUNNING_PLATFORM choose actual target.",
+          "CUDA/NVIDIA or Ascend plus Faiss/OpenCV/CURL/platform dependencies required.",
+          "44 source paths match test path/name conventions; existence is not runnable test coverage or PASS.",
+          "No GPU/model/server/toolchain download or business build performed."
+        ]
+      },
+      "scope_exception_policy": "3rd_party默认依赖上下文，但真实diff修改的仓库fork代码仍须纳入；nvx字体修复是明确实例。",
+      "normal_audit": {
+        "base": "c39c4a70682d6c4b7e83815e64185e596716377d",
+        "head": "21f4d4309064451dc91e9472817282894da00723",
+        "base_tree": "ac862668eb15652ce044171018137383f14c2a26",
+        "head_tree": "481277abc95f45bcfafbc6604162b683f6ad9eb8",
+        "changed_name_status": [
+          "M\tREADME.md",
+          "M\talgorithm/modules/backend/alerts/alert_config.hpp",
+          "M\talgorithm/src/backend/alerts/alert_camera_occlusion.cpp",
+          "M\talgorithm/src/backend/alerts/alert_obstruction.cpp",
+          "M\t\"projects/\\346\\231\\272\\350\\203\\275\\345\\275\\261\\351\\237\\263\\345\\271\\263\\345\\217\\260-P2P\\346\\236\\266\\346\\236\\204/build.sh\"",
+          "M\tresources/config/example.json"
+        ],
+        "shortstat": "6 files changed, 635 insertions(+), 412 deletions(-)",
+        "mode": "normal",
+        "source_delta": "genuine_repository_commits",
+        "purpose": "真实发布增量包含摄像头遮挡/config/log；HEAD^仅编译脚本修复。"
+      }
+    },
+    "plate-recognition": {
+      "key": "plate-recognition",
+      "root": "/workspace/scratch/c0b03b35a49e/replan-work/real-corpora/plate-recognition",
+      "archive_key": "plate-recognition",
+      "head": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+      "tree": "04f672032c18c9ab2684a02e041bb1551b6890ea",
+      "git_fsck_full_exit": 0,
+      "clean_worktree": true,
+      "reachable_commits_all_refs": 25,
+      "authored_commit_date_range": {
+        "earliest": "2024-12-19T09:58:23+08:00",
+        "latest": "2025-06-10T14:17:17+08:00"
+      },
+      "head_commit_date": "2025-06-10T14:17:17+08:00",
+      "attribution": {
+        "label": "user_designated_handwritten_reference_candidate",
+        "independent_human_vs_ai_proof": false,
+        "limitations": [
+          "用户本轮指定候选身份，不等于逐行作者或无AI参与证明。",
+          "Git author/date与Library model_generated=false不足以证明完全手写。",
+          "不能预设全部无缺陷，不能把所有告警称误报。"
+        ]
+      },
+      "counts": {
+        "tracked": 38,
+        "dependency_subtree_paths": 0,
+        "nonvendor_paths": 38,
+        "primary_source_paths": 26,
+        "test_source_paths": 0,
+        "benchmark_source_paths": 0,
+        "nonvendor_source_paths": 26,
+        "nonvendor_source_lines": 4536,
+        "nonvendor_source_bytes": 171541,
+        "notebooks": 9
+      },
+      "language_counts": {
+        ".py": 26
+      },
+      "audit_this_task": "NOT_RUN",
+      "business_build_this_task": "NOT_RUN",
+      "business_tests_this_task": "NOT_RUN",
+      "default_profile": "generic; do not invent project-specific allowlists",
+      "build": {
+        "entry": "train-baseline.py and model/inference modules",
+        "dependency_lock": "none in tracked files",
+        "constraints": [
+          "Imports reference TensorFlow/Keras,tf2onnx,onnxruntime,OpenCV,NumPy and data; exact version environment not reconstructed.",
+          "No pytest/unittest suite or requirements/pyproject/build manifest among 38 tracked files.",
+          "26 Python files and 9 notebooks; code cells are uncovered until extracted, not silently treated as analysed.",
+          "No training/inference/data download/performance run."
+        ]
+      },
+      "normal_audit": {
+        "base": "f0885266e3ad5d735393e7829347d1d4f3f12bdc",
+        "head": "55a72f53994f7ccaba3a7c53bba91cd86d465cf0",
+        "base_tree": "80aa2d8b5c2a42dd1b28bf788fef52916b663143",
+        "head_tree": "04f672032c18c9ab2684a02e041bb1551b6890ea",
+        "changed_name_status": [
+          "M\tlicense_plate_recognizer/callbacks.py",
+          "M\tlicense_plate_recognizer/config.py",
+          "M\tlicense_plate_recognizer/losses.py",
+          "M\tlicense_plate_recognizer/models/invert_resnet_concat.py",
+          "M\tlicense_plate_recognizer/models/layers.py",
+          "M\tlicense_plate_recognizer/onnx.py",
+          "M\tlicense_plate_recognizer/utils.py",
+          "A\ttrain-baseline.py"
+        ],
+        "shortstat": "8 files changed, 317 insertions(+), 131 deletions(-)",
+        "mode": "normal",
+        "source_delta": "genuine_repository_commits",
+        "purpose": "真实最后模型更新8个Python路径，包含callback/serialization和转换管线。"
+      }
+    },
+    "rag-task-simplification": {
+      "key": "rag-task-simplification",
+      "root": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-task-simplification",
+      "archive_keys": [
+        "rag-v0135",
+        "qg001-original"
+      ],
+      "head": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+      "tree": "eeceec0ba4fcf72c7e00af58587e58a117d6a79b",
+      "base": "7831d0a51d413101b9f453617607a395ac81d74f",
+      "base_tree": "fa926baf6de76d8422d8129b4943f0bb6e3bf06f",
+      "normal_audit": {
+        "mode": "normal",
+        "base": "7831d0a51d413101b9f453617607a395ac81d74f",
+        "head": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+        "changed_name_status": [
+          "M\tcore/infra_analysis_route.py",
+          "M\tdoc_parser/analysis_extraction.py",
+          "A\ttests/test_analysis_task_lifecycle.py"
+        ],
+        "shortstat": "3 files changed, 195 insertions(+), 102 deletions(-)"
+      },
+      "original_profile": {
+        "kind": "original_installed_profile",
+        "name": "geek-ai-rag",
+        "version": "0.20.1",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-task-simplification/.agents/skills/repository-quality-guard/installed/profile/profile.json",
+        "directory": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-task-simplification/.agents/skills/repository-quality-guard/installed/profile",
+        "payload_sha256": {
+          "extension.py": "f538ca41e9ec1f4a56453f0ca03fe9408c7747c3818dea587bbac684f433c10c",
+          "profile.json": "77e6ef9ad58859f6b21b6b73c17b9e23bd431289d84e5ca9cc2b5352ed0d7c9f"
+        }
+      },
+      "attribution": {
+        "label": "existing_ai_assisted_business_project_candidate",
+        "independent_per_line_ai_authorship_proof": false,
+        "provenance": "Earlier project records and actual recovered committed source/diff; project name is not AI authorship proof."
+      },
+      "audit_this_task": "NOT_RUN",
+      "prior_evidence": "qg-purpose-inputs-review.md and qg-audit-comparison-review.md; identities only imported, not stale audit_executed fields.",
+      "historical_quality_deltas": [
+        {
+          "id": "identity_and_failure_cleanup",
+          "base": "d170944ccdac1d1b776e5798ce0aa1fabdcc8a29",
+          "head": "9574a5f556063609b5e024573c4d3f624c23e756",
+          "base_tree": "7e14a667ca68bbefac645faaf735c2fa837fd6b7",
+          "head_tree": "c249eb6afe931acc1a1d74e08c5ca7b49be5a878",
+          "diff_sha256": "0d866fdcf27692893126cb336d9e56ba56623cf717a28c9697477b920bea9a39",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tREADME.md",
+            "M\tengine/engine.py",
+            "M\tengine/knowledge_graph.py",
+            "M\tengine/knowledge_graph_query.py",
+            "M\tengine/utils.py",
+            "M\tfrontend/index.html",
+            "M\tserver.py"
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "8b3ae713336554c64a592d4bc9b230caa200973c",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/identity_and_failure_cleanup.diff",
+          "scoped_original_patch_sha256": "6c560d204ef01c28a3dbffe97c3dcc08aaebe2213e5d0deabe77caf078d90ee4",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved.",
+          "audit_this_task": "NOT_RUN",
+          "comparison_purpose": "Source-bound historical before/after calibration; do not replace normal_audit for the selected current task-reduction snapshot."
+        },
+        {
+          "id": "parser_injection",
+          "base": "e7f683e9384c6febe0a4fd0d3fdf5d2a459d487e",
+          "head": "6fd5feec7ccdc964891eec01214b7e54ed6c5005",
+          "base_tree": "1c577d5e24fdb2363ed0e4ff5b4da6570d3b5ca8",
+          "head_tree": "bd2b4143579d8d5a9e6d544d86601c5aec45c9d7",
+          "diff_sha256": "73749bf6bcfdeec058209d8854b5798254fea089c5e8ab23638c11f850c6fc80",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tREADME.md",
+            "M\tengine/engine.py",
+            "M\tengine/knowledge_graph_query.py",
+            "M\tserver.py",
+            "M\t\"\\345\\237\\272\\344\\272\\216OpenSearch\\345\\222\\214Docling\\347\\232\\204\\347\\237\\245\\350\\257\\206\\345\\272\\223\\346\\220\\234\\347\\264\\242\\345\\274\\225\\346\\223\\216\\346\\236\\204\\345\\273\\272.ipynb\""
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "644e69c5c1e3dab2a46cf526928eb47529c25ed9",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/parser_injection.diff",
+          "scoped_original_patch_sha256": "b632c11603b9aba6f9c2b7e77f269476dbbd923daf06c71c1c0139aa5fd38b32",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved.",
+          "audit_this_task": "NOT_RUN",
+          "comparison_purpose": "Source-bound historical before/after calibration; do not replace normal_audit for the selected current task-reduction snapshot."
+        },
+        {
+          "id": "chunk_key_validation",
+          "base": "34686c47dab24ee404f7a4486e066013eb550662",
+          "head": "edad51ba6279bf89d564d3ae3040f69cb50f1058",
+          "base_tree": "a98fa313488065b7786da90413aeded7765f28e8",
+          "head_tree": "72e6cccd5297a2f1b6cf9b0cc9d76d8dec84f5a3",
+          "diff_sha256": "2a46b11074a3c15b7afa8439dc574f45743743183e668cb5d2942e9c9597a99e",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tREADME.md",
+            "M\tcore/server.py",
+            "M\tdoc_parser/segment_builder.py",
+            "M\tengine/engine.py",
+            "M\tengine/query/service.py",
+            "D\texperimental/README.md",
+            "D\texperimental/__init__.py",
+            "D\texperimental/_benchmark.py",
+            "D\texperimental/benchmark.py",
+            "D\texperimental/dataset.py",
+            "D\texperimental/evaluation.py",
+            "D\texperimental/fixtures/september_2026_current_155.json",
+            "D\texperimental/retrieval.py",
+            "D\texperimental/run_september_2026.sh",
+            "D\texperimental/snapshot_stage.py",
+            "D\texperimental/tests/__init__.py",
+            "D\texperimental/tests/test_september.py",
+            "M\tllm/transport.py",
+            "D\trun_september_2026.sh",
+            "M\tscripts/rebuild_index.py",
+            "M\ttests/test_clause_fuse_batch_query.py",
+            "M\ttests/test_contextual_v2_rebuild_contract.py",
+            "M\ttests/test_runtime_v2_replace.py"
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "f5a5b9c9886f9ce4c49cbccf413d6717e0eb1394",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/chunk_key_validation.diff",
+          "scoped_original_patch_sha256": "dd0663e91f66a55971d6d276d77e661af02f4fc4fe0565e2d52e85153922c13d",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved.",
+          "audit_this_task": "NOT_RUN",
+          "comparison_purpose": "Source-bound historical before/after calibration; do not replace normal_audit for the selected current task-reduction snapshot."
+        },
+        {
+          "id": "fixed_image_budget",
+          "base": "355a74e1d27de582b481850de55d3b9e761e15f2",
+          "head": "154998a93dff6dbe969cb26a216ba762e71e3313",
+          "base_tree": "a6b753094e8624185589bd8ed47b4b8c2c5fa5c7",
+          "head_tree": "20022f3363c15fa4cd5b3e50b2c9f17983c3ca8e",
+          "diff_sha256": "a9eee95713444a75a6f9b90689054d3aa20f6d7686535970f4bd2f112527c0a1",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tllm/image.py",
+            "A\ttests/test_image_budget_contract.py"
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "9d6f5bfde5eef9b4b9f9db5e70115615e41f566d",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/fixed_image_budget.diff",
+          "scoped_original_patch_sha256": "5d5f57182afa2c4dee21f5cf0547c69f02f1030a6654c136ef8da9351ba10032",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved.",
+          "audit_this_task": "NOT_RUN",
+          "comparison_purpose": "Source-bound historical before/after calibration; do not replace normal_audit for the selected current task-reduction snapshot."
+        },
+        {
+          "id": "sampling_override",
+          "base": "3e2aec9a36fdef8cb26aab554864484be4ab9c1a",
+          "head": "00e0ee9e352a584f7a6e9763947f60da076b8ba3",
+          "base_tree": "19c0137770bd325737de8f2bd0f63e50b8d436a8",
+          "head_tree": "5fd2650c231e7ed3a538c658fcb32bfc2e116167",
+          "diff_sha256": "1e4bcb31a170319972d73c86591c886e0f9ab2c786c1b4b87996990387fb6f29",
+          "diff_format": "git diff --binary --full-index <parent> <commit>",
+          "changed_paths": [
+            "M\tREADME.md",
+            "M\tconfig.json",
+            "M\tconfig_qwen.json",
+            "M\tllm/request_policy.py",
+            "M\tllm/vllm_config.py",
+            "M\ttests/test_vllm_bootstrap_config.py",
+            "M\ttests/test_vllm_runtime_passthrough.py"
+          ],
+          "mode": "normal",
+          "authentic_git_history": true,
+          "stable_patch_id": "2a50236f6bfd8bdfe81b1669b1487fbf3a904488",
+          "is_ancestor_of_selected_snapshot": true,
+          "scoped_original_patch": "patches/sampling_override.diff",
+          "scoped_original_patch_sha256": "dd3d87a510a2344ca8fabdebbd6310089db31002f761219afb51a5e3fb621eba",
+          "scope_note": "Full historical change identity retained. Excerpts select the quality issue; no unrelated hunk is silently approved.",
+          "audit_this_task": "NOT_RUN",
+          "comparison_purpose": "Source-bound historical before/after calibration; do not replace normal_audit for the selected current task-reduction snapshot."
+        }
+      ]
+    },
+    "geek-ai-committed": {
+      "key": "geek-ai-committed",
+      "root": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/geek-ai-committed",
+      "archive_keys": [
+        "geek-ai"
+      ],
+      "head": "e1fce3e2ae331b963ae7734958d1e8f25fbe8093",
+      "tree": "88180e50b2d717860074729a3872b43d7e385ccf",
+      "base": "db8437f8b0c0eae985aab0e3ae6eab6260667a66",
+      "base_tree": "d24436500f4a1120c7f881a133e6f86659ac7848",
+      "normal_audit": {
+        "mode": "normal",
+        "base": "db8437f8b0c0eae985aab0e3ae6eab6260667a66",
+        "head": "e1fce3e2ae331b963ae7734958d1e8f25fbe8093",
+        "changed_name_status": [
+          "A\t.agents/skills/local-mcp-file-acceptance/SKILL.md",
+          "M\tAGENTS.md",
+          "M\tapps/web/next.config.ts",
+          "M\tapps/web/src/app/api/uploads/route.ts",
+          "M\tapps/web/src/lib/market/cli-binary.ts",
+          "M\tapps/web/test/attachments.test.ts",
+          "M\tdeploy/k8s/base/body-size-limit.yaml",
+          "M\tdocs/contracts/iam.md",
+          "M\tdocs/contracts/storage.md",
+          "M\tdocs/product/README.md",
+          "M\tpackages/data/src/attachments.ts",
+          "M\tpackages/ingest/src/documents/worker-parse.ts",
+          "M\tpackages/pi-server/src/agent-factory.ts",
+          "M\tpackages/pi-server/src/index.ts",
+          "M\tpackages/pi-server/src/mcp.ts",
+          "A\tpackages/pi-server/src/tools/list-user-files.ts",
+          "A\tpackages/pi-server/test/list-user-files.test.ts",
+          "M\tpackages/pi-server/test/mcp.test.ts",
+          "M\tpackages/platform/src/storage.ts",
+          "M\tpackages/runtime/src/durable/agent.ts",
+          "A\tpackages/runtime/src/pi-runtime/mcp-files.ts",
+          "M\tpackages/runtime/src/pi-runtime/pi-runtime.ts",
+          "A\tpackages/runtime/test/mcp-files.test.ts"
+        ],
+        "shortstat": "23 files changed, 1090 insertions(+), 66 deletions(-)"
+      },
+      "original_profile": {
+        "kind": "not_found_in_original_archive",
+        "name": null,
+        "selection_note": "GeekAI archive contains no installed RQG/Profile. Use and explicitly report generic policy unless root resolves another already-authorized project profile; do not fabricate a dedicated profile."
+      },
+      "attribution": {
+        "label": "existing_ai_assisted_business_project_candidate",
+        "independent_per_line_ai_authorship_proof": false,
+        "provenance": "Earlier project records and actual recovered committed source/diff; project name is not AI authorship proof."
+      },
+      "audit_this_task": "NOT_RUN",
+      "prior_evidence": "qg-purpose-inputs-review.md and qg-audit-comparison-review.md; identities only imported, not stale audit_executed fields."
+    },
+    "rag-v0140-candidate": {
+      "key": "rag-v0140-candidate",
+      "root": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-v0140-candidate",
+      "archive_keys": [
+        "rag-v0135",
+        "rag-v0140-delta"
+      ],
+      "head": "4ff188e2fb888f6dec1c781314c65f3bff0adde1",
+      "tree": "4aa1581072f3c65e28844e0de9633b1b2a89d202",
+      "base": "6422d05020b19508e1eebe99bf6104adb5a252e7",
+      "base_tree": "167cb7b9766ccb46d041a8f2326a3f3e1ba0b1bc",
+      "normal_audit": {
+        "mode": "normal",
+        "base": "6422d05020b19508e1eebe99bf6104adb5a252e7",
+        "head": "4ff188e2fb888f6dec1c781314c65f3bff0adde1",
+        "changed_name_status": [
+          "M\tcore/mcp/client.py",
+          "M\tcore/mcp/server.py",
+          "M\tcore/mcp/tools.py",
+          "M\tcore/server.py",
+          "M\tdeploy/docker/opensearch/Dockerfile",
+          "M\tdeploy/docker/opensearch/docker-compose.yml",
+          "M\tdocker-compose.yml",
+          "A\tengine/agent_search.py",
+          "M\tengine/engine.py",
+          "M\tengine/file_index.py",
+          "M\tengine/index_document_builder.py",
+          "M\tengine/index_schema.py",
+          "A\tengine/query/native.py",
+          "M\tengine/query/service.py",
+          "M\tengine/utils.py",
+          "A\tengine/vector_wire.py",
+          "M\tengine/weighted_dense.py",
+          "M\trun_server.py",
+          "A\tscripts/migrate_index.py",
+          "A\tscripts/probe_index.py",
+          "A\ttests/test_native_search.py",
+          "A\ttests/test_v7_retrieval.py"
+        ],
+        "shortstat": "22 files changed, 1527 insertions(+), 50 deletions(-)"
+      },
+      "original_profile": {
+        "kind": "original_installed_profile",
+        "name": "geek-ai-rag",
+        "version": "0.20.1",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-v0140-candidate/.agents/skills/repository-quality-guard/installed/profile/profile.json",
+        "directory": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/rag-v0140-candidate/.agents/skills/repository-quality-guard/installed/profile",
+        "payload_sha256": {
+          "extension.py": "f538ca41e9ec1f4a56453f0ca03fe9408c7747c3818dea587bbac684f433c10c",
+          "profile.json": "77e6ef9ad58859f6b21b6b73c17b9e23bd431289d84e5ca9cc2b5352ed0d7c9f"
+        }
+      },
+      "attribution": {
+        "label": "existing_ai_assisted_business_project_candidate",
+        "independent_per_line_ai_authorship_proof": false,
+        "provenance": "Earlier project records and actual recovered committed source/diff; project name is not AI authorship proof."
+      },
+      "audit_this_task": "NOT_RUN",
+      "prior_evidence": "qg-purpose-inputs-review.md and qg-audit-comparison-review.md; identities only imported, not stale audit_executed fields."
+    },
+    "agent-0030": {
+      "key": "agent-0030",
+      "root": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/agent-0030",
+      "archive_keys": [
+        "agent-legacy"
+      ],
+      "head": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+      "tree": "c99d8675ef6a9b646a71a5b91c6a930a09f7ee9c",
+      "base": "eefd60ae968e5b5f953811de40a2d3f50068f8e2",
+      "base_tree": "67d4886864a6fb114249ba2bb7c746377de671f9",
+      "normal_audit": {
+        "mode": "normal",
+        "base": "eefd60ae968e5b5f953811de40a2d3f50068f8e2",
+        "head": "8156552efe736ad9a81a2fb43c6fca049a889cc2",
+        "changed_name_status": [
+          "M\tcore/agent_runtime/prompt_loader.py",
+          "M\tcore/skills/hazard/skill.md",
+          "M\tcore/skills/rag/skill.md",
+          "M\ttests/test_agent_execution_stability.py",
+          "M\ttests/test_hazard_skill_contract.py",
+          "M\ttests/test_prompt_reduction_contract.py"
+        ],
+        "shortstat": "6 files changed, 36 insertions(+), 43 deletions(-)"
+      },
+      "original_profile": {
+        "kind": "original_installed_profile",
+        "name": "geek-ai-agent",
+        "version": "0.20.1",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/agent-0030/.agents/skills/repository-quality-guard/installed/profile/profile.json",
+        "directory": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/agent-0030/.agents/skills/repository-quality-guard/installed/profile",
+        "payload_sha256": {
+          "HOST_INSTRUCTIONS.md": "6c42f3a94e4ad674f0ccce3fdadca56b8884115c6783a3b8828ef207e98ad50f",
+          "extension.py": "94c2703f19fefd1b3f4752769af1f21e36c4a393254694888b90110d4aae7fef",
+          "profile.json": "aa9582036639a84224dab410f9efd4944d22a0709ba80fba48bc26ab7de0f4dc"
+        }
+      },
+      "attribution": {
+        "label": "existing_ai_assisted_business_project_candidate",
+        "independent_per_line_ai_authorship_proof": false,
+        "provenance": "Earlier project records and actual recovered committed source/diff; project name is not AI authorship proof."
+      },
+      "audit_this_task": "NOT_RUN",
+      "prior_evidence": "qg-purpose-inputs-review.md and qg-audit-comparison-review.md; identities only imported, not stale audit_executed fields."
+    },
+    "agent-quality-simplification": {
+      "key": "agent-quality-simplification",
+      "root": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/agent-quality-simplification",
+      "archive_keys": [
+        "agent-legacy"
+      ],
+      "head": "e181546ac6394c7db844b3709a4e53f1fdaed4fd",
+      "tree": "c7b6e3f6465b817e8c17f1848491b9aaab0be6ff",
+      "base": "c46c1717c0901371586822907d5b487590c7ef2c",
+      "base_tree": "34b2bc7836b32b5e4f7d3679257171517c1230f8",
+      "normal_audit": {
+        "mode": "normal",
+        "base": "c46c1717c0901371586822907d5b487590c7ef2c",
+        "head": "e181546ac6394c7db844b3709a4e53f1fdaed4fd",
+        "changed_name_status": [
+          "M\tcore/__init__.py",
+          "M\tcore/agent_runtime/prompt_loader.py",
+          "M\tcore/agent_runtime/state.py",
+          "M\tcore/citation_grounded_summarizer.py",
+          "D\tcore/llm_reranker.py",
+          "M\tcore/planner/task_planner.py",
+          "M\tcore/retriever.py",
+          "M\tcore/skills/hazard/skill.md",
+          "M\tcore/skills/nl2sql/skill.md",
+          "M\tcore/skills/rag/skill.md",
+          "M\tcore/skills/template_writing/skill.md",
+          "M\tcore/tools/knowledge_base.py",
+          "M\tcore/tools/sub_agents.py",
+          "A\ttests/test_agent_convergence_contracts.py",
+          "A\ttests/test_agent_evidence_runtime_contracts.py",
+          "A\ttests/test_agent_evidence_semantic_contracts.py",
+          "M\ttests/test_agent_protocol_and_retrieval.py",
+          "M\ttests/test_bugfix_0001_regressions.py",
+          "D\ttests/test_bugfix_0003_reranker_selection_bounds.py",
+          "D\ttests/test_bugfix_0005_reranker_global_candidates.py",
+          "M\ttests/test_hazard_skill_contract.py",
+          "A\ttests/test_prompt_reduction_contract.py",
+          "M\tutils/tracing.py"
+        ],
+        "shortstat": "23 files changed, 1221 insertions(+), 2738 deletions(-)"
+      },
+      "original_profile": {
+        "kind": "legacy_builtin",
+        "name": "geek-ai-agent",
+        "path": "/workspace/scratch/c0b03b35a49e/qg-purpose-inputs/agent-quality-simplification/.agents/skills/repository-quality-guard/runtime/src/project_profiles.py",
+        "sha256": "bc5ea99891ca3ee06ff3cc9c6ecdc0fae0d01aba668fc8002edc2a063f6886c1",
+        "selection_note": "Original runtime v0.19.0 embeds ProjectProfile. If current 0.20.1 installed profile is used, record the different configuration explicitly; do not call it a same-profile historical reproduction."
+      },
+      "attribution": {
+        "label": "existing_ai_assisted_business_project_candidate",
+        "independent_per_line_ai_authorship_proof": false,
+        "provenance": "Earlier project records and actual recovered committed source/diff; project name is not AI authorship proof."
+      },
+      "audit_this_task": "NOT_RUN",
+      "prior_evidence": "qg-purpose-inputs-review.md and qg-audit-comparison-review.md; identities only imported, not stale audit_executed fields."
+    }
+  },
+  "case_index": [
+    {
+      "id": "REAL-RAG-TASK-REDUCTION",
+      "class": "real_bad_before_after",
+      "status": "historical_business_reduction_with_behavior_tests"
+    },
+    {
+      "id": "REAL-AGENT-RERANK-REDUCTION",
+      "class": "real_bad_before_after",
+      "status": "historical_reduction_rule_applicability_pending"
+    },
+    {
+      "id": "REAL-HY-FONT-FALLBACK",
+      "class": "real_bad_before_after",
+      "status": "historical_contract_correction_not_complete_patch_approval"
+    },
+    {
+      "id": "LEGAL-HY-OPTIONAL-TRACK-ID",
+      "class": "legitimate_false_positive_control",
+      "status": "source_and_existing_assertions_confirmed_not_reexecuted"
+    },
+    {
+      "id": "LEGAL-SLOWJSON-DISPATCH-INTERFACE",
+      "class": "legitimate_false_positive_control",
+      "status": "local_public_interface_contract_confirmed_not_reexecuted"
+    },
+    {
+      "id": "LEGAL-PLATE-FRAMEWORK-HOOKS",
+      "class": "legitimate_false_positive_control",
+      "status": "framework_candidate_external_version_contract_pending"
+    },
+    {
+      "id": "REAL-PLATE-EXPORT-FAILURE",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "print_and_swallow_observed_no_historical_repair_claim"
+    },
+    {
+      "id": "LEGAL-AGENT-MISSING-RETURN-ANNOTATION",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison"
+    },
+    {
+      "id": "LEGAL-RAG-MODEL-VALIDATOR",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison"
+    },
+    {
+      "id": "LEGAL-AGENT-SQL-CONNECT-HOOK",
+      "class": "legitimate_false_positive_control",
+      "status": "source_grounded_case_from_prior_comparison"
+    },
+    {
+      "id": "CONTRACT-NONE-NECESSITY-PAIR",
+      "class": "authored_requirement_boundary",
+      "status": "authored_oracles_not_historical_ai_defect"
+    },
+    {
+      "id": "PROTOCOL-MAPPING-OWNER-AND-FAILURE",
+      "class": "pure_protocol_boundary",
+      "status": "existing_protocol_cases_not_business_defect_count"
+    },
+    {
+      "id": "REAL-RAG-UNUSED-STATUS-MESSAGE-DEFAULTS",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "visible_local_call_binding_candidate_not_global_closed_world_proof"
+    },
+    {
+      "id": "REAL-AGENT-UNUSED-DEBUG-CALL-DEFAULT",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "visible_local_call_binding_candidate_not_global_closed_world_proof"
+    },
+    {
+      "id": "REAL-RAG-CHUNK-IDENTITY-FALLBACK",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run"
+    },
+    {
+      "id": "REAL-RAG-GUARDED-CHUNK-DEFAULT",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run"
+    },
+    {
+      "id": "REAL-RAG-REFRESH-ERROR-LOST",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run"
+    },
+    {
+      "id": "REAL-RAG-REDUNDANT-INT-PAIR",
+      "class": "real_bad_before_after",
+      "status": "proven_source_contract_audit_not_run"
+    },
+    {
+      "id": "REAL-RAG-PARSER-ATTRIBUTE-GUESS",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "candidate_audit_not_run"
+    },
+    {
+      "id": "REAL-RAG-FIXED-BUDGET-OVERRIDE",
+      "class": "real_source_pending_quality_adjudication",
+      "status": "candidate_audit_not_run"
+    },
+    {
+      "id": "LEGAL-RAG-SAMPLING-OVERRIDE",
+      "class": "legitimate_false_positive_control",
+      "status": "proven_source_contract_audit_not_run"
+    },
+    {
+      "id": "LEGAL-RAG-WINDOW-IDENTITY-SHAPE",
+      "class": "legitimate_false_positive_control",
+      "status": "proven_source_contract_audit_not_run"
+    }
+  ],
+  "files": {
+    "case_oracles": "CASE-ORACLES.json",
+    "scope": "SOURCE-SCOPE.json",
+    "instructions": "README.md",
+    "real_incidents": "../validation/quality-followup/REAL-INCIDENTS.json"
+  },
+  "verification_this_task": {
+    "archive_crc_all_entries": true,
+    "git_clean_and_fsck_all_three": true,
+    "new_audits": 0,
+    "new_business_builds": 0,
+    "new_business_test_runs": 0,
+    "canonical_modified": false,
+    "applies_to": "previous three-reference-repository recovery only; followup source validation is recorded separately"
+  },
+  "comparison_rules": [
+    "外部仓库用真实base/head normal模式，自审才ignore-diff。",
+    "0.22.6和新引擎须相同输入/base/head/profile/scope，产完整修改说明.md和机器数据。",
+    "分别报告TP/FP/FN/UNKNOWN/UNSUPPORTED及业务原因，总告警下降不等于准确率。",
+    "候选范围/依赖上下文/实际解析/缓存复用/diff范围分别计数。",
+    "未支持语言或未知框架消费者不得记成正确negative。",
+    "独立源码合同/真实需求才是oracle，当前Finding/修复标题不等于正确性。"
+  ],
+  "followup_real_none_candidates": {
+    "new_entries": [
+      "REAL-RAG-UNUSED-STATUS-MESSAGE-DEFAULTS",
+      "REAL-AGENT-UNUSED-DEBUG-CALL-DEFAULT"
+    ],
+    "count": 2,
+    "source": "Actual existing RAG/Agent commits; no generated business input",
+    "visible_call_sites": 11,
+    "verified_local_name_references_are_direct_calls": true,
+    "formal_audits_run": 0,
+    "production_code_or_tests_changed": false
+  },
+  "followup_real_incidents": {
+    "new_entries": [
+      "REAL-RAG-CHUNK-IDENTITY-FALLBACK",
+      "REAL-RAG-GUARDED-CHUNK-DEFAULT",
+      "REAL-RAG-REFRESH-ERROR-LOST",
+      "REAL-RAG-REDUNDANT-INT-PAIR",
+      "REAL-RAG-PARSER-ATTRIBUTE-GUESS",
+      "REAL-RAG-FIXED-BUDGET-OVERRIDE",
+      "LEGAL-RAG-SAMPLING-OVERRIDE",
+      "LEGAL-RAG-WINDOW-IDENTITY-SHAPE"
+    ],
+    "count": 8,
+    "source_contract_status_counts": {
+      "proven_source_contract": 6,
+      "candidate": 2
+    },
+    "source": "Actual RAG Git history and source-bound current controls; original archive identity reused, no new vendor/archive duplication.",
+    "original_archive_key": "rag-v0135",
+    "source_anchors_unique": 35,
+    "source_anchors_records": 35,
+    "historical_deltas": 5,
+    "diagnostic_function_definitions_replayed": 8,
+    "diagnostic_input_status": "Constructed local diagnostic inputs, not historical production responses.",
+    "formal_audits_run": 0,
+    "old_new_engine_audits_run": 0,
+    "business_tests_reexecuted": 0,
+    "production_code_or_tests_changed": false,
+    "accuracy_credit_from_local_replay": false,
+    "original_chat": "NOT_RECOVERED",
+    "original_live_opensearch_incident_response": "NOT_RECOVERED",
+    "normal_mode_rule": "All external repository audits retain genuine normal Git diffs. Only RQG self-audit may use ignore-diff. This appendix does not redefine project.normal_audit.",
+    "prepared_against": {
+      "case_oracles_sha256": "304a8f21b256db65dc10f6f4af11cb7f898ca0088df5dd99db8c97e0b42af54b",
+      "index_sha256": "cd4d71fdd75e521e8e3cc3291c192a2443527b27b31a8cf165b9ac12c653de98",
+      "existing_count": 14,
+      "merged_count": 22
+    }
+  }
+}

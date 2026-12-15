@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from io import StringIO
 import tokenize
 
-from .config import GuardConfig, is_test_path
+from .config import GuardConfig, is_test_path, is_test_source_path
 from .core_rule_contract import CoreQualityRule
 from .facts import ModuleFacts
 from .graph_utils import strongly_connected_components
@@ -58,6 +58,21 @@ class ModuleRuleContext:
 
     item: ModuleFacts
     config: GuardConfig
+
+
+@dataclass(frozen=True)
+class NormalizedModuleSizeContext:
+    """Language-independent module-size facts owned by the source Snapshot.
+
+    Fields: path, lines, config, language, optional definition count and origin.
+    """
+
+    path: str
+    lines: int
+    config: GuardConfig
+    language: str
+    definitions: int | None = None
+    source: str = "quality-guard"
 
 
 @dataclass(frozen=True)
@@ -152,10 +167,14 @@ class EphemeralHelperRule(CoreQualityRule[DefinitionRuleContext]):
                 owner_id=str(topology_evidence["owner_id"]),
                 nested=bool(topology_evidence["nested"]),
                 topology_resolution=str(topology_evidence["topology_resolution"]),
+                independent_task_sites=int(
+                    topology_evidence.get("independent_task_sites", 0)
+                ),
             ),
             context.config,
             bool(
                 definition.externally_invoked
+                or topology_evidence.get("external_decorator_consumer", False)
                 or topology_evidence["protocol_edges"]
                 or topology_evidence["callable_consumers"]
             ),
@@ -328,6 +347,9 @@ class FragmentedOwnerRule(CoreQualityRule[RepositoryDefinitionContext]):
                         owner_id=str(evidence["owner_id"]),
                         nested=bool(evidence["nested"]),
                         topology_resolution=str(evidence["topology_resolution"]),
+                        independent_task_sites=int(
+                            evidence.get("independent_task_sites", 0)
+                        ),
                     ),
                     context.config,
                     bool(
@@ -371,6 +393,22 @@ class FragmentedOwnerRule(CoreQualityRule[RepositoryDefinitionContext]):
                         "min_helpers": context.config.fragmented_owner_min_helpers,
                         "ratio_threshold": context.config.fragmented_owner_ratio,
                         "helpers": [item.symbol_id for item in helpers],
+                        **(
+                            {
+                                "async_usage": {
+                                    item.symbol_id: context.usage_lookup(item)[
+                                        "async_usage"
+                                    ]
+                                    for item in helpers
+                                    if "async_usage" in context.usage_lookup(item)
+                                }
+                            }
+                            if any(
+                                "async_usage" in context.usage_lookup(item)
+                                for item in helpers
+                            )
+                            else {}
+                        ),
                         "semantic_review_required": True,
                         "semantic_review_question": "Q4,Q9",
                         "semantic_review_kind": "ephemeral-helper-swarm",
@@ -755,66 +793,90 @@ class BooleanModeMatrixRule(CoreQualityRule[DefinitionRuleContext]):
         return findings
 
 
-class ModuleLineLimitRule(CoreQualityRule[ModuleRuleContext]):
-    """Implement QG019 using one precomputed repository analysis context.
+class ModuleLineLimitRule(
+    CoreQualityRule[ModuleRuleContext | NormalizedModuleSizeContext]
+):
+    """Own QG019 for Python, C++ and JS through one normalized rule context.
 
-    The rule evaluates its supplied analysis context and reports evidence-backed findings."""
+    Language-specific producers normalize module size before this rule evaluates
+    the shared review and hard-limit thresholds.
+    """
 
     code = "QG019"
 
-    def evaluate(self, context: ModuleRuleContext) -> list[Finding]:
-        """Evaluate QG019 using the supplied rule evidence.
+    def evaluate(
+        self, context: ModuleRuleContext | NormalizedModuleSizeContext
+    ) -> list[Finding]:
+        """Evaluate an authored module-size fact independently of language syntax.
 
         Args:
-            context: Precollected typed analysis facts for this rule.
+            context: Existing Python module facts or normalized module size from a
+                compiler/parser source owner. Both use identical thresholds.
 
         Returns:
-            Findings backed by the supplied evidence, or an empty list."""
-        item = context.item
-        findings: list[Finding] = []
-        lines = item.source.count("\n") + 1
-        if lines > context.config.max_module_lines:
-            findings.append(
-                Finding(
-                    code="QG019",
-                    severity="critical",
-                    confidence="high",
-                    path=str(item.path),
-                    line=1,
-                    column=1,
-                    message=f"模块共 {lines} 行，超过硬上限 {context.config.max_module_lines}。",
-                    suggestion="先按稳定领域边界、状态所有权或外部接口拆分；禁止为了降低行数机械切文件或制造转发层。",
-                    evidence={
-                        "lines": lines,
-                        "review_threshold": context.config.module_line_review_threshold,
-                        "hard_limit": context.config.max_module_lines,
-                        "definitions": len(item.definitions),
-                    },
-                )
+            The one QG019 policy decision, or no finding below review threshold.
+        """
+        if isinstance(context, ModuleRuleContext):
+            item = context.item
+            fact = NormalizedModuleSizeContext(
+                path=str(item.path),
+                lines=item.source.count("\n") + 1,
+                config=context.config,
+                language="python",
+                definitions=len(item.definitions),
             )
-        elif lines > context.config.module_line_review_threshold:
-            findings.append(
-                Finding(
-                    code="QG019",
-                    severity="info",
-                    confidence="medium",
-                    path=str(item.path),
-                    line=1,
-                    column=1,
-                    message=f"模块共 {lines} 行，进入 owner cohesion 语义复核区间。",
-                    suggestion="确认文件仍对应单一稳定 owner；如果没有独立职责、状态或生命周期边界，不要仅按行数拆分。",
-                    evidence={
-                        "lines": lines,
-                        "review_threshold": context.config.module_line_review_threshold,
-                        "hard_limit": context.config.max_module_lines,
-                        "definitions": len(item.definitions),
-                        "semantic_review_required": True,
-                        "semantic_review_question": "Q4,Q9",
-                        "semantic_review_kind": "owner-cohesion-size",
-                    },
-                )
+        else:
+            fact = context
+        if is_test_source_path(fact.path, fact.config.test_roots):
+            return []
+        if fact.lines > fact.config.max_module_lines:
+            severity = "critical"
+            confidence = "high"
+            message = (
+                f"模块共 {fact.lines} 行，超过硬上限 {fact.config.max_module_lines}。"
             )
-        return findings
+            suggestion = (
+                "先按稳定领域边界、状态所有权或外部接口拆分；"
+                "禁止为了降低行数机械切文件或制造转发层。"
+            )
+        elif fact.lines > fact.config.module_line_review_threshold:
+            severity = "info"
+            confidence = "medium"
+            message = f"模块共 {fact.lines} 行，进入 owner cohesion 语义复核区间。"
+            suggestion = (
+                "确认文件仍对应单一稳定 owner；如果没有独立职责、状态或"
+                "生命周期边界，不要仅按行数拆分。"
+            )
+        else:
+            return []
+        evidence: dict[str, object] = {
+            "lines": fact.lines,
+            "review_threshold": fact.config.module_line_review_threshold,
+            "hard_limit": fact.config.max_module_lines,
+            "language": fact.language,
+        }
+        if fact.definitions is not None:
+            evidence["definitions"] = fact.definitions
+        if severity == "info":
+            evidence.update(
+                semantic_review_required=True,
+                semantic_review_question="Q4,Q9",
+                semantic_review_kind="owner-cohesion-size",
+            )
+        return [
+            Finding(
+                code=self.code,
+                severity=severity,
+                confidence=confidence,
+                path=fact.path,
+                line=1,
+                column=1,
+                message=message,
+                suggestion=suggestion,
+                evidence=evidence,
+                source=fact.source,
+            )
+        ]
 
 
 class SuppressionMarkerRule(CoreQualityRule[ModuleRuleContext]):

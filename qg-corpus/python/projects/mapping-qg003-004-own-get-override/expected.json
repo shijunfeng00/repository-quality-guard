@@ -1,0 +1,8 @@
+{
+  "case_id": "mapping-qg003-004-own-get-override",
+  "present": [],
+  "absent": [
+    "QG003",
+    "QG004"
+  ]
+}

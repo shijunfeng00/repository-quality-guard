@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""run_server.py
+
+启动入口：
+- 启动 OpenSearchServer（复用 server.py 里的 FastAPI app）
+- 同端口提供一个简单前端：GET / -> frontend/index.html
+
+"""
+
+# import os
+# os.environ["HF_HUB_OFFLINE"] = "1"
+# os.environ["TRANSFORMERS_OFFLINE"] = "1"
+# os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
+# PROXY_KEYS = [
+#     "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+#     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+# ]
+
+# print("Before:", {k: os.environ.get(k) for k in PROXY_KEYS if os.environ.get(k)})
+
+# for k in ["http_proxy","https_proxy","all_proxy","HTTP_PROXY","HTTPS_PROXY","ALL_PROXY"]:
+#     os.environ.pop(k, None)
+
+# # 确保本地回环地址不走代理（可选）
+# os.environ["NO_PROXY"] = "localhost,127.0.0.1,0.0.0.0"
+# os.environ["no_proxy"] = "localhost,127.0.0.1,0.0.0.0"
+
+# print("After:", {k: os.environ.get(k) for k in PROXY_KEYS if os.environ.get(k)})
+
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from typing import List, Optional
+
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+REPO_ROOT = Path(__file__).resolve().parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+
+def _parse_devices(s: Optional[str]) -> Optional[List[int]]:
+    if not s:
+        return None
+    ss = s.strip()
+    if not ss:
+        return None
+    out: List[int] = []
+    for part in ss.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(int(part))
+        except Exception:
+            continue
+    return out or None
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--host", default=os.getenv("KB_HOST", "0.0.0.0"))
+    p.add_argument("--port", type=int, default=int(os.getenv("KB_PORT", "9898")))
+    p.add_argument("--os-url", default=os.getenv("OS_URL", "https://127.0.0.1:9200"))
+    p.add_argument("--os-user", default=os.getenv("OS_USER", "admin"))
+    p.add_argument("--os-pass", default=os.getenv("OS_PASS", "12SJ45jf78NBzyy!"))
+    p.add_argument("--index", default=os.getenv("OS_INDEX", os.getenv("INDEX", "kb_chunks")))
+    p.add_argument("--devices", default=os.getenv("DEVICES", "1,2"))  # e.g. "0,1,2,3"
+    p.add_argument("--raw-dir", default=os.getenv("RAW_DIR", "storage/raw"))
+    p.add_argument("--parsed-dir", default=os.getenv("PARSED_DIR", "storage/parsed"))
+    p.add_argument("--upload-workers", type=int, default=int(os.getenv("UPLOAD_WORKERS", "1")))
+    p.add_argument("--vlm-ocr-enhance", action="store_true", default=bool(int(os.getenv("VLM_OCR_ENHANCE", "0"))))
+    args = p.parse_args()
+
+    from embedder import BgeM3Embedder
+    from doc_parser import DocParser
+    from reranker import BgeReranker
+    from engine import OpenSearchEngine
+    from server import OpenSearchServer
+
+    devices = _parse_devices(args.devices)
+
+    embedder = BgeM3Embedder(
+        model_name=os.getenv("EMBEDDER_MODEL", "BAAI/bge-m3"),
+        use_fp16=bool(int(os.getenv("EMBEDDER_FP16", "1"))),
+        batch_size=int(os.getenv("EMBEDDER_BATCH", "128")),
+        top_sparse_terms=int(os.getenv("TOP_SPARSE_TERMS", "256")),
+        devices=[0],
+    )
+
+    reranker = BgeReranker(
+        model_name=os.getenv("RERANKER_MODEL", "jinaai/jina-reranker-v2-base-multilingual"),
+        topk=int(os.getenv("RERANKER_TOPK", "10")),
+        use_fp16=bool(int(os.getenv("RERANKER_FP16", "1"))),
+        normalize=bool(int(os.getenv("RERANKER_NORM", "1"))),
+        devices=[0],
+    )
+
+    parser = DocParser(
+        os_index=args.index,
+        embedder=embedder,
+        vlm_ocr_enhance=bool(args.vlm_ocr_enhance),
+        device=1,
+        parsed_dir=args.parsed_dir,
+    )
+
+    engine = OpenSearchEngine(
+        args.os_url,
+        args.os_user,
+        args.os_pass,
+        args.index,
+        parser=parser,
+        embedder=embedder,
+        reranker=reranker,
+        request_timeout=int(os.getenv("OS_TIMEOUT", "120")),
+    )
+
+    server = OpenSearchServer(
+        engine,
+        host=args.host,
+        port=args.port,
+        raw_dir=args.raw_dir,
+        parsed_dir=args.parsed_dir,
+        upload_workers=max(1, int(args.upload_workers)),
+    )
+
+    frontend_dir = REPO_ROOT / "frontend"
+    index_html = frontend_dir / "index.html"
+    if not index_html.exists():
+        raise FileNotFoundError(f"missing frontend file: {index_html}")
+
+    # 不要 mount "/"（会吃掉 /backend/* /tools/*），只提供 GET /
+    @server.app.get("/", include_in_schema=False)
+    async def _ui_index() -> FileResponse:
+        return FileResponse(str(index_html))
+
+    # 静态资源（可选）：frontend/static/ -> /static
+    static_dir = frontend_dir / "static"
+    if static_dir.exists():
+        server.app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    server.run(log_level=os.getenv("LOG_LEVEL", "info"))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,230 @@
+name: Graph Runtime 构建与安装验收
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_matrix:
+        description: 原生 runner 与 target；资源不足时替换对应 runner 标签
+        type: string
+        required: true
+        default: '{"include":[{"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"},{"runner":"ubuntu-22.04-arm","target":"aarch64-unknown-linux-gnu"},{"runner":"macos-15-intel","target":"x86_64-apple-darwin"},{"runner":"macos-15","target":"aarch64-apple-darwin"},{"runner":"windows-2022","target":"x86_64-pc-windows-msvc"}]}'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graph-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.runner_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
+      CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL: '3'
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      CARGO_TERM_COLOR: never
+      RUSTUP_TOOLCHAIN: 1.99.1
+      RUSTFLAGS: ''
+      CARGO_ENCODED_RUSTFLAGS: ''
+      CFLAGS: ''
+      CXXFLAGS: ''
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - name: 检出同一提交与固定子模块
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: 固定工具链并准备树外路径
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / ("rqg-" + os.environ["CARGO_BUILD_TARGET"])
+          root.mkdir(parents=True, exist_ok=True)
+          results = root / "results"
+          results.mkdir(exist_ok=True)
+          filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"
+          values = {
+              "RQG_RUN_ROOT": root,
+              "RQG_RESULTS": results,
+              "RQG_CANDIDATE": root / "candidate" / "repository-quality-guard",
+              "CARGO_TARGET_DIR": root / "cargo-target",
+              "RQG_GRAPH_CLI": root / "cargo-target" / os.environ["CARGO_BUILD_TARGET"] / "release" / filename,
+          }
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              for name, value in values.items():
+                  stream.write(f"{name}={value.as_posix()}\n")
+          PY
+
+      - name: 准备 Linux 原生编译依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config clang libclang-dev cmake libssl-dev
+
+      - name: 核验固定原生源码
+        run: |
+          python - <<'END'
+          from pathlib import Path
+          from scripts.build_graph_incremental import EXPECTED_LOCK_SHA256, sha256, verify_bifrost_tree
+          root = Path.cwd()
+          if sha256(root / "rqg/graph/Cargo.lock") != EXPECTED_LOCK_SHA256:
+              raise SystemExit("Cargo.lock 摘要不一致")
+          print(len(verify_bifrost_tree(root)))
+          END
+
+      - name: 恢复本目标 Cargo 缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.CARGO_TARGET_DIR }}
+          key: rqg-${{ matrix.target }}-rust1991-generic-fat3-cgu1-${{ hashFiles('rqg/graph/Cargo.lock', 'rqg/graph/Cargo.toml', 'maintainer/development/BIFROST-OVERLAY.json', 'rqg/graph/src/**/*.rs') }}
+          restore-keys: |
+            rqg-${{ matrix.target }}-rust1991-generic-fat3-cgu1-
+
+      - name: 还原并验证 Bifrost
+        run: python rqg/graph/crates/restore.py "$RQG_RUN_ROOT/graph"
+
+      - name: 构建前记录实际身份
+        run: |
+          python -m maintainer.graph_build_manifest capture \
+            --source "$GITHUB_WORKSPACE" --target-dir "$CARGO_TARGET_DIR" \
+            --profile release --target-triple "$CARGO_BUILD_TARGET" \
+            --cpu-isa-variant generic --output "$RQG_RESULTS/GRAPH-BUILD-INPUTS.json" \
+            -- cargo build --manifest-path "$RQG_RUN_ROOT/graph/Cargo.toml" --locked --release --features flow --jobs 1 --verbose
+
+      - name: 一次原生 Release 构建
+        run: |
+          set +e
+          cargo build --manifest-path "$RQG_RUN_ROOT/graph/Cargo.toml" --locked --release --features flow --jobs 1 --verbose 2>&1 | tee "$RQG_RESULTS/build.log"
+          build_status=${PIPESTATUS[0]}
+          printf '%s\n' "$build_status" > "$RQG_RESULTS/build-exit-code.txt"
+          exit "$build_status"
+
+      - name: 准备并封存独立候选
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          from maintainer.build_release import _ignore_source
+          from runtime.install_dependencies import prepare_runtime_dependencies
+          from runtime.src.integrity import seal_release_tree, verify_release_integrity
+
+          source = Path.cwd()
+          candidate = Path(os.environ["RQG_CANDIDATE"])
+          protected = ("metadata/MANIFEST.sha256", "metadata/RELEASE.lock", "scripts/quality_guard.py")
+          before = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in protected}
+          shutil.copytree(source, candidate, ignore=_ignore_source, symlinks=True)
+          node_root = prepare_runtime_dependencies(candidate)
+          if node_root is None:
+              raise SystemExit("固定 Node 依赖未准备完成")
+          lock = json.loads((candidate / "runtime/dependencies.lock.json").read_text(encoding="utf-8"))
+          for name, version in sorted(lock["node"].items()):
+              package = node_root / name
+              if not (package / "package.json").is_file():
+                  package = node_root / "postcss/node_modules" / name
+              if json.loads((package / "package.json").read_text(encoding="utf-8"))["version"] != version:
+                  raise SystemExit(f"Node 依赖版本不一致：{name}")
+          binary = Path(os.environ["RQG_GRAPH_CLI"])
+          (candidate / "runtime/bin").mkdir(parents=True, exist_ok=True)
+          shutil.copy2(binary, candidate / "runtime/bin" / binary.name)
+          seal = seal_release_tree(candidate, "skill")
+          result = verify_release_integrity({"REPO_QUALITY_GUARD_HOME": str(candidate), "REPO_QUALITY_GUARD_RELEASE_SEAL": seal})
+          if not result.passed:
+              raise SystemExit("候选完整性失败：" + "; ".join(result.issues))
+          after = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in protected}
+          if before != after:
+              raise SystemExit("构建过程更改了正式源码 seal")
+          receipt = {"status": "PASS", "seal": seal, "protected_files": result.protected_files,
+                     "source_metadata_before": before, "source_metadata_after": after}
+          (Path(os.environ["RQG_RESULTS"]) / "candidate-integrity.json").write_text(
+              json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+              stream.write(f"RQG_NODE_MODULES={node_root.as_posix()}\n")
+          PY
+
+      - name: 生成真实构建清单
+        run: |
+          build_status=$(cat "$RQG_RESULTS/build-exit-code.txt")
+          python -m maintainer.graph_build_manifest finish \
+            --inputs "$RQG_RESULTS/GRAPH-BUILD-INPUTS.json" --binary "$RQG_GRAPH_CLI" \
+            --bundle "$RQG_CANDIDATE" --build-log "$RQG_RESULTS/build.log" \
+            --build-exit-code "$build_status" --output "$RQG_RESULTS/rqg-graph-$CARGO_BUILD_TARGET.json"
+
+      - name: 从候选安装并验证三种 CLI 定位
+        run: |
+          manifest_sha=$(python -c 'import hashlib,sys; print(hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$RQG_RESULTS/rqg-graph-$CARGO_BUILD_TARGET.json")
+          python -m maintainer.verify_graph_installation \
+            --bundle "$RQG_CANDIDATE" --binary "$RQG_GRAPH_CLI" \
+            --manifest "$RQG_RESULTS/rqg-graph-$CARGO_BUILD_TARGET.json" --manifest-sha256 "$manifest_sha" \
+            --work-root "$RQG_RUN_ROOT/installation" --output "$RQG_RESULTS/n12-current-cli.json"
+
+      - name: 验证后整理平台资产
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+
+          root = Path(os.environ["RQG_RESULTS"])
+          binary = Path(os.environ["RQG_GRAPH_CLI"])
+          name = "rqg-graph-" + os.environ["CARGO_BUILD_TARGET"] + (".exe" if os.name == "nt" else "")
+          asset = root / name
+          shutil.copy2(binary, asset)
+          receipt = json.loads((root / "n12-current-cli.json").read_text(encoding="utf-8"))
+          if receipt.get("status") != "PASS":
+              raise SystemExit("安装验收未通过，不能登记支持平台")
+          rows = []
+          for path in sorted(root.iterdir()):
+              if path.is_file() and path.name != "SHA256SUMS":
+                  with path.open("rb") as stream:
+                      rows.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {path.name}\n")
+          (root / "SHA256SUMS").write_text("".join(rows), encoding="utf-8")
+          PY
+
+      - name: 保存成功资产或实际失败证据
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rqg-graph-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ env.RQG_RESULTS }}/
+          if-no-files-found: error
+          retention-days: 14

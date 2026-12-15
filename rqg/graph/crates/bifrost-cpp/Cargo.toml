@@ -1,0 +1,36 @@
+[package]
+name = "brokk-bifrost-cpp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "C++ language knowledge for brokk-bifrost: declarations and macro-sentinel recovery, include-graph visibility, out-of-line member identity reconciliation, and usage-graph resolution"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+publish = true
+
+[lib]
+name = "brokk_bifrost_cpp"
+
+[dependencies]
+brokk-bifrost-core = { path = "../bifrost-core", version = "=0.15.2" }
+regex = "1.12.2"
+serde = { version = "1.0.228", features = ["derive"] }
+# `compile_commands.json` is a JSON array of entries whose `command` field is a
+# shell-quoted argv; `compile_context` deserializes the former and tokenizes the
+# latter without ever executing it.
+serde_json = "1.0.145"
+shlex = "2.0.1"
+tree-sitter = "0.25.10"
+# The Brokk grammar's 0.24 line uses parser ABI 15, compatible with this
+# Tree-sitter 0.25 runtime. It is also the parser for plain C: `Language::Cpp`
+# covers `.c`, which is why the receiver route has a file-extension gate.
+tree-sitter-cpp = { package = "brokk-tree-sitter-cpp", version = "=0.24.8" }
+workspace-hack.workspace = true
+
+[features]
+default = []
+test-support = []

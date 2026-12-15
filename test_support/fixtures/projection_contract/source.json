@@ -1,0 +1,8 @@
+{
+  "repository": "rag-task-simplification",
+  "commit": "b6f89c21a90c5ccc568e61d80dc7f7b79275de9d",
+  "path": "engine/query/file_query.py",
+  "fixture": "file_query.py.txt",
+  "sha256": "3ccbe71dd3ca5f3a507c136c276e5abb041d24cf38bd8ef3de96909bb90336d0",
+  "oracle": "_evidence_from_plan constructs heading_path, heading_text, labels, content, score, routes, passage_route, segment_id; _evidence_similarity reads heading_path and content. Preserve these transformations; source identity remains open."
+}

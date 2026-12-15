@@ -1,8 +1,9 @@
-"""安装/验证 Repository Quality Guard 锁定依赖；canonical full-repository ZIP 支持离线介质，`.agents` 不携带介质。"""
+"""验证锁定依赖，按需在线安装；离线缓存由使用者自行提供。"""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -11,6 +12,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import time
@@ -30,37 +32,15 @@ from runtime.src.process_lifecycle import process_alive
 _LOCK_FILE = "runtime/dependencies.lock.json"
 _OFFLINE_WHEELS = "offline/wheelhouse"
 _OFFLINE_NODE_ARCHIVE = "offline/node_modules.zip"
-_NETWORK_INSTALL_TIMEOUT_SECONDS = 30
-_CONNECT_TIMEOUT_SECONDS = 3
-_CONNECT_ATTEMPTS = 1
+_NETWORK_INSTALL_TIMEOUT_SECONDS = 180
+_EXTERNAL_WHEEL_MAX_BYTES = 5 * 1024 * 1024
+_EXTERNAL_WHEEL_TIMEOUT_SECONDS = 15
 
 
 def _log(message: str) -> None:
     """Write bootstrap decisions to the agent-visible error stream."""
     sys.stderr.write(f"[QG] {message}\n")
     sys.stderr.flush()
-
-
-def _network_available(url: str) -> bool:
-    """Probe the exact package registry before any online fallback."""
-    for attempt in range(1, _CONNECT_ATTEMPTS + 1):
-        _log(
-            f"检查网络 {attempt}/{_CONNECT_ATTEMPTS}: {url} (timeout={_CONNECT_TIMEOUT_SECONDS}s)"
-        )
-        try:
-            with urllib.request.urlopen(
-                url, timeout=_CONNECT_TIMEOUT_SECONDS
-            ) as response:
-                response.read(1)
-            return True
-        except urllib.error.HTTPError:
-            return True
-        except (OSError, urllib.error.URLError) as error:
-            _log(f"网络探测失败: {error}")
-    _log(
-        "网络不可用；无法在线安装锁定依赖。完整 skill.zip 应自带锁定依赖介质；若当前安装形态缺少本地介质或缓存，请请求用户授权联网安装，或让用户提供完整 skill.zip / 重新安装。"
-    )
-    return False
 
 
 def _read_lock(bundle: Path) -> dict[str, object]:
@@ -73,6 +53,7 @@ def _read_lock(bundle: Path) -> dict[str, object]:
         "schema",
         "registry",
         "python",
+        "python_wheels",
         "node",
     }.issubset(payload):
         raise RuntimeError("runtime dependencies lock 缺少必需字段。")
@@ -81,6 +62,9 @@ def _read_lock(bundle: Path) -> dict[str, object]:
     registry = payload["registry"]
     if type(registry) is not dict or set(registry) != {"python", "node"}:
         raise RuntimeError("runtime dependencies lock 缺少 registry 地址。")
+    external_wheels = _python_wheel_entries(payload)
+    if "rqgtest" not in external_wheels:
+        raise RuntimeError("runtime dependencies lock 必须固定独立 rqgtest Wheel。")
     return payload
 
 
@@ -234,6 +218,182 @@ def _python_ready(lock: dict[str, object]) -> bool:
     return APTED is not None and Config is not None and parser is not None
 
 
+_REQUIRED_TREE_SITTER_GRAMMARS = (
+    "javascript",
+    "typescript",
+    "tsx",
+    "java",
+    "c",
+    "cpp",
+    "go",
+    "rust",
+)
+
+
+def _tree_sitter_grammar_cache_ready() -> bool:
+    """Check the exact native grammar files consumed by the offline syntax projection."""
+    try:
+        from tree_sitter_language_pack import cache_dir
+    except ImportError:
+        return False
+    suffix = (
+        ".dll" if os.name == "nt" else (".dylib" if sys.platform == "darwin" else ".so")
+    )
+    cache = Path(cache_dir())
+    return all(
+        (cache / f"libtree_sitter_{language}{suffix}").is_file()
+        for language in _REQUIRED_TREE_SITTER_GRAMMARS
+    )
+
+
+def _ensure_tree_sitter_grammars(settings: BootstrapSettings) -> None:
+    """Prepare grammars at installation time; never download them during an audit."""
+    if _tree_sitter_grammar_cache_ready():
+        _log("Tree-sitter language grammar cache is ready.")
+        return
+    if settings.offline_only:
+        raise RuntimeError(
+            "缺少离线 Tree-sitter grammar payload；离线安装包必须包含 "
+            "javascript/typescript/tsx/java/c/cpp/go/rust grammar cache。"
+        )
+    _log("正在按官方摘要安装 8 个 Tree-sitter 语法库。")
+    if not _run(
+        [sys.executable, str(Path(__file__).resolve().parent / "src" / "grammar_install.py"), *_REQUIRED_TREE_SITTER_GRAMMARS],
+        environment=settings.environment,
+        timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
+    ) or not _tree_sitter_grammar_cache_ready():
+        raise RuntimeError(
+            "Tree-sitter grammar 预下载失败或缓存不完整；拒绝启动多语言 QG 扫描。"
+        )
+    _log("Tree-sitter grammar cache preparation completed.")
+
+
+def _python_wheel_entries(lock: dict[str, object]) -> dict[str, dict[str, str]]:
+    """Validate fixed external wheel identities that are not vendored in RQG."""
+    raw = lock.get("python_wheels")
+    if type(raw) is not dict:
+        raise RuntimeError("dependencies.lock.json python_wheels 字段非法。")
+    entries: dict[str, dict[str, str]] = {}
+    required = {"version", "filename", "url", "sha256", "module", "symbol"}
+    for name, value in sorted(raw.items()):
+        if (
+            type(name) is not str
+            or not name
+            or type(value) is not dict
+            or set(value) != required
+            or any(type(value[key]) is not str or not value[key] for key in required)
+        ):
+            raise RuntimeError(f"外部 Python Wheel 锁定项非法: {name!r}")
+        if not value["url"].startswith("https://"):
+            raise RuntimeError(f"外部 Python Wheel 必须使用 HTTPS: {name}")
+        digest = value["sha256"]
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise RuntimeError(f"外部 Python Wheel SHA256 非法: {name}")
+        filename = value["filename"]
+        if (
+            Path(filename).name != filename
+            or "\\" in filename
+            or not filename.endswith(".whl")
+        ):
+            raise RuntimeError(f"外部 Python Wheel 文件名非法: {name}")
+        entries[name] = value
+    return entries
+
+
+def _external_python_ready(name: str, spec: dict[str, str]) -> bool:
+    """Require the exact installed package version and its declared public symbol."""
+    try:
+        installed_version = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    if installed_version != spec["version"]:
+        return False
+    try:
+        module = importlib.import_module(spec["module"])
+    except ImportError:
+        return False
+    return callable(getattr(module, spec["symbol"], None))
+
+
+def _download_external_wheel(spec: dict[str, str], destination: Path) -> Path:
+    """Download one bounded HTTPS wheel and verify its pinned SHA256 before install."""
+    request = urllib.request.Request(
+        spec["url"], headers={"User-Agent": "RepositoryQualityGuard/0.22.7"}
+    )
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        with urllib.request.urlopen(
+            request, timeout=_EXTERNAL_WHEEL_TIMEOUT_SECONDS
+        ) as response:
+            final_url = response.geturl()
+            if not final_url.startswith("https://"):
+                raise RuntimeError("外部 Python Wheel 下载发生非 HTTPS 跳转。")
+            content_length = response.headers.get("Content-Length")
+            if content_length is not None:
+                try:
+                    declared_size = int(content_length)
+                except ValueError as error:
+                    raise RuntimeError(
+                        "外部 Python Wheel Content-Length 非法。"
+                    ) from error
+                if declared_size < 0 or declared_size > _EXTERNAL_WHEEL_MAX_BYTES:
+                    raise RuntimeError("外部 Python Wheel 超过允许大小。")
+            with destination.open("wb") as stream:
+                while chunk := response.read(64 * 1024):
+                    total += len(chunk)
+                    if total > _EXTERNAL_WHEEL_MAX_BYTES:
+                        raise RuntimeError("外部 Python Wheel 超过允许大小。")
+                    digest.update(chunk)
+                    stream.write(chunk)
+    except (OSError, urllib.error.URLError, TimeoutError) as error:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"外部 Python Wheel 下载失败: {error}") from error
+    if total == 0 or digest.hexdigest() != spec["sha256"]:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError("外部 Python Wheel SHA256 不匹配。")
+    return destination
+
+
+def _install_external_python(
+    lock: dict[str, object], settings: BootstrapSettings
+) -> None:
+    """Install independently released Python runtime packages without vendoring wheels."""
+    for name, spec in _python_wheel_entries(lock).items():
+        if _external_python_ready(name, spec):
+            _log(f"独立 Python 包已就绪: {name}=={spec['version']}")
+            continue
+        if settings.offline_only:
+            raise RuntimeError(
+                f"缺少锁定的独立 Python 包 {name}=={spec['version']}；离线模式禁止下载。"
+            )
+        _log(f"正在下载并校验独立 Python 包: {name}=={spec['version']}")
+        with tempfile.TemporaryDirectory(prefix=f"{name}-wheel-") as directory:
+            wheel = _download_external_wheel(spec, Path(directory) / spec["filename"])
+            installed = _run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--disable-pip-version-check",
+                    "--no-index",
+                    "--no-deps",
+                    "--force-reinstall",
+                    str(wheel),
+                ],
+                environment=settings.environment,
+                timeout=180,
+            )
+            if not installed:
+                raise RuntimeError(f"独立 Python 包安装失败: {name}=={spec['version']}")
+        importlib.invalidate_caches()
+        if not _external_python_ready(name, spec):
+            raise RuntimeError(
+                f"独立 Python 包安装后身份校验失败: {name}=={spec['version']}"
+            )
+
+
 def _run(
     command: list[str],
     environment: Mapping[str, str],
@@ -319,13 +479,9 @@ def _install_python(
         _log("未找到可用的本地 Python wheelhouse。")
     if settings.offline_only:
         raise RuntimeError("缺少可用的锁定 Python 依赖；离线模式禁止联网。")
-    if not _network_available(_registry_url(lock, "python", settings)):
-        raise RuntimeError(
-            "缺少可用的锁定 Python 依赖，且 PyPI 网络不可用。完整 skill.zip 应包含兼容 wheel；若当前安装形态没有本地介质或缓存，请请求用户授权联网安装，或让用户提供完整 skill.zip / 重新安装。"
-        )
     _log("正在从 PyPI 在线安装锁定 Python 依赖。")
     if _run(
-        [*base, "--retries", "0", "--timeout", "3", *requirements],
+        [*base, "--index-url", _registry_url(lock, "python", settings), "--retries", "2", "--timeout", "30", *requirements],
         environment=settings.environment,
         timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
     ):
@@ -334,7 +490,7 @@ def _install_python(
             _log("在线 Python 依赖安装完成。")
             return
     raise RuntimeError(
-        "锁定 Python 依赖在线安装失败。请根据上方 pip 诊断处理；若需要再次联网，请先请求用户授权，或让用户提供完整 skill.zip / 重新安装以恢复本地依赖介质。"
+        "锁定 Python 依赖在线安装失败。发行包不含离线介质，请检查依赖源、网络与本地缓存。"
     )
 
 
@@ -418,6 +574,20 @@ def _existing_node_modules(
     candidates: list[Path] = []
     if settings.node_modules:
         candidates.append(Path(settings.node_modules).expanduser())
+    if os.name != "nt":
+        node = shutil.which("node")
+        if node is not None:
+            candidates.append(
+                Path(node).resolve().parent.parent / "lib" / "node_modules"
+            )
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.expanduser().resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if _node_probe(resolved, lock, settings):
+            return resolved
     npm = shutil.which("npm")
     if npm is not None:
         try:
@@ -432,17 +602,11 @@ def _existing_node_modules(
                 timeout=10,
             )
             if result.returncode == 0 and result.stdout.strip():
-                candidates.append(Path(result.stdout.strip()))
+                resolved = Path(result.stdout.strip()).expanduser().resolve()
+                if resolved not in seen and _node_probe(resolved, lock, settings):
+                    return resolved
         except (OSError, subprocess.TimeoutExpired):
             _log("宿主 npm 全局依赖探测失败，继续检查离线介质。")
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.expanduser().resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if _node_probe(resolved, lock, settings):
-            return resolved
     return None
 
 
@@ -478,10 +642,6 @@ def _install_node_online(
         raise RuntimeError(
             "缺少 npm，且没有可用的离线 Node payload；请安装 npm 或提供离线介质。"
         )
-    if not _network_available(_registry_url(lock, "node", settings)):
-        raise RuntimeError(
-            "缺少锁定 Node parser 依赖，且 npm registry 网络不可用。完整 skill.zip 应包含 Node 依赖介质；若当前安装形态没有本地介质或缓存，请请求用户授权联网安装，或让用户提供完整 skill.zip / 重新安装。"
-        )
     _log("正在从 npm registry 在线安装锁定 Node parser 依赖。")
     prefix = node_modules.parent
     prefix.mkdir(parents=True, exist_ok=True)
@@ -495,8 +655,9 @@ def _install_node_online(
         "--no-audit",
         "--no-fund",
         "--no-save",
-        "--fetch-retries=0",
-        "--fetch-timeout=5000",
+        "--registry", _registry_url(lock, "node", settings),
+        "--fetch-retries=2",
+        "--fetch-timeout=30000",
         *specs,
     ]
     installed = _run(
@@ -508,7 +669,7 @@ def _install_node_online(
         _log("在线 Node parser 依赖安装完成。")
         return node_modules
     raise RuntimeError(
-        "锁定 Node parser 依赖在线安装失败。请根据上方 npm 诊断处理；若需要再次联网，请先请求用户授权，或让用户提供完整 skill.zip / 重新安装以恢复本地依赖介质。"
+        "锁定 Node parser 依赖在线安装失败。发行包不含离线介质，请检查依赖源、网络与本地缓存。"
     )
 
 
@@ -609,6 +770,8 @@ def prepare_runtime_dependencies(
         _maybe_install_system(resolved)
         lock = _read_lock(bundle)
         _install_python(bundle, lock, resolved)
+        _ensure_tree_sitter_grammars(resolved)
+        _install_external_python(lock, resolved)
         node_modules = _install_node(bundle, lock, resolved)
         if prune_managed:
             managed = None

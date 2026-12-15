@@ -1,0 +1,86 @@
+[
+  {
+    "file": "bytes_slice.py",
+    "declarations": "",
+    "signature": "raw: bytes, offset: int",
+    "body": "    return raw.startswith(b\"RQG\") and raw[1:offset] == b\"X\"\n",
+    "qg065": false
+  },
+  {
+    "file": "bytes_index.py",
+    "declarations": "",
+    "signature": "raw: bytes, offset: int",
+    "body": "    return raw.startswith(b\"RQG\") and raw[offset] == 65\n",
+    "qg065": false
+  },
+  {
+    "file": "bytearray_index.py",
+    "declarations": "",
+    "signature": "raw: bytearray, offset: int",
+    "body": "    return raw.startswith(b\"RQG\") and raw[offset] == 65\n",
+    "qg065": false
+  },
+  {
+    "file": "string_index.py",
+    "declarations": "",
+    "signature": "raw: str, offset: int",
+    "body": "    return raw.startswith(\"RQG\") and raw[offset] == \"Q\"\n",
+    "qg065": false
+  },
+  {
+    "file": "list_index.py",
+    "declarations": "",
+    "signature": "raw: list[int], offset: int",
+    "body": "    return raw.index(7) + raw[offset]\n",
+    "qg065": false
+  },
+  {
+    "file": "tuple_index.py",
+    "declarations": "",
+    "signature": "raw: tuple[int, ...], offset: int",
+    "body": "    return raw.count(7) + raw[offset]\n",
+    "qg065": false
+  },
+  {
+    "file": "memoryview_slice.py",
+    "declarations": "",
+    "signature": "raw: memoryview, offset: int",
+    "body": "    return raw.nbytes, raw[:offset]\n",
+    "qg065": false
+  },
+  {
+    "file": "aliased_bytes.py",
+    "declarations": "from builtins import bytes as Binary\n\n",
+    "signature": "raw: Binary, offset: int",
+    "body": "    return raw.startswith(b\"RQG\") and raw[offset] == 65\n",
+    "qg065": false
+  },
+  {
+    "file": "attribute_and_field.py",
+    "declarations": "class Payload:\n    \"\"\"属性对象由生产者提供字段。\"\"\"\n\n    amount: int\n\n",
+    "signature": "raw: Payload, offset: int",
+    "body": "    return raw.amount + raw[\"amount\"]\n",
+    "qg065": true
+  },
+  {
+    "file": "shadowed_builtin.py",
+    "declarations": "class bytes:\n    \"\"\"项目同名类型不是内置字节序列。\"\"\"\n\n    amount: int\n\n",
+    "signature": "raw: bytes, offset: int",
+    "body": "    return raw.amount + raw[\"amount\"]\n",
+    "qg065": true
+  },
+  {
+    "file": "rebound_parameter.py",
+    "declarations": "class Payload:\n    \"\"\"字段对象供本地重新绑定。\"\"\"\n\n    amount: int\n\n",
+    "signature": "raw: bytes, replacement: Payload",
+    "body": "    raw = replacement\n    return raw.amount + raw[\"amount\"]\n",
+    "qg065": true
+  },
+  {
+    "file": "closure_rebinding.py",
+    "declarations": "class Payload:\n    \"\"\"闭包允许替换外层接收者。\"\"\"\n\n    amount: int\n\n",
+    "signature": "raw: bytes, replacement: Payload",
+    "body": "    def change():\n        \"\"\"更新同一外层接收者。\"\"\"\n        nonlocal raw\n        raw = replacement\n\n    change()\n    return raw.amount + raw[\"amount\"]\n",
+    "qg065": true
+  }
+]

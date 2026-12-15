@@ -5,8 +5,9 @@ from dataclasses import dataclass
 
 from .core_rule_contract import CoreQualityRule
 import re
+from typing import TYPE_CHECKING
 
-from .ast_utils import dotted_name
+from .ast_utils import dotted_name, parent_nodes
 from .config import GuardConfig
 from .facts import ModuleFacts
 from .external_api_binding import BLOCKING_APIS, NETWORK_APIS, bound_external_api
@@ -23,6 +24,63 @@ from .policy_common import (
     literal_value,
     parameter_defaults,
 )
+
+from .state_boundary_rules import resolve_lexical_call_identity
+from .typed_receiver_graph import declared_builtin_type, declared_parameter_annotation
+from .integer_bucket_evidence import integer_bucket_origins
+
+
+if TYPE_CHECKING:
+    from .native_inert_calls import InertCallProof
+
+
+_IMPLICIT_BOOL = frozenset({"bool"})
+_TRUTHINESS_TYPES = frozenset(
+    {"str", "bytes", "bytearray", "list", "dict", "tuple", "set", "frozenset"}
+)
+_DYNAMIC_BUILTINS = frozenset({"eval", "exec", "compile"})
+_DYNAMIC_BUILTIN_IDENTITIES = frozenset(
+    f"builtins.{name}" for name in _DYNAMIC_BUILTINS
+)
+
+
+def _parameter_type_names(annotation: ast.expr | None) -> set[str]:
+    """读取参数本身的类型候选，不把容器成员和注解元数据当成联合分支。
+
+    只消费现有 AST 的类型表达式：联合和 Optional 展开，Annotated 只读取
+    第一个类型参数。其他泛型保留其外层类型，不解析别名或执行注解。
+
+    Args:
+        annotation: 参数声明中已经解析的类型表达式。
+
+    Returns:
+        参数顶层候选类型的名称集合；无法识别的表达式不补造类型事实。
+    """
+    pending = [annotation] if annotation is not None else []
+    names: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, ast.BinOp) and isinstance(current.op, ast.BitOr):
+            pending.extend((current.left, current.right))
+            continue
+        if isinstance(current, ast.Subscript):
+            wrapper = dotted_name(current.value).rsplit(".", 1)[-1]
+            arguments = (
+                current.slice.elts
+                if isinstance(current.slice, ast.Tuple)
+                else [current.slice]
+            )
+            if wrapper in {"Union", "Optional"}:
+                pending.extend(arguments)
+                continue
+            if wrapper == "Annotated":
+                pending.extend(arguments[:1])
+                continue
+            current = current.value
+        name = dotted_name(current).rsplit(".", 1)[-1]
+        if name:
+            names.add(name)
+    return names
 
 
 def check_signature_rules(
@@ -73,7 +131,7 @@ def check_parameter_defaults(
     for argument in all_parameters(node):
         if argument.arg in {"self", "cls"}:
             continue
-        names = annotation_names(argument.annotation)
+        names = _parameter_type_names(argument.annotation)
         default = defaults[argument.arg]
         value = literal_value(default)
         context = ParameterDefaultRuleContext(
@@ -83,6 +141,124 @@ def check_parameter_defaults(
             findings.extend(detector.evaluate(context))
         findings.extend(check_single_default(facts, argument, default, qualname))
     return findings
+
+
+def default_parameter_use_evidence(
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    calls: tuple[dict[str, object], ...],
+    closure: dict[str, object],
+) -> list[dict[str, object]]:
+    """区分缺省值确被选用、局部调用未选用及证据尚开放三个命题。
+
+    Args:
+        declaration: 原签名 owner 的同源函数声明。
+        calls: 目标身份已复核的实际调用及原 binder 参数投影。
+        closure: 同一词法 owner 的全部引用与逃逸核对结果。
+
+    Returns:
+        每个默认参数的有限必要性证据；不生成 QG247，不推导 None 分支
+        或参数本身可以删除，也不把未知定义时求值效果当作无副作用。
+    """
+    results = []
+    for parameter, default in parameter_defaults(declaration).items():
+        if default is None:
+            continue
+        explicit = omitted = explicit_none = unknown = 0
+        for call in calls:
+            binding = call["binding"]
+            row = next(
+                (
+                    item
+                    for item in binding["parameters"]
+                    if item["parameter"] == parameter
+                ),
+                None,
+            )
+            if binding["status"] != "COMPLETE" or row is None:
+                unknown += 1
+            elif row["binding"] == "default":
+                omitted += 1
+            elif row["binding"] == "explicit":
+                explicit += 1
+                explicit_none += sum(
+                    actual["literal_none"] for actual in row["actuals"]
+                )
+            else:
+                unknown += 1
+        effect_safe = isinstance(default, ast.Constant)
+        if omitted:
+            status, reasons = "USED_DEFAULT", ["actual_omission"]
+        elif not calls:
+            status, reasons = "UNKNOWN", ["no_legal_call_sites"]
+        elif closure["status"] != "CLOSED_LOCAL":
+            status, reasons = "UNKNOWN", list(closure["open_reasons"])
+        elif unknown:
+            status, reasons = "UNKNOWN", ["argument_binding_incomplete"]
+        elif not effect_safe:
+            status, reasons = "UNKNOWN", ["default_definition_effects_not_proven"]
+        else:
+            status, reasons = "UNSELECTED_DEFAULT", []
+        results.append(
+            {
+                "parameter": parameter,
+                "default": ast.unparse(default),
+                "status": status,
+                "explicit_calls": explicit,
+                "omitted_calls": omitted,
+                "explicit_none_calls": explicit_none,
+                "unknown_calls": unknown,
+                "default_definition_effects": "literal_only"
+                if effect_safe
+                else "UNKNOWN",
+                "open_reasons": reasons,
+                "none_guard_removal": "NOT_PROVEN",
+                "parameter_removal": "NOT_PROVEN",
+            }
+        )
+    return results
+
+
+def observed_parameter_domains(
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    calls: tuple[dict[str, object], ...],
+) -> dict[str, list[str]]:
+    """保留逐次绑定的值域。单个 None 反例有效，即使其余入口未知。"""
+    observations = {argument.arg: [] for argument in all_parameters(declaration)}
+    for call in calls:
+        binding = call["binding"]
+        rows = {item["parameter"]: item for item in binding["parameters"]}
+        for name, values in observations.items():
+            row = rows.get(name)
+            if binding["status"] != "COMPLETE" or row is None:
+                values.append("UNKNOWN")
+            elif row["binding"] == "explicit" and len(row["actuals"]) == 1:
+                values.append(row["actuals"][0]["value_domain"])
+            elif row["binding"] == "default":
+                values.append(row["default"]["value_domain"])
+            else:
+                values.append("UNKNOWN")
+    return observations
+
+
+def closed_parameter_domains(
+    observations: dict[str, list[str]], closure: dict[str, object]
+) -> dict[str, str]:
+    """只有入口闭合才可用全部实际绑定证明非空。"""
+    from .source_call_contracts import join_none_domains
+
+    return {
+        name: join_none_domains(values) if closure["status"] == "CLOSED_LOCAL" else "UNKNOWN"
+        for name, values in observations.items()
+    }
+
+
+def bound_parameter_none_domains(
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    calls: tuple[dict[str, object], ...],
+    closure: dict[str, object],
+) -> dict[str, str]:
+    """聚合闭合入口的实际绑定值域；默认未选用与值非空独立。"""
+    return closed_parameter_domains(observed_parameter_domains(declaration, calls), closure)
 
 
 def check_single_default(
@@ -328,8 +504,31 @@ def compare_contains_bool_representations(node: ast.Compare) -> bool:
     return bool(text_values) or int_values == BOOL_INT_VALUES
 
 
+def dynamic_execution_candidate_roots(tree: ast.Module) -> frozenset[str]:
+    """Collect possible alias binders only to skip impossible resolver queries.
+
+    Args:
+        tree: Captured module syntax.
+
+    Returns:
+        Candidate name roots to send to the lexical resolver.
+    """
+    names = set(_DYNAMIC_BUILTINS)
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            names.add(item.id)
+        elif isinstance(item, ast.alias):
+            names.add(item.asname or item.name.split(".", 1)[0])
+    return frozenset(names)
+
+
 def check_call_safety_rules(
-    facts: ModuleFacts, node: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str
+    facts: ModuleFacts,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    qualname: str,
+    inert_call: InertCallProof | None = None,
+    parents: dict[ast.AST, ast.AST] | None = None,
+    candidate_roots: frozenset[str] | None = None,
 ) -> list[Finding]:
     """Inspect direct lexical calls for subprocess, network and execution hazards.
 
@@ -342,6 +541,9 @@ def check_call_safety_rules(
         facts: Module facts and bound import identities.
         node: Function whose direct lexical calls are audited.
         qualname: Qualified source symbol owning the calls.
+        inert_call: Optional matching source-bound inert call proof.
+        parents: Existing AST ancestry for lexical binding queries.
+        candidate_roots: Authored names to check with the lexical resolver.
 
     Returns:
         Findings from call safety rules, ordered by lexical call then detector."""
@@ -352,14 +554,29 @@ def check_call_safety_rules(
         BlockingAsyncCallRule(),
         DynamicExecutionRule(),
     )
+    if candidate_roots is None and facts.tree is not None:
+        candidate_roots = dynamic_execution_candidate_roots(facts.tree)
+    roots = candidate_roots or frozenset()
     for item in direct_body_nodes(node):
         if not isinstance(item, ast.Call):
             continue
+        dynamic_candidate = dotted_name(item.func).partition(".")[0] in roots
+        if dynamic_candidate and parents is None and facts.tree is not None:
+            parents = parent_nodes(facts.tree)
         name = call_name(item)
         bound_api = bound_external_api(facts, node, item)
         keyword_names = {keyword.arg for keyword in item.keywords}
         context = CallSafetyRuleContext(
-            facts, node, qualname, item, name, bound_api, keyword_names
+            facts,
+            node,
+            qualname,
+            item,
+            name,
+            bound_api,
+            keyword_names,
+            inert_call,
+            parents,
+            dynamic_candidate,
         )
         for detector in rules:
             findings.extend(detector.evaluate(context))
@@ -427,23 +644,7 @@ class VarPositionalSignatureRule(CoreQualityRule[SignatureRuleContext]):
                     evidence={"shape": "var_positional", "parameter": argument.arg},
                 )
             ]
-        if not node.args.kwonlyargs:
-            return []
-        keyword_names = [argument.arg for argument in node.args.kwonlyargs]
-        return [
-            facts.make_finding(
-                node,
-                "QG034",
-                f"`{qualname}` 使用 bare `*` 引入 keyword-only 特殊调用契约：{keyword_names}。",
-                symbol=qualname,
-                severity="warning",
-                confidence="high",
-                suggestion=(
-                    "项目默认优先普通固定显式参数；参数总量过宽由 QG015 独立检查。"
-                ),
-                evidence={"shape": "bare_star", "keyword_only": keyword_names},
-            )
-        ]
+        return []
 
 
 class OpenKeywordBagRule(CoreQualityRule[SignatureRuleContext]):
@@ -573,18 +774,92 @@ class InternalBooleanCoercionRule(CoreQualityRule[SignatureRuleContext]):
             if "bool" in annotation_names(argument.annotation)
         }
         findings: list[Finding] = []
+        parents = parent_nodes(facts.tree) if facts.tree is not None else {}
         for item in direct_body_nodes(node):
-            if isinstance(item, ast.Call) and call_name(item) == "bool" and item.args:
-                target = dotted_name(item.args[0])
-                if target in parameters:
+            if isinstance(item, ast.Call) and item.args and facts.tree is not None:
+                origins = (
+                    integer_bucket_origins(facts, node, item, parents)
+                    if dotted_name(item.func).rsplit(".", 1)[-1] == "int"
+                    else ()
+                )
+                if origins:
                     findings.append(
                         facts.make_finding(
                             item,
                             "QG033",
-                            f"内部函数对参数 `{target}` 调用 bool()；字符串 'False' 仍会得到 True。",
+                            "局部字典桶中的元素已由内置 int 转换，此处重复转换。",
                             symbol=qualname,
                             severity="warning",
-                            suggestion="边界层显式解析外部布尔表示，内部只接收 bool。",
+                            suggestion="保留首次输入转换；直接使用遍历取得的整数。",
+                            evidence={
+                                "classification": "redundant_conversion",
+                                "conversion": "builtins.int",
+                                "origin_lines": list(origins),
+                            },
+                        )
+                    )
+                target = dotted_name(item.args[0])
+                proof = facts.native_boolean_flow.get((item.lineno, item.col_offset))
+                constant = proof if isinstance(proof, bool) else None
+                formal = proof if isinstance(proof, str) else target
+                if (
+                    formal in parameters
+                    and resolve_lexical_call_identity(
+                        item, facts, parents, _IMPLICIT_BOOL
+                    )
+                    == "builtins.bool"
+                ):
+                    annotation = declared_parameter_annotation(
+                        node, item.args[0], parents
+                    )
+                    declared = (
+                        declared_builtin_type(facts.tree, annotation)
+                        if annotation is not None
+                        else None
+                    )
+                    if constant is None and declared in _TRUTHINESS_TYPES:
+                        # 已声明的容器/文本转为 bool 是非空判断；不假定它在解析布尔文本。
+                        continue
+                    if constant is None and declared == "bool":
+                        findings.append(
+                            facts.make_finding(
+                                item,
+                                "QG033",
+                                f"`{target}` 已声明为 bool，合同成立时再次 bool() 冗余。",
+                                symbol=qualname,
+                                severity="warning",
+                                suggestion="直接使用原布尔值；在真实外部输入边界落实类型合同。",
+                                evidence={
+                                    "classification": "redundant_conversion",
+                                    "conversion": "builtins.bool",
+                                    "declared_type": "bool",
+                                },
+                            )
+                        )
+                        continue
+                    findings.append(
+                        facts.make_finding(
+                            item,
+                            "QG033",
+                            (
+                                f"`{target}` 在此调用前已确定为 {int(constant)}，bool() 的结果恒为 "
+                                f"{constant}。"
+                                if constant is not None
+                                else f"内部函数对参数 `{formal}` 调用 bool()；字符串 'False' 仍会得到 True。"
+                            ),
+                            symbol=qualname,
+                            severity="warning",
+                            suggestion=(
+                                f"需要 bool 结果时直接使用 {constant}；"
+                                "仅用于条件判断时直接使用条件值。"
+                                if constant is not None
+                                else "边界层显式解析外部布尔表示，内部只接收 bool。"
+                            ),
+                            evidence={"formal_candidate": target}
+                            if target != formal
+                            or not isinstance(item.func, ast.Name)
+                            or item.func.id != "bool"
+                            else None,
                         )
                     )
             if (
@@ -633,6 +908,9 @@ class CallSafetyRuleContext:
     name: str
     bound_api: str | None
     keyword_names: set[str | None]
+    inert_call: InertCallProof | None = None
+    parents: dict[ast.AST, ast.AST] | None = None
+    dynamic_candidate: bool = True
 
 
 class BoolDefaultValueRule(CoreQualityRule[ParameterDefaultRuleContext]):
@@ -951,7 +1229,22 @@ class DynamicExecutionRule(CoreQualityRule[CallSafetyRuleContext]):
             context.keyword_names,
         )
         findings: list[Finding] = []
-        if name in {"eval", "exec", "compile"}:
+        identity = (
+            resolve_lexical_call_identity(
+                item, facts, context.parents or {}, _DYNAMIC_BUILTINS
+            )
+            if facts.tree is not None and context.dynamic_candidate
+            else None
+        )
+        known_builtin = identity in _DYNAMIC_BUILTIN_IDENTITIES
+        legacy_candidate = name in _DYNAMIC_BUILTINS
+        proven_inert = (
+            legacy_candidate
+            and not known_builtin
+            and context.inert_call is not None
+            and context.inert_call(facts.path.as_posix(), item)
+        )
+        if known_builtin or (legacy_candidate and not proven_inert):
             findings.append(
                 facts.make_finding(
                     item,

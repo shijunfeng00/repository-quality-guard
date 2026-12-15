@@ -8,6 +8,8 @@ import importlib
 import importlib.util
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -160,6 +162,18 @@ def _copy_agents_tree(bundle: Path, target: Path) -> None:
     def _ignore_distribution_assets(directory: str, names: list[str]) -> set[str]:
         """Exclude the source-only CI tree only at the repository scripts root."""
         ignored = set(ignored_names(directory, names))
+        if Path(directory).resolve() == bundle.resolve():
+            ignored.update(
+                {
+                    "rqg",
+                    "qg-corpus",
+                    "test_support",
+                    "bootstrap",
+                    "package.json",
+                    "HANDOFF.md",
+                    ".bifrost",
+                }
+            )
         if Path(directory).resolve() == (bundle / "scripts").resolve():
             ignored.update(
                 {
@@ -422,43 +436,171 @@ def _activate_release(
                 (repo / "AGENTS.md").unlink(missing_ok=True)
 
 
-def _install_rqgtest(bundle: Path) -> None:
-    """Build and install the bundled rqgtest source into the active Python.
-
-    No prebuilt rqgtest wheel is required or retained by the source checkout,
-    release archive or installed .agents runtime. Build failures remain visible.
-    """
-    project = bundle / "packages" / "rqgtest"
-    if (
-        not (project / "pyproject.toml").is_file()
-        or not (project / "src" / "rqgtest" / "core" / "unit.py").is_file()
+def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
+    """Bind the binary's build record to this bundle's exact native source inputs."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    build_head = record.get("source_head")
+    if not isinstance(build_head, str) or not re.fullmatch(r"[0-9a-f]{40}", build_head):
+        raise RuntimeError(
+            "graph manifest source_head must identify the original build commit"
+        )
+    identity = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(bundle),
+            "rev-parse",
+            f"{build_head}^{{tree}}",
+            f"{build_head}:rqg/graph",
+            "HEAD:rqg/graph",
+            "HEAD:rqg/graph/crates",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    values = identity.stdout.splitlines()
+    if identity.returncode or len(values) != 4:
+        raise RuntimeError(
+            "cannot establish Graph source_head identity from the source bundle"
+        )
+    for field, expected in (
+        ("source_tree", values[0]),
+        ("graph_subtree_tree", values[1]),
+        ("bifrost_gitlink", values[3]),
     ):
-        raise RuntimeError("rqgtest source missing from source distribution")
-    with tempfile.TemporaryDirectory(prefix="rqgtest-wheel-") as directory:
-        module_name, builder = _load_module(
-            bundle / "runtime" / "build_rqgtest.py", "rqgtest_builder"
-        )
-        try:
-            wheel = builder.build_rqgtest_wheel(project, Path(directory))
-        finally:
-            del sys.modules[module_name]
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--no-index",
-                "--no-deps",
-                "--force-reinstall",
-                str(wheel),
-            ],
-            check=True,
-            timeout=180,
-        )
+        if record.get(field) != expected:
+            raise RuntimeError(f"graph manifest {field} mismatch")
+    if values[1] != values[2]:
+        raise RuntimeError("graph asset was built from different Graph source inputs")
+    cargo_lock = hashlib.sha256(
+        (bundle / "rqg/graph/Cargo.lock").read_bytes()
+    ).hexdigest()
+    if record.get("cargo_lock_sha256") != cargo_lock:
+        raise RuntimeError("graph manifest Cargo.lock SHA256 mismatch")
+    if record.get("features") != ["flow"]:
+        raise RuntimeError("graph manifest must use the flow feature contract")
+    graph_changes = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(bundle),
+            "diff",
+            "--quiet",
+            "--ignore-submodules=all",
+            "HEAD",
+            "--",
+            "rqg/graph",
+        ],
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    if graph_changes.returncode:
+        raise RuntimeError("source bundle Graph files differ from the recorded commit")
+    overlay_path = bundle / "maintainer/development/BIFROST-OVERLAY.json"
+    overlay_files: dict[str, str] = {}
+    if overlay_path.is_file():
+        raw_overlay = overlay_path.read_bytes()
+        overlay = json.loads(raw_overlay)
+        if overlay["source_tree"] != values[3]:
+            raise RuntimeError(
+                "source inventory does not match the fixed Bifrost tree"
+            )
+        if (
+            record.get("bifrost_overlay_manifest_sha256")
+            != hashlib.sha256(raw_overlay).hexdigest()
+        ):
+            raise RuntimeError("graph manifest Bifrost overlay identity mismatch")
+        overlay_files = overlay["files"]
+    if record.get("bifrost_overlay_files") != overlay_files:
+        raise RuntimeError("graph manifest Bifrost overlay files mismatch")
 
 
-def deploy(bundle: Path, destination: Path, profile_reference: str = "") -> str:
+def _install_graph_asset(
+    bundle: Path, staging: Path, asset: Path, manifest_path: Path, manifest_sha256: str
+) -> None:
+    """Install a local binary bound to a caller-verified build record digest."""
+    if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
+        raise RuntimeError("graph manifest SHA256 must be 64 lowercase hex digits")
+    raw = manifest_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != manifest_sha256:
+        raise RuntimeError("graph manifest SHA256 mismatch")
+    record = json.loads(raw)
+    if (
+        not isinstance(record, dict)
+        or record.get("schema") != "rqg.local-codex-build-record.v1"
+    ):
+        raise RuntimeError("unsupported graph build manifest schema")
+    lock = dict(
+        line.split("=", 1)
+        for line in (bundle / "metadata" / "RELEASE.lock")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if "=" in line
+    )
+    if record.get("release_version") != lock.get("version"):
+        raise RuntimeError("graph manifest release version mismatch")
+    _validate_graph_source(bundle, record)
+    machine, system = platform.machine().lower(), platform.system().lower()
+    libc, libc_version = platform.libc_ver()
+    triples = {
+        ("linux", "x86_64", "glibc"): "x86_64-unknown-linux-gnu",
+        ("linux", "aarch64", "glibc"): "aarch64-unknown-linux-gnu",
+        ("darwin", "x86_64", ""): "x86_64-apple-darwin",
+        ("darwin", "arm64", ""): "aarch64-apple-darwin",
+        ("windows", "amd64", ""): "x86_64-pc-windows-msvc",
+    }
+    triple = triples.get((system, machine, libc if system == "linux" else ""))
+    if triple is None or record.get("host_and_target_triple") != triple:
+        raise RuntimeError("graph asset platform or libc mismatch")
+    if system == "linux":
+        minimum = record.get("glibc_max_symbol_version")
+        if (
+            not isinstance(minimum, str)
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", minimum)
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", libc_version)
+        ):
+            raise RuntimeError("graph asset glibc baseline missing or unknown")
+        if tuple(map(int, libc_version.split("."))) < tuple(
+            map(int, minimum.split("."))
+        ):
+            raise RuntimeError("graph asset requires a newer glibc")
+    expected = record.get("binary_sha256")
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise RuntimeError("invalid graph binary SHA256")
+    destination = (
+        staging
+        / "runtime"
+        / "bin"
+        / ("rqg-graph.exe" if system == "windows" else "rqg-graph")
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    destination.unlink(missing_ok=True)
+    with asset.open("rb") as source, destination.open("xb") as target:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+            target.write(chunk)
+    if digest.hexdigest() != expected:
+        raise RuntimeError("graph asset SHA256 mismatch")
+    if system != "windows":
+        destination.chmod(0o755)
+    (destination.parent / "BUILD-MANIFEST.json").write_bytes(raw)
+
+
+def deploy(
+    bundle: Path,
+    destination: Path,
+    profile_reference: str = "",
+    *,
+    graph_asset: Path | None = None,
+    graph_manifest: Path | None = None,
+    graph_manifest_sha256: str = "",
+) -> str:
     """Atomically install QG and freeze exactly one generic/Profile policy.
 
     Args:
@@ -466,6 +608,10 @@ def deploy(bundle: Path, destination: Path, profile_reference: str = "") -> str:
         destination: Target repository's `.agents/skills/repository-quality-guard` path.
         profile_reference: Explicit Profile name or directory; empty selects by
             repository directory name, then falls back to generic policy.
+
+        graph_asset: Optional local Graph executable to install in the seal.
+        graph_manifest: Build record identifying the explicit executable and platform.
+        graph_manifest_sha256: Manifest digest from the caller's trusted release record.
 
     Returns:
         First twenty characters of the installed release seal.
@@ -475,6 +621,12 @@ def deploy(bundle: Path, destination: Path, profile_reference: str = "") -> str:
             installed payload, or Git persistence validation fails.
         OSError: Filesystem or dependency preparation prevents installation.
     """
+    if any((graph_asset, graph_manifest, graph_manifest_sha256)) and not all(
+        (graph_asset, graph_manifest, graph_manifest_sha256)
+    ):
+        raise RuntimeError(
+            "graph asset, manifest, and manifest SHA256 must be supplied together"
+        )
     bundle = bundle.resolve()
     destination = destination.resolve()
     _release_identity(bundle)
@@ -491,8 +643,6 @@ def deploy(bundle: Path, destination: Path, profile_reference: str = "") -> str:
     finally:
         del sys.modules[module_name]
 
-    _install_rqgtest(bundle)
-
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(
         tempfile.mkdtemp(
@@ -500,10 +650,17 @@ def deploy(bundle: Path, destination: Path, profile_reference: str = "") -> str:
         )
     )
     _remove_tree(staging)
-    _copy_agents_tree(bundle, staging)
-    _write_installed_policy(bundle, staging, selection, profile)
-    seal = _seal_agents_tree(staging)
-    _activate_release(staging, destination, repo, agents_source)
+    try:
+        _copy_agents_tree(bundle, staging)
+        if graph_asset is not None and graph_manifest is not None:
+            _install_graph_asset(
+                bundle, staging, graph_asset, graph_manifest, graph_manifest_sha256
+            )
+        _write_installed_policy(bundle, staging, selection, profile)
+        seal = _seal_agents_tree(staging)
+        _activate_release(staging, destination, repo, agents_source)
+    finally:
+        _remove_tree(staging)
     return seal[:20]
 
 
@@ -531,9 +688,12 @@ def main() -> int:
         action="store_true",
         help="compatibility no-op; installation is always full staging + atomic replacement",
     )
+    parser.add_argument("--graph-asset", type=Path)
+    parser.add_argument("--graph-manifest", type=Path)
+    parser.add_argument("--graph-manifest-sha256", default="")
     args = parser.parse_args()
     sys.stdout.write(
-        f"{deploy(Path(args.bundle), Path(args.destination), args.profile)}\n"
+        f"{deploy(Path(args.bundle), Path(args.destination), args.profile, graph_asset=args.graph_asset, graph_manifest=args.graph_manifest, graph_manifest_sha256=args.graph_manifest_sha256)}\n"
     )
     return 0
 

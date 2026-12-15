@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg168-same-line-call-sites-negative",
+  "present": [],
+  "absent": [
+    "QG168"
+  ]
+}

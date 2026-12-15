@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg007-swallow-name-safe_get",
+  "present": [],
+  "absent": [
+    "QG007"
+  ]
+}

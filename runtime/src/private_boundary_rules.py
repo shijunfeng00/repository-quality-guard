@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -8,7 +9,10 @@ from .ast_utils import dotted_name, enclosing_class_name
 from .core_rule_contract import CoreQualityRule
 from .config import is_test_path
 from .model import Finding
-from .policy_common import ParsedModule, all_parameters, direct_body_nodes
+from .reflection_member_contract import member_contract_at, reflection_builtin
+from .topology_facts import ContractFact, ContractOwnership
+from .lexical_scope_facts import function_scope_facts
+from .policy_common import ParsedModule
 
 UPPERCASE_CONSTANT_PATTERN = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 MIN_DUNDER_NAME_LENGTH = 5
@@ -265,62 +269,19 @@ def _render_reflection_format(base: str, values: list[str]) -> str:
     return result
 
 
-def _fixed_contract_names(
-    parsed: ParsedModule,
-    parents: dict[ast.AST, ast.AST],
-) -> tuple[dict[int, frozenset[str]], frozenset[str]]:
-    """收集显式类型、固定构造实例、导入对象和本模块类名称。"""
-    module_fixed_names = set(parsed.facts.imports)
-    module_fixed_names.update(
+def _runtime_patch_owners(parsed: ParsedModule) -> frozenset[str]:
+    """仅保留原运行时类/模块补丁规则所需的来源名称。"""
+    return frozenset(parsed.facts.imports) | frozenset(
         statement.name
         for statement in parsed.tree.body
         if isinstance(statement, ast.ClassDef)
     )
-    fixed_names_by_scope: dict[int, frozenset[str]] = {
-        id(parsed.tree): frozenset(module_fixed_names)
-    }
-    for function in (
-        item
-        for item in parsed.nodes
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ):
-        fixed_names = {
-            argument.arg
-            for argument in all_parameters(function)
-            if argument.annotation is not None
-        }
-        ancestor: ast.AST | None = function
-        while ancestor in parents:
-            ancestor = parents[ancestor]
-            if isinstance(ancestor, ast.ClassDef):
-                fixed_names.update({"self", "cls"})
-                break
-        for candidate in direct_body_nodes(function):
-            match candidate:
-                case ast.AnnAssign(target=ast.Name(id=name)):
-                    fixed_names.add(name)
-                case ast.Assign(value=ast.Call() as value, targets=targets):
-                    constructor = dotted_name(value.func)
-                    constructor_leaf = constructor.rsplit(".", 1)[-1]
-                    is_cast = constructor in {"cast", "typing.cast"} and bool(
-                        value.args
-                    )
-                    if constructor_leaf[:1].isupper() or is_cast:
-                        fixed_names.update(
-                            target.id
-                            for target in targets
-                            if isinstance(target, ast.Name)
-                        )
-        fixed_names_by_scope[id(function)] = frozenset(fixed_names)
-    return fixed_names_by_scope, frozenset(module_fixed_names)
 
 
 def _reflection_context(
     parsed: ParsedModule,
     parents: dict[ast.AST, ast.AST],
-) -> tuple[
-    dict[str, str], set[int], dict[str, str], dict[int, frozenset[str]], frozenset[str]
-]:
+) -> tuple[dict[str, str], set[int], dict[str, str], frozenset[str]]:
     """收集反射别名、调用传播、静态字符串和可确认契约名称。"""
     assignments = [
         node
@@ -354,7 +315,7 @@ def _reflection_context(
                     bindings.setdefault(binding, []).extend(missing)
                     propagated = True
 
-    fixed_names_by_scope, patch_owners = _fixed_contract_names(parsed, parents)
+    patch_owners = _runtime_patch_owners(parsed)
 
     invoked: set[int] = set()
     for call in parsed.calls:
@@ -382,7 +343,7 @@ def _reflection_context(
                 call, parents, bindings, callable_bindings
             )
         )
-    return alias_lookup, invoked, constant_lookup, fixed_names_by_scope, patch_owners
+    return alias_lookup, invoked, constant_lookup, patch_owners
 
 
 def _invoked_reflection_origins_for_call(
@@ -532,6 +493,65 @@ def _reflection_member_nodes(
     return receiver_node, member_node
 
 
+def _module_value_assignments(tree: ast.Module) -> list[tuple[ast.expr, ast.expr]]:
+    """Resolve module assignments in lexical order while tracking PEP 613 imports.
+
+    A TypeAlias annotation must refer to the actual typing package at its
+    declaration site. A shadowed import or local lookalike is not evidence.
+    """
+    assignments: list[tuple[ast.expr, ast.expr]] = []
+    markers: set[str] = set()
+    modules: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            for alias in statement.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                markers.discard(local)
+                modules.discard(local)
+                if (
+                    isinstance(statement, ast.ImportFrom)
+                    and statement.module in {"typing", "typing_extensions"}
+                    and alias.name == "TypeAlias"
+                ):
+                    markers.add(local)
+                if isinstance(statement, ast.Import) and alias.name in {
+                    "typing",
+                    "typing_extensions",
+                }:
+                    modules.add(local)
+            continue
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            markers.discard(statement.name)
+            modules.discard(statement.name)
+            continue
+        if isinstance(statement, ast.Assign):
+            assignments.extend(
+                (target, statement.value) for target in statement.targets
+            )
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            annotation = statement.annotation
+            is_type_alias = (
+                isinstance(annotation, ast.Name) and annotation.id in markers
+            ) or (
+                isinstance(annotation, ast.Attribute)
+                and annotation.attr == "TypeAlias"
+                and isinstance(annotation.value, ast.Name)
+                and annotation.value.id in modules
+            )
+            if statement.value is not None and not is_type_alias:
+                assignments.append((statement.target, statement.value))
+            targets = (statement.target,)
+        else:
+            continue
+        for target in targets:
+            for node in ast.walk(target):
+                if isinstance(node, ast.Name):
+                    markers.discard(node.id)
+                    modules.discard(node.id)
+    return assignments
+
+
 class ModuleConstantNamingRule(CoreQualityRule[ParsedModule]):
     """Check names of module-level immutable constant assignments.
 
@@ -551,14 +571,7 @@ class ModuleConstantNamingRule(CoreQualityRule[ParsedModule]):
         Returns:
             Findings backed by the supplied evidence, or an empty list."""
         findings: list[Finding] = []
-        assignments: list[tuple[ast.expr, ast.expr]] = []
-        for statement in parsed.tree.body:
-            match statement:
-                case ast.Assign(targets=targets, value=value):
-                    assignments.extend((target, value) for target in targets)
-                case ast.AnnAssign(target=target, value=ast.expr() as value):
-                    assignments.append((target, value))
-        for target, value in assignments:
+        for target, value in _module_value_assignments(parsed.tree):
             if not isinstance(target, ast.Name) or UPPERCASE_CONSTANT_PATTERN.match(
                 target.id
             ):
@@ -939,7 +952,10 @@ class PrivateOwnershipRule(CoreQualityRule[PrivateOwnershipContext]):
                 f"__all__ 不得对外暴露私有符号 `{item.value}`。",
                 symbol=parsed.facts.module,
                 severity="warning"
-                if is_test_path(parsed.facts.path, project_name)
+                if (
+                    parsed.facts.test_context
+                    or is_test_path(parsed.facts.path, project_name)
+                )
                 else "critical",
                 confidence="high",
                 suggestion="私有符号必须保持模块内部所有权；需要导出的定义须使用公开名称。",
@@ -972,7 +988,10 @@ class PrivateOwnershipRule(CoreQualityRule[PrivateOwnershipContext]):
                 f"公开别名 `{target.id}` 重导出模块私有定义 `{value.id}`。",
                 symbol=parsed.facts.module,
                 severity="warning"
-                if is_test_path(parsed.facts.path, project_name)
+                if (
+                    parsed.facts.test_context
+                    or is_test_path(parsed.facts.path, project_name)
+                )
                 else "critical",
                 confidence="high",
                 suggestion="不要为私有定义创建公开别名；确有公开契约需求时应正式公开原始定义。",
@@ -1012,7 +1031,9 @@ class PrivateOwnershipRule(CoreQualityRule[PrivateOwnershipContext]):
             )
             if not private_parts:
                 continue
-            test_context = is_test_path(parsed.facts.path, project_name)
+            test_context = parsed.facts.test_context or is_test_path(
+                parsed.facts.path, project_name
+            )
             findings.append(
                 parsed.facts.make_finding(
                     node,
@@ -1046,7 +1067,9 @@ class PrivateOwnershipRule(CoreQualityRule[PrivateOwnershipContext]):
     ) -> list[Finding]:
         """Judge private ownership after QG183 dunder policy has been handled."""
         parents = parsed.parents
-        test_context = is_test_path(parsed.facts.path, project_name)
+        test_context = parsed.facts.test_context or is_test_path(
+            parsed.facts.path, project_name
+        )
         receiver = dotted_name(node.value)
         current_class = enclosing_class_name(node, parents)
         if not single_private_name(node.attr):
@@ -1124,11 +1147,131 @@ class PrivateOwnershipRule(CoreQualityRule[PrivateOwnershipContext]):
 PRIVATE_OWNERSHIP_RULE = PrivateOwnershipRule()
 
 
+def _certified_direct_receiver_accesses(
+    parsed: ParsedModule, receiver_facts
+) -> set[tuple[int, int, str]]:
+    """Select N06 field sites owned by an unmodified formal receiver.
+
+    Args:
+        parsed: Source view containing the original field site.
+        receiver_facts: Normalized method identities and exact field locations by file.
+
+    Returns:
+        Source positions with an authored field write by the same class owner.
+    """
+    if receiver_facts is None:
+        return set()
+    symbols, facts_by_path = receiver_facts
+    path = parsed.facts.path.as_posix()
+    facts = facts_by_path.get(path, ())
+    if not facts:
+        return set()
+    digest = hashlib.sha256(parsed.facts.source.encode()).hexdigest()
+    classes = {
+        node.lineno: node for node in parsed.tree.body if isinstance(node, ast.ClassDef)
+    }
+    by_position = {
+        (node.lineno, node.col_offset + 1, node.attr): node
+        for node in parsed.nodes
+        if isinstance(node, ast.Attribute)
+    }
+    safe_methods = {}
+    accepted = {}
+    written_fields = set()
+    for fact in facts:
+        if fact.path.as_posix() != path or fact.source_sha256 != digest:
+            continue
+        owner = symbols.get(fact.owner_symbol_id)
+        method = symbols.get(fact.method_symbol_id)
+        if (
+            owner is None
+            or method is None
+            or owner.kind != "class"
+            or method.kind != "method"
+            or owner.path != fact.path
+            or method.path != fact.path
+            or method.owner_id != owner.symbol_id
+        ):
+            continue
+        cls = classes.get(owner.line)
+        if (
+            cls is None
+            or cls.name != owner.name
+            or cls.bases
+            or cls.keywords
+            or cls.decorator_list
+        ):
+            continue
+        key = (fact.method_symbol_id, fact.receiver_parameter_index)
+        if key not in safe_methods:
+            method_node = next(
+                (
+                    n
+                    for n in cls.body
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and n.lineno == method.line
+                    and n.name == method.name
+                ),
+                None,
+            )
+            safe_receiver = None
+            if (
+                method_node is not None
+                and not method_node.decorator_list
+                and fact.receiver_parameter_index == 0
+            ):
+                parameters = (*method_node.args.posonlyargs, *method_node.args.args)
+                if parameters and not any(
+                    isinstance(
+                        n,
+                        (
+                            ast.FunctionDef,
+                            ast.AsyncFunctionDef,
+                            ast.ClassDef,
+                            ast.Lambda,
+                            ast.Match,
+                            ast.ExceptHandler,
+                            ast.Global,
+                            ast.Nonlocal,
+                            ast.Import,
+                            ast.ImportFrom,
+                        ),
+                    )
+                    for statement in method_node.body
+                    for n in ast.walk(statement)
+                ):
+                    receiver = parameters[0].arg
+                    _, _, _, _, writes = function_scope_facts(method_node)
+                    if writes.get(receiver) == 1:
+                        safe_receiver = receiver
+            safe_methods[key] = safe_receiver
+        receiver = safe_methods[key]
+        position = (fact.line, fact.column, fact.member)
+        node = by_position.get(position)
+        if (
+            receiver
+            and node is not None
+            and isinstance(node.value, ast.Name)
+            and node.value.id == receiver
+        ):
+            owner_field = (owner.symbol_id, fact.member)
+            accepted[position] = owner_field
+            if fact.operation in {"WRITE", "READ_WRITE"}:
+                written_fields.add(owner_field)
+    return {
+        position
+        for position, owner_field in accepted.items()
+        if owner_field in written_fields
+    }
+
+
 def check_private_boundary_rules(
     parsed: ParsedModule,
     ownership: tuple[dict[str, frozenset[str]], dict[str, tuple[str, ...]]]
     | None = None,
     project_name: str = "",
+    receiver_facts=None,
+    reflection_members: tuple[ContractFact, ...] = (),
 ) -> list[Finding]:
     """检查 private 所有权、生产反射和模块常量命名。
 
@@ -1136,20 +1279,25 @@ def check_private_boundary_rules(
         parsed: 当前已解析模块及其静态事实。
         ownership: 全仓静态类成员所有权与继承关系。
         project_name: Profile 显式声明的非阻断路径归属。
+        receiver_facts: 可选的按路径索引的实例字段观察事实及其符号。
 
     Returns:
         private 越界、生产反射和模块常量命名相关发现。
     """
     findings: list[Finding] = []
     parents = parsed.parents
+    direct_receiver_accesses = _certified_direct_receiver_accesses(
+        parsed, receiver_facts
+    )
     (
         alias_lookup,
         invoked_reflections,
         constant_lookup,
-        fixed_names_by_scope,
         patch_owners,
     ) = _reflection_context(parsed, parents)
-    production_module = not is_test_path(parsed.facts.path, project_name)
+    production_module = not (
+        parsed.facts.test_context or is_test_path(parsed.facts.path, project_name)
+    )
     if ownership is None:
         ownership = private_class_ownership([parsed])
     for node in parsed.nodes:
@@ -1169,7 +1317,7 @@ def check_private_boundary_rules(
         finding = None
         if isinstance(node, ast.Attribute):
             finding = check_private_attribute_access(
-                parsed, node, parents, ownership, project_name
+                parsed, node, parents, ownership, project_name, direct_receiver_accesses
             )
         elif isinstance(node, ast.Call):
             finding = check_dynamic_private_access(
@@ -1178,9 +1326,9 @@ def check_private_boundary_rules(
                 alias_lookup,
                 invoked_reflections,
                 constant_lookup,
-                fixed_names_by_scope,
                 patch_owners,
                 project_name,
+                reflection_members,
             )
         if finding is not None:
             findings.append(finding)
@@ -1280,6 +1428,7 @@ def check_private_attribute_access(
     ownership: tuple[dict[str, frozenset[str]], dict[str, tuple[str, ...]]]
     | None = None,
     project_name: str = "",
+    direct_receiver_accesses: set[tuple[int, int, str]] | None = None,
 ) -> Finding | None:
     """检查 private 属性越界和 dunder 反射。
 
@@ -1289,11 +1438,14 @@ def check_private_attribute_access(
         parents: AST 子节点到直接父节点的映射。
         ownership: 全仓静态类成员所有权与继承关系。
         project_name: Profile 显式声明的非阻断路径归属。
+        direct_receiver_accesses: 已核对来源与 receiver 的实例字段观察位置。
 
     Returns:
         命中 private 越界或 dunder 反射时返回 Finding，否则返回 None。
     """
-    test_context = is_test_path(parsed.facts.path, project_name)
+    test_context = parsed.facts.test_context or is_test_path(
+        parsed.facts.path, project_name
+    )
     receiver = dotted_name(node.value)
     if receiver == "os" and node.attr == "_exit":
         return None
@@ -1321,6 +1473,11 @@ def check_private_attribute_access(
                 "test_context": False,
             },
         )
+    if (
+        direct_receiver_accesses
+        and (node.lineno, node.col_offset + 1, node.attr) in direct_receiver_accesses
+    ):
+        return None
     results = PRIVATE_OWNERSHIP_RULE.evaluate(
         PrivateOwnershipContext(parsed, node, project_name, ownership)
     )
@@ -1384,6 +1541,13 @@ def _is_frozen_dataclass_init_assignment(
                 return False
         case _:
             return False
+    if not any(
+        isinstance(statement, ast.AnnAssign)
+        and isinstance(statement.target, ast.Name)
+        and statement.target.id == member_name
+        for statement in owner.body
+    ):
+        return False
     for decorator in owner.decorator_list:
         match decorator:
             case ast.Call(func=func, keywords=keywords) if (
@@ -1404,9 +1568,9 @@ def check_dynamic_private_access(
     alias_lookup: dict[str, str],
     invoked_reflections: set[int],
     constant_lookup: dict[str, str],
-    fixed_names_by_scope: dict[int, frozenset[str]],
     patch_owners: frozenset[str],
     project_name: str = "",
+    reflection_members: tuple[ContractFact, ...] = (),
 ) -> Finding | None:
     """检查生产反射、反射调用和 tests 中的动态 private 访问。
 
@@ -1416,7 +1580,6 @@ def check_dynamic_private_access(
         alias_lookup: 反射 API 局部别名到标准名称的查找表。
         invoked_reflections: 已确认被调用或注册为回调的反射调用节点标识。
         constant_lookup: 可静态还原的字符串名称查找表。
-        fixed_names_by_scope: 各词法作用域内可确认静态契约的名称。
         patch_owners: 导入模块、导入类和本模块类形成的运行时契约所有者。
         project_name: Profile 显式声明的非阻断路径归属。
 
@@ -1430,6 +1593,12 @@ def check_dynamic_private_access(
     if facts is None:
         return None
     target = facts.target
+    leaf = target.removeprefix("builtins.")
+    if (
+        leaf in {"hasattr", "getattr", "setattr", "delattr"}
+        and reflection_builtin(node, parsed.tree, parents) != leaf
+    ):
+        return None
     receiver = facts.receiver
     member_name = facts.member_name
     if _is_frozen_dataclass_init_assignment(
@@ -1440,7 +1609,9 @@ def check_dynamic_private_access(
         member_name,
     ):
         return None
-    test_context = is_test_path(parsed.facts.path, project_name)
+    test_context = parsed.facts.test_context or is_test_path(
+        parsed.facts.path, project_name
+    )
     if test_context:
         results = PRIVATE_OWNERSHIP_RULE.evaluate(
             PrivateOwnershipContext(parsed, node, project_name, reflection=facts)
@@ -1448,17 +1619,16 @@ def check_dynamic_private_access(
         return results[0] if results else None
 
     return _production_reflection_finding(
-        parsed, node, parents, facts, fixed_names_by_scope, patch_owners
+        parsed, node, facts, patch_owners, reflection_members
     )
 
 
 def _production_reflection_finding(
     parsed: ParsedModule,
     node: ast.Call,
-    parents: dict[ast.AST, ast.AST],
     facts: _ReflectionCallFacts,
-    fixed_names_by_scope: dict[int, frozenset[str]],
     patch_owners: frozenset[str],
+    reflection_members: tuple[ContractFact, ...],
 ) -> Finding | None:
     """为生产反射选择最高优先级规则并记录静态接收者证据。
 
@@ -1469,17 +1639,16 @@ def _production_reflection_finding(
     receiver = facts.receiver
     receiver_node = facts.receiver_node
     receiver_root = receiver.partition(".")[0]
-    scope_names: set[str] = set()
-    scope: ast.AST | None = node
-    while scope in parents:
-        scope = parents[scope]
-        scope_id = id(scope)
-        if scope_id in fixed_names_by_scope:
-            scope_names.update(fixed_names_by_scope[scope_id])
-    module_scope_id = id(parsed.tree)
-    if module_scope_id in fixed_names_by_scope:
-        scope_names.update(fixed_names_by_scope[module_scope_id])
-    statically_typed = bool(receiver_root and receiver_root in scope_names)
+    contract = member_contract_at(
+        reflection_members,
+        node.lineno,
+        receiver,
+        target.removeprefix("builtins."),
+        facts.member_name,
+    )
+    statically_typed = (
+        contract is not None and contract.ownership is ContractOwnership.INTERNAL_FORMAL
+    )
     patch_owner = bool(
         target.rsplit(".", 1)[-1] in {"setattr", "delattr"}
         and (
@@ -1497,6 +1666,7 @@ def _production_reflection_finding(
         facts,
         statically_typed,
         patch_owner,
+        contract,
     )
     for rule in (
         RuntimeContractPatchRule(),
@@ -1520,6 +1690,7 @@ class ProductionReflectionContext:
     reflection: _ReflectionCallFacts
     statically_typed: bool
     patch_owner: bool
+    member_contract: ContractFact | None = None
 
 
 def _reflection_finding(
@@ -1529,21 +1700,33 @@ def _reflection_finding(
 ) -> Finding:
     """Render the unchanged observable envelope shared by reflection owners."""
     parsed, node, facts = context.parsed, context.node, context.reflection
-    is_critical = code != "QG184"
+    dynamic_review = (
+        code == "QG183"
+        and facts.invoked
+        and not facts.private_member
+        and facts.target.removeprefix("builtins.") == "getattr"
+        and not facts.broad_reflection
+        and not context.statically_typed
+    )
+    is_critical = code != "QG184" and not dynamic_review
     return parsed.facts.make_finding(
         node,
         code,
         message,
         symbol=parsed.facts.module,
-        severity="critical" if is_critical else "error",
-        confidence="high"
+        severity="info" if dynamic_review else "critical" if is_critical else "error",
+        confidence="low"
+        if dynamic_review
+        else "high"
         if facts.member_name
         or facts.invoked
         or facts.broad_reflection
         or context.statically_typed
         else "medium",
         suggestion=(
-            "运行时改类/模块契约、反射调用和 private 反射不可解释保留；"
+            "核实动态分派的 selector 来源和明确插件协议；若为固定成员则改为直接调用。"
+            if dynamic_review
+            else "运行时改类/模块契约、反射调用和 private 反射不可解释保留；"
             "必须改为直接调用正式 public 接口，或将能力迁回正确所有者。"
             if is_critical
             else "静态类型对象不得用反射猜测固定成员；请直接访问公开字段/方法，"
@@ -1558,6 +1741,21 @@ def _reflection_finding(
             "broad_reflection": facts.broad_reflection,
             "statically_typed": context.statically_typed,
             "runtime_contract_patch": context.patch_owner,
+            **(
+                {"member_contract": list(context.member_contract.evidence)}
+                if context.member_contract is not None
+                else {}
+            ),
+            **(
+                {
+                    "semantic_review_required": True,
+                    "semantic_review_question": "Q4,Q6",
+                    "semantic_review_kind": "contract-ownership",
+                    "contract_ownership": "unknown",
+                }
+                if dynamic_review
+                else {}
+            ),
             "test_context": False,
         },
     )
@@ -1606,9 +1804,20 @@ class PrivateReflectionRule(CoreQualityRule[ProductionReflectionContext]):
         Returns:
             Findings backed by the supplied evidence, or an empty list."""
         facts = context.reflection
-        if facts.private_member:
+        if (
+            context.member_contract is not None
+            and "member_origin=undeclared_slot" in context.member_contract.evidence
+        ):
+            message = f"生产代码写入未声明的 slots 成员 `{facts.receiver}.{facts.member_name}`。"
+        elif facts.private_member:
             message = f"生产代码通过反射访问 private 成员 `{facts.receiver}.{facts.member_name}`。"
         elif facts.invoked:
+            if (
+                context.statically_typed
+                and facts.target.removeprefix("builtins.") == "getattr"
+                and not facts.broad_reflection
+            ):
+                return []
             message = f"生产代码通过 `{facts.target}` 动态取得并调用成员。"
         elif facts.broad_reflection:
             message = f"生产代码使用 `{facts.target}` 枚举或绕过静态成员契约。"
@@ -1633,6 +1842,11 @@ class TypedReflectionRule(CoreQualityRule[ProductionReflectionContext]):
         Returns:
             Findings backed by the supplied evidence, or an empty list."""
         if not context.statically_typed:
+            return []
+        operation = context.reflection.target.removeprefix("builtins.")
+        if operation == "hasattr" or (
+            operation == "getattr" and len(context.node.args) >= 3
+        ):
             return []
         return [
             _reflection_finding(

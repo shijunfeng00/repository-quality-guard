@@ -1,0 +1,53 @@
+from typing import TypedDict
+
+class Payload(TypedDict):
+    a: int
+    b: int
+    c: int
+
+class PrivatePayload(TypedDict):
+    a: int
+    b: int
+    c: int
+    secret: str
+
+def _consume(payload: Payload):
+    return payload['a'], payload['b'], payload['c']
+
+def redundant():
+    source = {'a': 1, 'b': 2, 'c': 3}
+    return _consume({'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c')})
+
+def whitelist(source: PrivatePayload) -> Payload:
+    return {'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c')}
+
+def _identity(payload: Payload):
+    return payload
+
+
+def preserve_ownership():
+    source = {'a': 1, 'b': 2, 'c': 3}
+    return _identity({'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c')})
+
+
+def preserve_shape():
+    source = {'a': 1, 'b': 2, 'c': 3, 'secret': 'private'}
+    return _consume({'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c')})
+
+
+def transformed(source):
+    return {'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c'), 'label': 'normalized'}
+
+
+def open_keys(source, extra):
+    return {'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c'), **extra}
+
+
+def changed_owner(source: PrivatePayload) -> Payload:
+    source = {'a': 1, 'b': 2, 'c': 3}
+    return {'a': source.get('a'), 'b': source.get('b'), 'c': source.get('c')}
+
+
+def redundant_fixed():
+    source = {'a': 1, 'b': 2, 'c': 3}
+    return _consume(source)

@@ -1,20 +1,29 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import os
 import subprocess
 from collections import defaultdict
-from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from fnmatch import fnmatch
 from pathlib import Path
 
-from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .advanced_rules import AdvancedRuleEvaluator
-from .core_rule_contract import CoreQualityRule
+from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .config import GuardConfig, is_test_path, is_test_source_path
-from .facts import FactsCollector, ModuleFacts
+from .facts import ModuleFacts
+from .local_material import (
+    load_local_material,
+    local_material_path,
+    local_rule_revision,
+    save_local_material,
+    unpack_findings,
+)
 from .model import Definition, Finding, ScanReport, Usage
+from .relation_graph import RepositoryRelationGraph
 from .python_import_resolution import resolve_local_import_symbol
 from .rules import RuleEvaluator
 from .topology_facts import (
@@ -27,83 +36,99 @@ from .topology_facts import (
 
 def snapshot_only_rule_findings(
     analysis_snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
+    relation_graph: RepositoryRelationGraph | None = None,
 ) -> tuple[tuple[Finding, ...], ...]:
-    """Evaluate topology-independent rules over one immutable source snapshot.
+    """在同一不可变源码快照上共享局部规则及关系合同发现。
 
     Args:
         analysis_snapshot: Parsed source units and path order; callers own
             repository-wide topology and selected-file policy separately.
+        selected_paths: 可选审计文件范围；未指定时扫描所有已解析单元。
+        relation_graph: 由审计调用方已建立的同源关系图，直接扫描时按需构建。
 
     Returns:
-        Four separately grouped Finding tuples for partial commits,
-        constructor read-order, exception handlers and source-bound calls.
+        局部规则、源码调用合同以及参数必要性发现的分组。
     """
-    from .partial_commit_flow import partial_commit_findings
     from .constructor_read_order import constructor_read_order_findings
     from .exception_handler_rule_objects import exception_handler_rule_findings
+    from .evidence_parameters import local_default_contract_findings
+    from .partial_commit_flow import partial_commit_findings
     from .source_call_contracts import source_bound_call_findings
 
-    return (
-        tuple(partial_commit_findings(analysis_snapshot)),
-        tuple(constructor_read_order_findings(analysis_snapshot)),
-        tuple(
-            item
-            for group in exception_handler_rule_findings(analysis_snapshot)
-            for item in group
-        ),
-        tuple(source_bound_call_findings(analysis_snapshot)),
+    revision = local_rule_revision(
+        (
+            "partial_commit_flow",
+            "constructor_read_order",
+            "exception_handler_rule_objects",
+            "exception_handler_flow",
+            "core_rule_contract",
+            "model",
+        )
     )
-
-
-class RepositoryInstructionUniquenessRule(CoreQualityRule[Path]):
-    """Detect noncanonical instructions anywhere below a repository root.
-
-    QG187 checks physical paths, including Git-ignored or untracked instruction files.
-    """
-
-    code = "QG187"
-
-    def evaluate(self, root: Path) -> list[Finding]:
-        """Find secondary AGENTS.md instruction files on disk, including ignored ones.
-
-        Args:
-            root: Filesystem root of the inspected repository; .git trees and
-                symlinked directory traversal are excluded.
-
-        Returns:
-            QG187 Critical Findings for every instruction file outside the one
-            permitted root AGENTS.md, ordered by repository-relative path.
-        """
-        candidates: list[Path] = []
-        for current_root, directories, filenames in os.walk(root, followlinks=False):
-            directories[:] = [name for name in directories if name != ".git"]
-            current = Path(current_root)
-            for filename in filenames:
-                if filename.lower() != "agents.md":
-                    continue
-                relative = (current / filename).relative_to(root)
-                if relative != Path("AGENTS.md"):
-                    candidates.append(relative)
-        return [
-            Finding(
-                code=self.code,
-                severity="critical",
-                confidence="high",
-                path=relative.as_posix(),
-                line=1,
-                column=1,
-                message=(
-                    "仓库存在根目录唯一 AGENTS.md 之外的指令文件；"
-                    "无论是否为历史存量、未跟踪或被忽略文件都绝对阻断。"
-                ),
-                suggestion=(
-                    "删除该文件；把仍然有效且不冲突的项目约束集中到根 AGENTS.md，"
-                    "仓库只允许一个根目录指令文件。"
-                ),
-                source="quality-guard",
+    policy = json.dumps(analysis_snapshot.selection_policy, sort_keys=True)
+    paths = [
+        path
+        for path in analysis_snapshot.paths
+        if (selected_paths is None or path in selected_paths)
+        and analysis_snapshot.units[path].tree is not None
+    ]
+    stores = {}
+    findings_by_path = {}
+    for path in paths:
+        unit = analysis_snapshot.units[path]
+        if unit.expressions is None:
+            continue
+        store = local_material_path(
+            "local-snapshot-rules-v1",
+            (revision, policy, path, hashlib.sha256(unit.source.encode()).digest()),
+        )
+        stores[path] = store
+        cached = load_local_material(store)
+        if cached is not None and len(cached) == 4:
+            groups = [unpack_findings(group) for group in cached]
+            if all(group is not None for group in groups):
+                findings_by_path[path] = groups
+    dirty = set(paths) - findings_by_path.keys()
+    if dirty:
+        fallback, suppression = exception_handler_rule_findings(
+            analysis_snapshot, dirty
+        )
+        fresh = (
+            partial_commit_findings(analysis_snapshot, dirty),
+            constructor_read_order_findings(analysis_snapshot, dirty),
+            fallback,
+            suppression,
+        )
+        partitions = {path: ([], [], [], []) for path in dirty}
+        for group_index, group in enumerate(fresh):
+            for item in group:
+                partitions[item.path][group_index].append(item)
+        for path, groups in partitions.items():
+            findings_by_path[path] = groups
+            if path in stores:
+                save_local_material(
+                    stores[path],
+                    tuple(tuple(asdict(item) for item in group) for group in groups),
+                )
+    local = tuple(
+        tuple(item for path in paths for item in findings_by_path[path][index])
+        for index in range(4)
+    )
+    return (
+        local[0],
+        local[1],
+        local[2] + local[3],
+        tuple(source_bound_call_findings(analysis_snapshot, selected_paths)),
+        tuple(
+            local_default_contract_findings(
+                relation_graph
+                if relation_graph is not None
+                else RepositoryRelationGraph(analysis_snapshot),
+                selected_paths,
             )
-            for relative in sorted(set(candidates))
-        ]
+        ),
+    )
 
 
 class RepositoryScanner:
@@ -139,6 +164,12 @@ class RepositoryScanner:
         self.analysis_snapshot = analysis_snapshot
         self.topology = topology
         self.shared_snapshot_findings = shared_snapshot_findings
+        self.native_mapping_overrides: dict[str, set[tuple[str, int, str]]] = (
+            defaultdict(set)
+        )
+        self.native_mapping_local_imports: dict[str, set[tuple[str, str]]] = (
+            defaultdict(set)
+        )
 
     def scan(self, selected_files: set[Path] | None = None) -> ScanReport:
         """
@@ -154,6 +185,20 @@ class RepositoryScanner:
         if selected_files is not None:
             normalized = {path.resolve() for path in selected_files}
             files = [path for path in files if path.resolve() in normalized]
+        native_notes = ()
+        from .native_mapping_overrides import native_mapping_overrides
+
+        overrides, local_imports = native_mapping_overrides(
+            self.analysis_snapshot,
+            self.topology,
+            frozenset(path.relative_to(self.root).as_posix() for path in files),
+        )
+        self.native_mapping_overrides.clear()
+        self.native_mapping_local_imports.clear()
+        for row in overrides:
+            self.native_mapping_overrides[row[0]].add(row)
+        for row in local_imports:
+            self.native_mapping_local_imports[row[0]].add(row)
         facts = self._parse_files(files)
         for item in facts:
             item.repository_root = self.root
@@ -181,10 +226,9 @@ class RepositoryScanner:
             )
         findings = [finding for item in facts for finding in item.findings]
         from .case_contract_rules import case_contract_findings
-        from .repository_directory_contract import repository_directory_layout_findings
 
         # Case entrypoint authentication needs the same cross-module graph as
-        # all other R1/R2/R3 rules. Run after topology construction, reusing
+        # all other source-bound semantic rules. Run after topology construction, reusing
         # the already parsed AST and never constructing a second graph.
         for item in facts:
             if item.tree is None:
@@ -199,12 +243,13 @@ class RepositoryScanner:
                         test_roots=self.config.test_roots,
                     )
                 )
-        if self.config.project_name == "repository-quality-guard":
-            findings.extend(
-                repository_directory_layout_findings(self.root, self.topology, facts)
-            )
         if self.analysis_snapshot is not None and self.topology is not None:
             from .typed_producer_contract import typed_producer_contract_findings
+            from .typed_consumers import projection_contract_findings
+
+            findings = projection_contract_findings(
+                findings, self.analysis_snapshot, self.topology
+            )
 
             audited_paths = {path.relative_to(self.root).as_posix() for path in files}
             findings.extend(
@@ -240,8 +285,27 @@ class RepositoryScanner:
             )
         definition_evaluator = RuleEvaluator(self.config, self.topology)
         findings.extend(definition_evaluator.evaluate(definitions, facts))
-        advanced = AdvancedRuleEvaluator(self.config)
-        findings.extend(advanced.evaluate(definitions, facts))
+        from .native_boolean_calls import parameter_flow_proofs
+
+        native_boolean_cache = {}
+        boolean_flow, boolean_notes = (
+            parameter_flow_proofs(
+                self.analysis_snapshot, facts, self.config, native_boolean_cache
+            )
+            if self.analysis_snapshot
+            else ({}, ())
+        )
+        native_notes += boolean_notes
+        proofs_by_path = defaultdict(dict)
+        for (path, line, column), value in boolean_flow.items():
+            proofs_by_path[path][(line, column)] = value
+        for module in facts:
+            module.native_boolean_flow = proofs_by_path.get(module.path.as_posix(), {})
+        from .native_inert_calls import native_inert_calls
+
+        with native_inert_calls(self.analysis_snapshot) as inert_call:
+            advanced = AdvancedRuleEvaluator(self.config, inert_call, self.topology)
+            findings.extend(advanced.evaluate(definitions, facts))
         if self.analysis_snapshot is not None and self.topology is not None:
             from .tool_return_graph_rules import (
                 ToolConsumerContractRule,
@@ -259,27 +323,68 @@ class RepositoryScanner:
                     frozenset(path.relative_to(self.root).as_posix() for path in files),
                 )
             )
+            from .native_schema_references import native_schema_bindings
             from .typed_consumers import typed_required_get_findings
 
-            for candidate in typed_required_get_findings(self.topology, audited_paths):
-                if not any(
-                    previous.code == candidate.code
-                    and previous.path == candidate.path
-                    and previous.line == candidate.line
-                    for previous in findings
-                ):
+            native_bindings, schema_notes = native_schema_bindings(
+                self.analysis_snapshot, self.topology, audited_paths
+            )
+            native_notes += schema_notes
+            finding_indices: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+            for index, previous in enumerate(findings):
+                finding_indices[(previous.code, previous.path, previous.line)].append(
+                    index
+                )
+            for candidate in typed_required_get_findings(
+                self.topology, audited_paths, self.analysis_snapshot, native_bindings
+            ):
+                key = (candidate.code, candidate.path, candidate.line)
+                duplicates = finding_indices[key]
+                if not duplicates:
+                    duplicates.append(len(findings))
                     findings.append(candidate)
-            findings.extend(ToolConsumerContractRule().evaluate(bindings))
+                elif "native_schema_reference" in candidate.evidence:
+                    # Preserve the existing Finding identity and review policy.
+                    # The legacy visitor uses one-based columns, while the
+                    # typed consumer stores the original AST byte offset.
+                    for index in duplicates:
+                        previous = findings[index]
+                        if (
+                            previous.column == candidate.column + 1
+                            and previous.evidence.get("selector")
+                            == candidate.evidence["field"]
+                        ) or (
+                            previous.column == candidate.column
+                            and previous.symbol == candidate.symbol
+                            and previous.evidence.get("field")
+                            == candidate.evidence["field"]
+                            and previous.evidence.get("schema_symbol_id")
+                            == candidate.evidence["schema_symbol_id"]
+                        ):
+                            findings[index] = replace(
+                                previous,
+                                evidence={
+                                    **previous.evidence,
+                                    "native_schema_reference": candidate.evidence[
+                                        "native_schema_reference"
+                                    ],
+                                },
+                            )
+            consumer_findings = ToolConsumerContractRule().evaluate(bindings)
+            for item in consumer_findings:
+                finding_indices[(item.code, item.path, item.line)].append(len(findings))
+                findings.append(item)
             for item in MissingMappingKeyRule().evaluate_tool_bindings(bindings):
-                if not any(
-                    old.code == item.code
-                    and old.path == item.path
-                    and old.line == item.line
-                    for old in findings
-                ):
+                key = (item.code, item.path, item.line)
+                if not finding_indices[key]:
+                    finding_indices[key].append(len(findings))
                     findings.append(item)
-        if not self.config.include_tests:
-            findings.extend(RepositoryInstructionUniquenessRule().evaluate(self.root))
+        if self.analysis_snapshot is not None:
+            from .native_boolean_calls import attach_native_boolean_calls
+
+            native_notes += attach_native_boolean_calls(
+                self.analysis_snapshot, findings, native_boolean_cache
+            )
         inherited_docstrings = definition_evaluator.documented_overrides
         docstring_definitions = [
             definition
@@ -305,6 +410,7 @@ class RepositoryScanner:
             root=self.root,
             files_scanned=len(files),
             findings=findings,
+            scope_notes=native_notes,
             definitions=len(definitions),
             docstring_definitions=len(docstring_definitions),
             documented_definitions=documented_definitions,
@@ -313,6 +419,11 @@ class RepositoryScanner:
             profile_source=self.config.profile_source,
             profile_capabilities=tuple(self.config.profile_capabilities),
             commit_policy=dict(self.config.profile_commit_policy),
+            source_manifest=(
+                self.analysis_snapshot.input_manifest()
+                if self.analysis_snapshot is not None
+                else {}
+            ),
         )
 
     def _has_complete_docstring(self, definition: Definition) -> bool:
@@ -399,8 +510,11 @@ class RepositoryScanner:
         if self.analysis_snapshot is not None:
             result: list[Path] = []
             for relative in self.analysis_snapshot.paths:
-                if not self.config.include_tests and is_test_path(
-                    relative, self.config.project_name, self.config.test_roots
+                if (
+                    not self.config.include_tests
+                    and self.analysis_snapshot.is_test_path(
+                        relative, self.config.project_name
+                    )
                 ):
                     continue
                 if any(fnmatch(relative, pattern) for pattern in self.config.exclude):
@@ -474,7 +588,20 @@ class RepositoryScanner:
             if snapshot_unit is not None
             else path.read_text(encoding="utf-8")
         )
-        facts = ModuleFacts(path=relative, module=module, source=source)
+        facts = ModuleFacts(
+            path=relative,
+            module=module,
+            source=source,
+            test_context=(
+                self.analysis_snapshot.is_test_path(
+                    relative.as_posix(), self.config.project_name
+                )
+                if self.analysis_snapshot is not None
+                else is_test_path(
+                    relative, self.config.project_name, self.config.test_roots
+                )
+            ),
+        )
         if snapshot_unit is not None and snapshot_unit.syntax_error is not None:
             line, column, message = snapshot_unit.syntax_error
             facts.findings.append(
@@ -508,8 +635,15 @@ class RepositoryScanner:
                 )
                 return facts
         facts.tree = tree
-        collector = FactsCollector(facts, self.config, self.topology)
-        collector.visit(tree)
+        key = relative.as_posix()
+        facts.collect(
+            self.config,
+            self.topology,
+            frozenset(self.native_mapping_overrides.get(key, ())),
+            frozenset(self.native_mapping_local_imports.get(key, ())),
+            cacheable=snapshot_unit is not None
+            and snapshot_unit.expressions is not None,
+        )
         return facts
 
     def _resolve_usage(
@@ -537,15 +671,20 @@ class RepositoryScanner:
         for definition in definitions:
             by_module_name[(definition.module, definition.name)].append(definition)
             by_simple_name[definition.name].append(definition)
+        candidate_cache: dict[tuple[str, str, str, str, str], list[Definition]] = {}
         for usage in usages:
-            candidates = self._usage_candidates(
-                usage,
-                definitions,
-                by_id,
-                by_module_name,
-                by_simple_name,
-                imports_by_module,
+            key = (
+                usage.module,
+                usage.target,
+                usage.base,
+                usage.owner_class,
+                usage.owner_qualname,
             )
+            if key not in candidate_cache:
+                candidate_cache[key] = self._usage_candidates(
+                    usage, by_id, by_module_name, by_simple_name, imports_by_module
+                )
+            candidates = candidate_cache[key]
             for definition in candidates:
                 if usage.is_call:
                     definition.calls += 1
@@ -558,7 +697,6 @@ class RepositoryScanner:
     def _usage_candidates(
         self,
         usage: Usage,
-        definitions: list[Definition],
         by_id: dict[str, Definition],
         by_module_name: dict[tuple[str, str], list[Definition]],
         by_simple_name: dict[str, list[Definition]],
@@ -569,7 +707,6 @@ class RepositoryScanner:
 
         Args:
             usage: 待解析的静态引用。
-            definitions: 仓库内已收集的定义列表。
             by_id: 按完整符号标识建立的定义索引。
             by_module_name: 按模块和简单名称建立的定义索引。
             by_simple_name: 按简单名称建立的定义索引。
@@ -579,7 +716,7 @@ class RepositoryScanner:
             与引用最可能对应的定义列表。
         """
         if usage.base in {"self", "cls"}:
-            return self._self_usage_candidates(usage, definitions, by_id)
+            return self._self_usage_candidates(usage, by_id, by_module_name)
         if usage.base:
             return self._attribute_usage_candidates(
                 usage, by_id, by_simple_name, imports_by_module
@@ -591,16 +728,16 @@ class RepositoryScanner:
     def _self_usage_candidates(
         self,
         usage: Usage,
-        definitions: list[Definition],
         by_id: dict[str, Definition],
+        by_module_name: dict[tuple[str, str], list[Definition]],
     ) -> list[Definition]:
         """
         解析 self 或 cls 方法引用。
 
         Args:
             usage: 待解析的静态引用。
-            definitions: 仓库内已收集的定义列表。
             by_id: 按完整符号标识建立的定义索引。
+            by_module_name: 按模块和简单名称建立的定义索引。
 
         Returns:
             匹配到的方法定义列表。
@@ -614,10 +751,8 @@ class RepositoryScanner:
             return [by_id[exact_id]]
         return [
             definition
-            for definition in definitions
-            if definition.module == usage.module
-            and definition.kind == "method"
-            and definition.name == usage.target
+            for definition in by_module_name.get((usage.module, usage.target), ())
+            if definition.kind == "method"
         ]
 
     def _attribute_usage_candidates(

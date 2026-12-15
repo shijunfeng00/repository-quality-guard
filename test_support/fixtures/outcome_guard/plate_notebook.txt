@@ -1,0 +1,202 @@
+{
+ "cells": [
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "bd2f1826-a044-43ff-8599-22cb0e9db3ad",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "\n",
+    "# 使用CPU，GPU可能在训练模型\n",
+    "os.environ[\"CUDA_VISIBLE_DEVICES\"] = \"1\"\n",
+    "os.environ[\"TF_PRECISION\"] = \"float32\"\n",
+    "\n",
+    "import cv2\n",
+    "import numpy as np\n",
+    "import matplotlib.pyplot as plt\n",
+    "from license_plate_recognizer.models import (\n",
+    "    create_small_invert_resnet_concat_model as create_model,\n",
+    ")\n",
+    "from license_plate_recognizer.data import create_np_dataset\n",
+    "from license_plate_recognizer.config import labels_dict\n",
+    "from license_plate_recognizer.config import char_to_id_dict\n",
+    "from license_plate_recognizer.config import max_sequence_length\n",
+    "from license_plate_recognizer.config import labels_dict\n",
+    "from license_plate_recognizer.metrics import fully_acc\n",
+    "from license_plate_recognizer.losses import SimilarLoss\n",
+    "from license_plate_recognizer.utils import add_blur_filter\n",
+    "from license_plate_recognizer.onnx import export\n",
+    "from license_plate_recognizer.onnx import export_rknn\n",
+    "from license_plate_recognizer.onnx import LicensePlateRecognizerOnnxModel\n",
+    "from license_plate_recognizer.onnx import LicensePlateRecognizerRKNNOnnxModel\n",
+    "from license_plate_recognizer.metrics import license_plate_similarity\n",
+    "from license_plate_recognizer.data import create_np_dataset\n",
+    "from license_plate_recognizer.config import char_to_id_dict\n",
+    "from license_plate_recognizer.config import max_sequence_length\n",
+    "from license_plate_recognizer.data import convert_numpy_to_str\n",
+    "\n",
+    "tf_model_path = \"最优权重/Small/端到端车牌识别-微调-InvertResNet-HR-Concat-Small-新标签-CDBLoss-20250521.weights.h5\"\n",
+    "onnx_model_path = tf_model_path.replace(\".weights.h5\", \".onnx\").replace(\n",
+    "    \"最优权重\", \"onnx最优权重\"\n",
+    ")\n",
+    "\n",
+    "add_blur_onnx_model_path = tf_model_path.replace(\n",
+    "    \".weights.h5\", \"-过滤模糊车牌.onnx\"\n",
+    ").replace(\"最优权重\", \"onnx最优权重\")\n",
+    "\n",
+    "\n",
+    "rknn_onnx_model_path = tf_model_path.replace(\n",
+    "    \".weights.h5\", \"-过滤模糊车牌.rknn.onnx\"\n",
+    ").replace(\"最优权重\", \"onnx最优权重\")\n",
+    "\n",
+    "if not os.path.exists(\"onnx最优权重/Nano\"):\n",
+    "    os.makedirs(\"onnx最优权重/Nano\")\n",
+    "\n",
+    "if not os.path.exists(\"onnx最优权重/Small\"):\n",
+    "    os.makedirs(\"onnx最优权重/Small\")\n",
+    "\n",
+    "print(\"input:\", tf_model_path)\n",
+    "print(\"output:\", onnx_model_path)\n",
+    "print(\"output:\", add_blur_onnx_model_path)\n",
+    "print(\"output:\", rknn_onnx_model_path)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "bc7f681a-846a-4219-911d-605bfaf02834",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "model = create_model(len(labels_dict))\n",
+    "# 加载 Keras 模型\n",
+    "model.load_weights(tf_model_path)\n",
+    "model.compile(metrics=[\"acc\", fully_acc], loss=SimilarLoss())\n",
+    "# 加载测试集\n",
+    "x_data, y_data = create_np_dataset(\n",
+    "    \"dataset/园区采集数据集-20250421-test\",\n",
+    "    char_to_id_dict,\n",
+    "    max_sequence_length,\n",
+    ")\n",
+    "# 评估准确率\n",
+    "model.evaluate(x_data, y_data)  # 0.7857"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "78d43e43-ea84-4aad-a4ed-a8941f087e1a",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "image = cv2.imread(\"cache/错误车牌/皖Q32H99#-2.jpg\")\n",
+    "image = cv2.resize(image, (96, 32))\n",
+    "output = model.predict(image[None, ...])[0]\n",
+    "output.max(axis=-1)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "e9233f00-4c33-4629-9411-92890eb83e74",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "# 导出原始onnx模型\n",
+    "model = create_model(len(labels_dict))\n",
+    "model.load_weights(tf_model_path)\n",
+    "export(model, onnx_model_path)\n",
+    "\n",
+    "# 导出添加模糊车牌过滤算子的onnx模型\n",
+    "model = create_model(len(labels_dict))\n",
+    "model.load_weights(tf_model_path)\n",
+    "new_model = add_blur_filter(model)\n",
+    "export(new_model, add_blur_onnx_model_path)\n",
+    "\n",
+    "# 导出给rknn用的原始onnx模型\n",
+    "model = create_model(len(labels_dict))\n",
+    "new_model = add_blur_filter(model)\n",
+    "model.load_weights(tf_model_path)\n",
+    "export_rknn(new_model, rknn_onnx_model_path)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "63b7273c-2f25-4cb7-8e53-a7da3c7b45c5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "x_data, y_data = create_np_dataset(\n",
+    "    \"dataset/园区采集数据集-20250421-test\",\n",
+    "    char_to_id_dict,\n",
+    "    max_sequence_length,\n",
+    ")\n",
+    "y_data = [\n",
+    "    convert_numpy_to_str(y, labels_dict=labels_dict, logits=False) for y in y_data\n",
+    "]"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "34de5932-b43a-4496-8ed9-6322134383a2",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "model1 = LicensePlateRecognizerRKNNOnnxModel(rknn_onnx_model_path)\n",
+    "model2 = LicensePlateRecognizerOnnxModel(onnx_model_path)\n",
+    "model3 = LicensePlateRecognizerOnnxModel(add_blur_onnx_model_path)\n",
+    "\n",
+    "model1.evaluate(x_data[..., ::-1], y_data)  # RKNN输出为RGB\n",
+    "model2.evaluate(x_data, y_data)\n",
+    "model3.evaluate(x_data, y_data)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "faa798da-b700-49ae-b9cf-bdda2214d0d8",
+   "metadata": {
+    "scrolled": true
+   },
+   "outputs": [],
+   "source": [
+    "!polygraphy run onnx最优权重/Small/端到端车牌识别-微调-InvertResNet-HR-Concat-Small-新标签-CDBLoss-20250521.onnx --trt --fp16 --tf32 --verbose --onnx-outputs mark all --warm-up=100 --iterations 1000"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3 (ipykernel)",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.9.18"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}

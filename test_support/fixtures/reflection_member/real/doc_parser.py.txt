@@ -1,0 +1,788 @@
+# -*- coding: utf-8 -*-
+"""doc_parser.py
+Docling 解析 + Chunk 结构化 + OpenSearch 入库数据导出(本地存储)。
+要点：
+- 支持本地/UNC/URL；URL 下载到临时目录
+- 支持 .doc 临时转换 .docx（不改原文件）
+- PDF glyph 乱码（/Gxx...）触发 full-page OCR（仅非 VLM 模式）
+- 输出：
+  - <name>(ts).json ：完整 chunk 记录（用于上下文补全）
+  - <name>(ts).jsonl ：OpenSearch bulk NDJSON（用于入库）
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from transformers import AutoTokenizer
+from transformers.utils import logging as tf_logging
+
+from docling.chunking import HybridChunker
+from docling.datamodel import asr_model_specs
+from docling.datamodel.base_models import InputFormat
+from docling.datamodel.pipeline_options import (
+    AsrPipelineOptions,
+    RapidOcrOptions,
+    ThreadedPdfPipelineOptions,
+    VlmPipelineOptions,
+)
+from docling.document_converter import (
+    AudioFormatOption,
+    DocumentConverter,
+    ImageFormatOption,
+    PdfFormatOption,
+)
+from docling.pipeline.asr_pipeline import AsrPipeline
+from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
+from docling.pipeline.vlm_pipeline import VlmPipeline
+
+from embedder import BgeM3Embedder
+from hasher import SHA256Hasher  
+
+
+@dataclass
+class ChunkRecord:
+    _id: str
+    index: str
+    doc_id: str
+    chunk_id: int
+    source_path: str
+    file_name: str
+    headings: List[str]
+    refs: List[str]
+    labels: List[str]
+    main_label: str
+    structure_weight: float
+    prev_chunk_id: Optional[int]
+    next_chunk_id: Optional[int]
+    page_start: Optional[int]
+    page_end: Optional[int]
+    metadata: Dict[str, Any]
+    content_raw: str
+    content: str
+
+
+class DocParser:
+    LABEL_WEIGHT = {
+        "DOCUMENT_INDEX": 0.03,
+        "PAGE_HEADER": 0.05,
+        "PAGE_FOOTER": 0.05,
+        "TABLE_TEMPLATE": 0.02,
+        "TABLE": 0.10,
+        "TITLE": 0.20,
+        "SECTION_HEADER": 0.20,
+        "PICTURE": 0.10,
+        "CAPTION": 0.20,
+        "TEXT": 1.00,
+        "PARAGRAPH": 1.00,
+        "LIST_ITEM": 1.00,
+        "KEY_VALUE_REGION": 0.95,
+        "FORMULA": 0.90,
+        "CODE": 0.90,
+        "UNKNOWN": 1.00,
+    }
+    LABEL_CAP = {
+        "TABLE_TEMPLATE": 0.03,
+        "DOCUMENT_INDEX": 0.05,
+        "PAGE_HEADER": 0.10,
+        "PAGE_FOOTER": 0.10,
+        "TABLE": 0.20,
+        "TITLE": 0.35,
+        "SECTION_HEADER": 0.30,
+        "PICTURE": 0.15,
+    }
+    _URL_SCHEMES = {"http", "https", "ftp"}
+    _IMAGE_SUFFIX = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+    _AUDIO_SUFFIX = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".mp4", ".mkv", ".webm"}
+    _SUFFIX_TO_INPUT_FORMAT: Dict[str, InputFormat] = {
+        ".pdf": InputFormat.PDF,
+        ".docx": InputFormat.DOCX,
+        ".pptx": InputFormat.PPTX,
+        ".xlsx": InputFormat.XLSX,
+        ".md": InputFormat.MD,
+        ".markdown": InputFormat.MD,
+        ".adoc": InputFormat.ASCIIDOC,
+        ".asciidoc": InputFormat.ASCIIDOC,
+        ".html": InputFormat.HTML,
+        ".htm": InputFormat.HTML,
+        ".xhtml": InputFormat.HTML,
+        ".csv": InputFormat.CSV,
+        ".vtt": InputFormat.VTT,
+    }
+    _ALLOWED_FORMATS: List[InputFormat] = [
+        InputFormat.PDF,
+        InputFormat.IMAGE,
+        InputFormat.DOCX,
+        InputFormat.PPTX,
+        InputFormat.XLSX,
+        InputFormat.MD,
+        InputFormat.ASCIIDOC,
+        InputFormat.HTML,
+        InputFormat.CSV,
+        InputFormat.VTT,
+        InputFormat.AUDIO,
+        InputFormat.XML_USPTO,
+        InputFormat.XML_JATS,
+        InputFormat.JSON_DOCLING,
+    ]
+
+    def __init__(
+        self,
+        max_tokens: int = 1024,
+        os_index: str = "kb_chunks",
+        parsed_dir: str | Path = "storage/parsed",
+        embedder: Optional[BgeM3Embedder] = None,
+        device: int = 0,
+        vlm_ocr_enhance: bool = False,
+    ):
+        """初始化 DocParser。
+
+        Args:
+            max_tokens: chunk 切分 token 阈值
+            os_index: OpenSearch index 名
+            parsed_dir: JSON/JSONL 输出目录
+            embedder: BGE-M3 embedder（用于生成向量）
+            device: Docling pipeline CUDA device id
+            vlm_ocr_enhance: 是否强制使用 VLM pipeline 进行 OCR 增强
+        """
+        self.parsed_dir = Path(parsed_dir)
+        self.parsed_dir.mkdir(parents=True, exist_ok=True)
+        self.max_tokens = int(max_tokens)
+        self.os_index = str(os_index)
+        self.embedder = embedder
+        self.device = int(device)
+        self.vlm_ocr_enhance = bool(vlm_ocr_enhance)
+        self.metadata: Dict[str, Any] = {}
+        self.source_path = ""
+        self._source_basename = "unknown"
+        self.file_name = "unknown"
+        self._ts_ms = 0
+        self._tmp_dir = Path(tempfile.gettempdir()) / "docparser_inputs"
+        self._tmp_dir.mkdir(parents=True, exist_ok=True)
+        self.file_path = Path()
+        self.input_format = InputFormat.MD
+        self._is_convert_string = False
+        self._tokenizer_name = "BAAI/bge-m3"
+        self.tokenizer = self._init_tokenizer()
+        self._chunker = HybridChunker(max_tokens=self.max_tokens, tokenizer=self.tokenizer)
+        if self.vlm_ocr_enhance:
+            self._docling_converter = self._build_docling_converter(force_full_page_ocr=False)
+            self._docling_converter_full_ocr = self._docling_converter
+        else:
+            self._docling_converter = self._build_docling_converter(force_full_page_ocr=False)
+            self._docling_converter_full_ocr = self._build_docling_converter(force_full_page_ocr=True)
+        self.dl_doc = None
+        self.chunks = None
+        self.records: List[ChunkRecord] = []
+        self.doc_id: Optional[str] = None  # 文档内容 SHA256，外部传入或内部计算
+
+    def _init_tokenizer(self):
+        """初始化 tokenizer，优先使用 embedder 中的 tokenizer，否则从预训练模型加载。"""
+        tok = getattr(self.embedder, "tokenizer", None) if self.embedder is not None else None
+        if tok is not None:
+            return tok
+        tf_logging.set_verbosity_error()
+        return AutoTokenizer.from_pretrained(self._tokenizer_name, use_fast=True)
+
+    @classmethod
+    def _is_url(cls, s: str) -> bool:
+        """判断字符串是否为支持的 URL 方案（http/https/ftp）。"""
+        u = urllib.parse.urlparse(str(s or ""))
+        return (u.scheme or "").lower() in cls._URL_SCHEMES and bool(u.netloc)
+
+    @staticmethod
+    def _sanitize_filename(name: str) -> str:
+        """清理文件名，去除非法字符并确保安全。"""
+        bad = '<>:"/\\|?*\n\r\t'
+        out = "".join(("_" if c in bad else c) for c in (name or ""))
+        out = out.strip().strip(".")
+        return out or "unknown"
+
+    @classmethod
+    def _infer_source_basename(cls, source_path: str) -> str:
+        """从源路径（本地或 URL）推断安全的基础文件名。"""
+        s = str(source_path or "").strip()
+        if not s:
+            return "unknown"
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+\-.]*://", s):
+            u = urllib.parse.urlparse(s)
+            base = os.path.basename(u.path.rstrip("/")) or "download"
+            return cls._sanitize_filename(urllib.parse.unquote(base))
+        base = re.split(r"[\\/]", s.rstrip("\\/"))[-1] or "unknown"
+        return cls._sanitize_filename(base)
+
+    def _download_to_tmp(self, url: str) -> Path:
+        """下载 URL 到临时目录，返回本地 Path。"""
+        u = urllib.parse.urlparse(url)
+        base = os.path.basename(u.path.rstrip("/")) or f"download-{self._ts_ms}"
+        out = self._tmp_dir / f"{self.file_name}-{self._ts_ms}{Path(base).suffix}"
+        with urllib.request.urlopen(url) as resp, open(out, "wb") as f:
+            f.write(resp.read())
+        return out
+
+    def _convert_doc_to_docx(self, doc_path: Path) -> Path:
+        """使用 LibreOffice 将 .doc 转换为 .docx，返回转换后路径。"""
+        out_dir = self._tmp_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp_in = out_dir / f"{self.file_name}-{self._ts_ms}.doc"
+        if doc_path.resolve() != tmp_in.resolve():
+            tmp_in.write_bytes(doc_path.read_bytes())
+        subprocess.run(
+            [
+                "soffice",
+                "--headless",
+                "--nologo",
+                "--nofirststartwizard",
+                "--convert-to",
+                "docx",
+                "--outdir",
+                str(out_dir),
+                str(tmp_in),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        out_docx = out_dir / f"{tmp_in.stem}.docx"
+        if not out_docx.exists():
+            raise RuntimeError(f"doc→docx 转换失败：{out_docx}")
+        return out_docx
+
+    def _prepare_local_input(self, file_path: str | Path) -> Path:
+        """准备本地输入文件：URL 下载或 .doc 转换，返回最终本地 Path。"""
+        s = str(file_path)
+        local = self._download_to_tmp(s) if self._is_url(s) else Path(s)
+        if not local.exists():
+            raise FileNotFoundError(f"文件不存在或不可访问: {local}")
+        return self._convert_doc_to_docx(local) if local.suffix.lower() == ".doc" else local
+
+    def _detect_input_format(self, path: Path) -> Tuple[InputFormat, bool]:
+        """检测文件后缀并返回对应的 InputFormat 以及是否为字符串转换模式。"""
+        suf = path.suffix.lower()
+        if suf == ".txt":
+            return InputFormat.MD, True
+        if suf in self._IMAGE_SUFFIX:
+            return InputFormat.IMAGE, False
+        if suf in self._AUDIO_SUFFIX:
+            return InputFormat.AUDIO, False
+        if suf in self._SUFFIX_TO_INPUT_FORMAT:
+            return self._SUFFIX_TO_INPUT_FORMAT[suf], False
+        raise ValueError(f"不支持的文件后缀: {suf or '(无后缀)'}")
+
+    def _build_docling_converter(self, *, force_full_page_ocr: bool) -> DocumentConverter:
+        """构建 Docling DocumentConverter，根据配置启用相应 pipeline。"""
+        format_options: Dict[InputFormat, Any] = {}
+        asr_opts = AsrPipelineOptions()
+        asr_opts.asr_options = asr_model_specs.WHISPER_TURBO
+        if hasattr(asr_opts, "accelerator_options") and hasattr(asr_opts.accelerator_options, "device"):
+            asr_opts.accelerator_options.device = "cuda"
+        format_options[InputFormat.AUDIO] = AudioFormatOption(pipeline_cls=AsrPipeline, pipeline_options=asr_opts)
+        if self.vlm_ocr_enhance:
+            vlm_opts = VlmPipelineOptions()
+            if hasattr(vlm_opts, "accelerator_options") and hasattr(vlm_opts.accelerator_options, "device"):
+                vlm_opts.accelerator_options.device = f"cuda:{self.device}"
+            format_options[InputFormat.PDF] = PdfFormatOption(pipeline_cls=VlmPipeline, pipeline_options=vlm_opts)
+            format_options[InputFormat.IMAGE] = ImageFormatOption(pipeline_cls=VlmPipeline, pipeline_options=vlm_opts)
+        else:
+            opts = ThreadedPdfPipelineOptions(
+                ocr_batch_size=48,
+                layout_batch_size=64,
+                table_batch_size=12,
+                page_batch_size=24,
+                max_num_threads=16,
+            )
+            if hasattr(opts, "accelerator_options") and hasattr(opts.accelerator_options, "device"):
+                opts.accelerator_options.device = f"cuda:{self.device}"
+            opts.do_ocr = True
+            opts.ocr_options = RapidOcrOptions(backend="torch", force_full_page_ocr=bool(force_full_page_ocr))
+            format_options[InputFormat.PDF] = PdfFormatOption(pipeline_cls=StandardPdfPipeline, pipeline_options=opts)
+            format_options[InputFormat.IMAGE] = ImageFormatOption(pipeline_cls=StandardPdfPipeline, pipeline_options=opts)
+        return DocumentConverter(allowed_formats=list(self._ALLOWED_FORMATS), format_options=format_options)
+
+    @staticmethod
+    def _normalize_text(s: str) -> str:
+        """规范化文本：统一空白、换行并去除首尾空格。"""
+        s = s or ""
+        if not s:
+            return ""
+        out: list[str] = []
+        in_ws = False
+        for ch in s:
+            if ch in (" ", "\t"):
+                in_ws = True
+                continue
+            if ch == "\n":
+                out.append("\n")
+                in_ws = False
+                continue
+            if in_ws:
+                out.append(" ")
+                in_ws = False
+            out.append(ch)
+        return "".join(out).strip()
+
+    @staticmethod
+    def _is_glyph_garbage(text: str) -> bool:
+        """判断文本是否为 glyph 乱码（大量 /Gxx 模式）。"""
+        t = (text or "").strip()
+        if not t:
+            return True
+        hits = len(re.findall(r"/G[0-9A-Fa-f]{2,4}", t))
+        return hits >= 20 or (hits / max(1, len(t)) > 0.02)
+
+    @classmethod
+    def _should_force_full_page_ocr(cls, chunk_texts: List[str]) -> bool:
+        """根据采样 chunk 判断是否需要强制全页 OCR。"""
+        sample = [x for x in (chunk_texts or []) if (x or "").strip()][:30]
+        if not sample:
+            return False
+        bad = sum(1 for x in sample if cls._is_glyph_garbage(x))
+        return (bad / len(sample)) >= 0.60
+
+    @staticmethod
+    def _dedupe_keep_order(items: List[str]) -> List[str]:
+        """去重并保持原始顺序。"""
+        seen = set()
+        out: List[str] = []
+        for x in items:
+            if x not in seen:
+                seen.add(x)
+                out.append(x)
+        return out
+
+    @staticmethod
+    def _preview_truncate(s: str, limit: int = 900) -> str:
+        """预览文本截断，用于打印显示。"""
+        s = (s or "").strip()
+        s = " ".join(s.replace("\n", " ").split())
+        return (s[:limit] + " ……（截断预览）") if len(s) > limit else s
+
+    @staticmethod
+    def _meta_list(chunk, attr: str) -> List[Any]:
+        """从 chunk meta 中提取指定属性列表。"""
+        m = getattr(chunk, "meta", None)
+        return getattr(m, attr, []) or []
+
+    @staticmethod
+    def _get_chunk_refs(doc_items: List[Any]) -> List[str]:
+        """提取 chunk 中所有 self_ref。"""
+        out: List[str] = []
+        for it in doc_items:
+            ref = getattr(it, "self_ref", None)
+            if ref:
+                out.append(str(ref))
+        return out
+
+    @staticmethod
+    def _get_chunk_labels_raw(doc_items: List[Any]) -> List[str]:
+        """提取 chunk 中所有原始 label name。"""
+        out: List[str] = []
+        for it in doc_items:
+            lb = getattr(it, "label", None)
+            if lb is not None:
+                out.append(getattr(lb, "name", str(lb)))
+        return out
+
+    @staticmethod
+    def _get_page_span(doc_items: List[Any]) -> Tuple[Optional[int], Optional[int]]:
+        """提取 chunk 涉及的页面范围（min, max）。"""
+        pages: List[int] = []
+        for it in doc_items:
+            prov = getattr(it, "prov", None) or getattr(it, "provenance", None)
+            if prov is None:
+                continue
+            provs = prov if isinstance(prov, list) else [prov]
+            for p in provs:
+                page = getattr(p, "page_no", None) or getattr(p, "page", None)
+                if isinstance(page, int):
+                    pages.append(page)
+        return (min(pages), max(pages)) if pages else (None, None)
+
+    def _doc_item_text(self, it: Any) -> str:
+        """从 doc item 中提取主要文本内容并规范化。"""
+        for k in ("text", "content", "value", "caption"):
+            v = getattr(it, k, None)
+            if isinstance(v, str) and v.strip():
+                return self._normalize_text(v)
+        return ""
+
+    def _label_mass(self, doc_items: List[Any]) -> Counter:
+        """计算每个 label 的 token 质量（用于主标签选择和权重计算）。"""
+        mass = Counter()
+        tok = self.tokenizer
+        for it in doc_items:
+            lb = getattr(getattr(it, "label", None), "name", None) or "UNKNOWN"
+            s = self._doc_item_text(it)
+            if s:
+                n = len(tok(s, add_special_tokens=False).get("input_ids", []))
+                mass[lb] += max(int(n), 1)
+            else:
+                mass[lb] += 1
+        return mass
+
+    def _pick_main_label(self, labels_set: set, mass: Counter) -> str:
+        """根据质量选择主标签。"""
+        if not labels_set:
+            return "UNKNOWN"
+        best, best_m = None, -1
+        for lb in labels_set:
+            m = int(mass.get(lb, 0))
+            if m > best_m:
+                best, best_m = lb, m
+        return best or next(iter(labels_set))
+
+    def _calc_structure_weight(self, labels_set: set, mass: Counter) -> float:
+        """计算 chunk 结构权重（考虑 LABEL_WEIGHT 和 LABEL_CAP）。"""
+        if not labels_set:
+            return 1.0
+        total = float(sum(mass.values()) or 1)
+        score = sum(float(self.LABEL_WEIGHT.get(lb, 1.0)) * float(m) for lb, m in mass.items()) / total
+        caps = [float(self.LABEL_CAP[x]) for x in labels_set if x in self.LABEL_CAP]
+        if caps:
+            score = min(score, min(caps))
+        return max(0.01, min(float(score), 1.00))
+
+    @staticmethod
+    def _manual_contextualize(headings: List[str], content_raw: str) -> str:
+        """手动构造带标题层次的上下文文本。"""
+        h = [x.strip() for x in headings if str(x).strip()]
+        return ((" > ".join(h) + "\n") if h else "") + (content_raw or "").strip()
+
+    def parse(
+        self,
+        file_path: str | Path,
+        metadata: Optional[Dict[str, Any]] = None,
+        doc_id: Optional[str] = None,
+    ) -> None:
+        """解析单文件并生成 self.records。
+
+        Args:
+            file_path: 输入文件路径（支持本地路径或 URL）
+            metadata: 附加元数据字典
+            doc_id: 文档内容 SHA256（64 位十六进制字符串）。若提供则直接使用，否则内部计算
+
+        Raises:
+            ValueError: file_path 为空或 doc_id 格式非法
+            FileNotFoundError: 文件不存在
+        """
+        if not file_path:
+            raise ValueError("file_path 不能为空")
+        self.metadata = dict(metadata or {})
+        self.source_path = str(file_path)
+        self._source_basename = self._infer_source_basename(self.source_path)
+        self.file_name = Path(self._source_basename).stem or "unknown"
+        self._ts_ms = int(time.time() * 1000)
+        self.file_path = self._prepare_local_input(file_path)
+        self.input_format, self._is_convert_string = self._detect_input_format(self.file_path)
+        if self._is_convert_string:
+            content = self.file_path.read_text(encoding="utf-8")
+            res = self._docling_converter.convert_string(content=content, format=InputFormat.MD, name=self.file_path.name)
+        else:
+            res = self._docling_converter.convert(source=str(self.file_path))
+        self.dl_doc = res.document
+        chunks = list(self._chunker.chunk(dl_doc=self.dl_doc))
+        if self.file_path.suffix.lower() == ".pdf" and (not self.vlm_ocr_enhance):
+            probe = [self._normalize_text(getattr(ch, "text", "") or "") for ch in chunks[:60]]
+            if self._should_force_full_page_ocr(probe):
+                res2 = self._docling_converter_full_ocr.convert(source=str(self.file_path))
+                self.dl_doc = res2.document
+                chunks = list(self._chunker.chunk(dl_doc=self.dl_doc))
+
+        # 处理 doc_id：优先外部传入，否则使用外部 SHA256Hasher 计算
+        if doc_id is not None:
+            if not (isinstance(doc_id, str) and len(doc_id) == 64 and all(c in "0123456789abcdefABCDEF" for c in doc_id)):
+                raise ValueError("传入的 doc_id 必须是合法的 64 位 SHA256 十六进制字符串")
+            self.doc_id = doc_id
+        else:
+            _, self.doc_id = SHA256Hasher.apply(self.file_path)
+
+        tmp: List[Dict[str, Any]] = []
+        for i, ch in enumerate(chunks):
+            doc_items = self._meta_list(ch, "doc_items")
+            headings = [str(x) for x in self._meta_list(ch, "headings")]
+            labels = self._dedupe_keep_order(self._get_chunk_labels_raw(doc_items))
+            labels_set = set(labels)
+            mass = self._label_mass(doc_items)
+            main_label = self._pick_main_label(labels_set, mass)
+            structure_weight = self._calc_structure_weight(labels_set, mass)
+            refs = self._get_chunk_refs(doc_items)
+            page_start, page_end = self._get_page_span(doc_items)
+            content_raw = self._normalize_text(getattr(ch, "text", "") or "")
+            content_ctx = None
+            if hasattr(self._chunker, "contextualize"):
+                maybe = self._chunker.contextualize(ch)
+                if isinstance(maybe, str) and maybe.strip():
+                    content_ctx = self._normalize_text(maybe)
+            if not content_ctx:
+                content_ctx = self._manual_contextualize(headings, content_raw)
+            tmp.append(
+                dict(
+                    doc_id=self.doc_id,
+                    chunk_id=i,
+                    source_path=self.source_path,
+                    file_name=self.file_name,
+                    headings=headings,
+                    refs=refs,
+                    labels=labels,
+                    main_label=main_label,
+                    structure_weight=structure_weight,
+                    prev_chunk_id=None,
+                    next_chunk_id=None,
+                    page_start=page_start,
+                    page_end=page_end,
+                    metadata=dict(self.metadata),
+                    content_raw=content_raw,
+                    content=content_ctx,
+                )
+            )
+        for i in range(len(tmp)):
+            tmp[i]["prev_chunk_id"] = i - 1 if i > 0 else None
+            tmp[i]["next_chunk_id"] = i + 1 if i < len(tmp) - 1 else None
+        self.records = []
+        for x in tmp:
+            _id = f"{self.doc_id}#{x['chunk_id']}"
+            self.records.append(
+                ChunkRecord(
+                    _id=_id,
+                    index=self.os_index,
+                    doc_id=self.doc_id,
+                    chunk_id=x["chunk_id"],
+                    source_path=x["source_path"],
+                    file_name=x["file_name"],
+                    headings=x["headings"],
+                    refs=x["refs"],
+                    labels=x["labels"],
+                    main_label=x["main_label"],
+                    structure_weight=float(x["structure_weight"]),
+                    prev_chunk_id=x["prev_chunk_id"],
+                    next_chunk_id=x["next_chunk_id"],
+                    page_start=x["page_start"],
+                    page_end=x["page_end"],
+                    metadata=x["metadata"],
+                    content_raw=x["content_raw"],
+                    content=x["content"],
+                )
+            )
+        self.chunks = chunks
+
+    def preview_chunks(self, n: int = 40) -> None:
+        """打印前 n 个 chunk 的预览信息（用于调试）。
+
+        Args:
+            n: 预览的 chunk 数量，默认 40
+        """
+        if not self.records:
+            raise RuntimeError("未解析任何文件：请先调用 parse(...)")
+        for rec in self.records[: max(0, int(n))]:
+            print("\n" + "=" * 110)
+            print(f"ChunkID: {rec.chunk_id} _id: {rec._id}")
+            print(f"main_label: {rec.main_label} labels: {rec.labels}")
+            print(f"structure_weight: {rec.structure_weight} page: {rec.page_start} ~ {rec.page_end}")
+            print(f"headings: {' / '.join(rec.headings) if rec.headings else '（无）'}")
+            print(f"refs: {', '.join(rec.refs) if rec.refs else '（无）'}")
+            print(f"file_name: {rec.file_name}")
+            print(f"source_path: {rec.source_path}")
+            print(f"metadata: {rec.metadata if rec.metadata else '（无）'}")
+            print(f'preview: "{self._preview_truncate(rec.content, 900)}"')
+
+    def export_chunks_json(self) -> Path:
+        """导出完整 chunk 记录为 JSON 文件。
+
+        Returns:
+            Path: 导出的 JSON 文件路径
+        """
+        if not self.records:
+            raise RuntimeError("未解析任何文件：请先调用 parse(...)")
+        out_path = self.parsed_dir / f"{self._source_basename}({self._ts_ms}).json"
+        payload = [rec.__dict__ for rec in self.records]
+        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return out_path
+
+    def export_opensearch_json(self) -> Path:
+        """导出 OpenSearch bulk 格式的 NDJSON 文件（含可选 embedding 和 sparse 权重）。
+
+        Returns:
+            Path: 导出的 JSONL 文件路径
+        """
+        if not self.records:
+            raise RuntimeError("未解析任何文件：请先调用 parse(...)")
+        out_path = self.parsed_dir / f"{self._source_basename}({self._ts_ms}).jsonl"
+        embeddings: Optional[List[List[float]]] = None
+        sparse_weights: Optional[List[Dict[str, float]]] = None
+        if self.embedder is not None:
+            texts = [rec.content for rec in self.records]
+            embeddings, sparse_weights = self.embedder.encode_dense_and_sparse(texts)
+            if sparse_weights is None or len(sparse_weights) != len(self.records):
+                sparse_weights = [{} for _ in range(len(self.records))]
+        lines: List[str] = []
+        for i, rec in enumerate(self.records):
+            lines.append(json.dumps({"index": {"_index": rec.index, "_id": rec._id}}, ensure_ascii=False))
+            source = {
+                "content": rec.content,
+                "doc_id": rec.doc_id,
+                "chunk_id": rec.chunk_id,
+                "source_path": rec.source_path,
+                "file_name": rec.file_name,
+                "headings": rec.headings,
+                "refs": rec.refs,
+                "labels": rec.labels,
+                "main_label": rec.main_label,
+                "structure_weight": rec.structure_weight,
+                "prev_chunk_id": rec.prev_chunk_id,
+                "next_chunk_id": rec.next_chunk_id,
+                "page_start": rec.page_start,
+                "page_end": rec.page_end,
+                "metadata": rec.metadata,
+                "content_raw": rec.content_raw,
+            }
+            if embeddings is not None:
+                source["embedding"] = embeddings[i]
+            if sparse_weights is not None:
+                source["lexical_weights"] = sparse_weights[i]
+            lines.append(json.dumps(source, ensure_ascii=False))
+        out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return out_path
+
+    def context_expansion(
+        self,
+        json_paths: List[str],
+        chunks: List[Dict[str, Any]],
+        *,
+        max_tokens: int = 10000,
+        table_scan_limit: int = 6,
+        non_table_up: int = 1,
+        non_table_down: int = 1,
+        join_sep: str = "\n",
+    ) -> List[Dict[str, Any]]:
+        """对命中 chunk 进行上下文扩展（表格连续扩展、非表格前后扩展），并按 token 数截断。
+
+        Args:
+            json_paths: 已解析的 JSON 文件路径列表（用于加载完整 doc 记录）
+            chunks: 命中 chunk 列表
+            max_tokens: 扩展后内容最大 token 数
+            table_scan_limit: 表格类型上下扫描最大步数
+            non_table_up: 非表格向上扩展 chunk 数
+            non_table_down: 非表格向下扩展 chunk 数
+            join_sep: 合并内容的分隔符
+
+        Returns:
+            List[Dict]: 扩展后的 chunk 列表
+        """
+        tok = self.tokenizer
+        doc_map: Dict[str, Dict[int, Dict[str, Any]]] = {}
+        for p in json_paths:
+            arr = json.loads(Path(p).read_text(encoding="utf-8"))
+            for rec in arr:
+                doc_map.setdefault(str(rec["doc_id"]), {})[int(rec["chunk_id"])] = rec
+        def trunc(text: str) -> str:
+            t = (text or "").strip()
+            if not t:
+                return ""
+            ids = tok(t, add_special_tokens=False).get("input_ids", [])
+            if len(ids) <= max_tokens:
+                return t
+            return tok.decode(ids[:max_tokens], skip_special_tokens=True).strip() + "\n...（截断）"
+        out: List[Dict[str, Any]] = []
+        for hit_in in chunks:
+            hit = dict(hit_in)
+            did = str(hit["doc_id"])
+            cid = int(hit["chunk_id"])
+            recs = doc_map[did]
+            center = recs[cid]
+            main = str(hit.get("main_label") or center.get("main_label") or "UNKNOWN").upper()
+            lbs = {str(x).upper() for x in (hit.get("labels") or center.get("labels") or [])}
+            is_table = (main in {"TABLE", "TABLE_TEMPLATE"}) or ("TABLE" in lbs)
+            ids = [cid]
+            if is_table:
+                cur, steps = cid - 1, 0
+                while steps < table_scan_limit and cur in recs:
+                    if str(recs[cur].get("main_label", "")).upper() in {"TABLE", "TABLE_TEMPLATE"}:
+                        ids.append(cur)
+                        cur -= 1
+                        steps += 1
+                    else:
+                        break
+                cur, steps = cid + 1, 0
+                while steps < table_scan_limit and cur in recs:
+                    if str(recs[cur].get("main_label", "")).upper() in {"TABLE", "TABLE_TEMPLATE"}:
+                        ids.append(cur)
+                        cur += 1
+                        steps += 1
+                    else:
+                        break
+            else:
+                cur = cid
+                for _ in range(non_table_up):
+                    prev_id = recs[cur].get("prev_chunk_id")
+                    if isinstance(prev_id, int) and prev_id in recs:
+                        ids.append(prev_id)
+                        cur = prev_id
+                    else:
+                        break
+                cur = cid
+                for _ in range(non_table_down):
+                    next_id = recs[cur].get("next_chunk_id")
+                    if isinstance(next_id, int) and next_id in recs:
+                        ids.append(next_id)
+                        cur = next_id
+                    else:
+                        break
+            ids = sorted(set(ids))
+            parts_c, parts_r = [], []
+            for i in ids:
+                r = recs[i]
+                if i == cid:
+                    parts_c.append(hit["content"])
+                    parts_r.append(hit["content_raw"])
+                else:
+                    parts_c.append(r["content"])
+                    parts_r.append(r["content_raw"])
+            merged_c = trunc(join_sep.join([x for x in parts_c if isinstance(x, str) and x.strip()]).strip())
+            merged_r = trunc(join_sep.join([x for x in parts_r if isinstance(x, str) and x.strip()]).strip())
+            marker = f"[chunk_ids: {','.join(str(i) for i in ids)}]"
+            hit["content"] = (merged_c + "\n" + marker).rstrip()
+            hit["content_raw"] = (merged_r + "\n" + marker).rstrip()
+            merged_recs = [recs[i] for i in ids]
+            ps = [r["page_start"] for r in merged_recs if isinstance(r.get("page_start"), int)]
+            pe = [r["page_end"] for r in merged_recs if isinstance(r.get("page_end"), int)]
+            if isinstance(hit.get("page_start"), int):
+                ps.append(hit["page_start"])
+            if isinstance(hit.get("page_end"), int):
+                pe.append(hit["page_end"])
+            hit["page_start"] = min(ps) if ps else hit.get("page_start")
+            hit["page_end"] = max(pe) if pe else hit.get("page_end")
+            h_all, r_all, l_all = [], [], []
+            for r in merged_recs:
+                h_all.extend([str(x) for x in r.get("headings", []) if str(x).strip()])
+                r_all.extend([str(x) for x in r.get("refs", []) if str(x).strip()])
+                l_all.extend([str(x) for x in r.get("labels", []) if str(x).strip()])
+            hit["headings"] = self._dedupe_keep_order([str(x) for x in hit.get("headings", []) if str(x).strip()] + h_all)
+            hit["refs"] = self._dedupe_keep_order([str(x) for x in hit.get("refs", []) if str(x).strip()] + r_all)
+            hit["labels"] = self._dedupe_keep_order([str(x) for x in hit.get("labels", []) if str(x).strip()] + l_all)
+            merged_has_table = any(str(r.get("main_label", "")).upper() in {"TABLE", "TABLE_TEMPLATE"} for r in merged_recs)
+            hit["main_label"] = "TABLE" if merged_has_table else str(center.get("main_label") or hit.get("main_label") or "UNKNOWN")
+            sw = []
+            for r in merged_recs:
+                try:
+                    sw.append(float(r.get("structure_weight", 1.0)))
+                except Exception:
+                    pass
+            try:
+                sw.append(float(hit.get("structure_weight", 1.0)))
+            except Exception:
+                pass
+            if sw:
+                hit["structure_weight"] = max(0.01, min(sw))
+            hit["prev_chunk_id"] = (min(ids) - 1) if (min(ids) - 1) in recs else None
+            hit["next_chunk_id"] = (max(ids) + 1) if (max(ids) + 1) in recs else None
+            out.append(hit)
+        return out

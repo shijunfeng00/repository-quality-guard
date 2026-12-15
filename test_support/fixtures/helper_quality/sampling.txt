@@ -1,0 +1,368 @@
+# -*- coding: utf-8 -*-
+"""vLLM 网关请求校验、默认值与协议转换。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Mapping
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from .image import ImageProcessor
+from .structured_output import VLLMStructuredOutput
+from .vllm_config import VLLMConfig
+
+
+NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class _LocalRequestOptions(BaseModel):
+    """校验网关会消费或补写的 Chat Completions 可选字段。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    model: str | None = None
+    max_tokens: Any = None
+    max_completion_tokens: Any = None
+    temperature: Any = None
+    top_p: Any = None
+    topk: Any = Field(default=None, validation_alias="top_k")
+    min_p: Any = None
+    repetition_penalty: Any = None
+    presence_penalty: Any = None
+    frequency_penalty: Any = None
+    chat_template_kwargs: dict[str, Any] | None = None
+    enable_thinking: bool | None = None
+    thinking_token_budget: Annotated[int, Field(ge=-1)] | None = None
+    stream: bool = False
+    stream_options: dict[str, Any] | None = None
+
+
+class _ExternalModelConfig(BaseModel):
+    """校验租户外部 OpenAI-compatible 模型的连接契约。"""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    provider: Literal["openai", "openai_compatible", "external"]
+    base_url: NonEmptyString
+    model: NonEmptyString
+    api_key: str | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _canonicalize_base_url(cls, value: str) -> str:
+        """去除 API 根地址末尾斜杠，避免 endpoint 双斜杠。"""
+        return value.rstrip("/")
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedVLLMRequest:
+    """保存一次完成本地 vLLM 协议校验后的请求。
+
+    该值对象把最终 payload 与 stream/multimodal/thinking 等观测事实绑定，
+    不拥有 HTTP 连接或调度状态。
+    """
+
+    payload: dict[str, Any]
+    stream: bool
+    multimodal: bool
+    thinking_enabled: bool
+    structured_output: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalModelTarget:
+    """保存已校验的租户外部 OpenAI-compatible 路由目标。
+
+    该值对象只包含连接所需的 base URL、served model 与可选 API key，
+    不复用本地 vLLM 的 structured-output 重写策略。
+    """
+
+    base_url: str
+    model: str
+    api_key: str | None
+
+
+class VLLMRequestPolicy:
+    """拥有本地 vLLM 请求的纯协议变换。
+
+    它负责模型默认值、thinking、多模态精度以及 structured-output/tool-choice
+    契约；不打开 HTTP 连接，也不实施 scheduler、slot 或并发准入。
+    """
+
+    def __init__(self, config: VLLMConfig) -> None:
+        """从唯一 vLLM 配置构造请求策略。
+
+        Args:
+            config: 已完成严格校验的 vLLM 配置。
+
+        Returns:
+            None。
+        """
+        self.model_name = config.model
+        self.max_tokens = config.max_tokens
+        self._sampling_defaults = {
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "top_k": config.topk,
+            "min_p": config.min_p,
+            "repetition_penalty": config.repetition_penalty,
+            "presence_penalty": config.presence_penalty,
+            "frequency_penalty": config.frequency_penalty,
+        }
+        self.max_model_len = config.max_model_len
+        self.enable_thinking = config.enable_thinking
+        self.thinking_token_budget = config.thinking_token_budget
+        self.image = ImageProcessor(
+            config.image_precision,
+            model_path=config.model_path,
+            model=config.model,
+        )
+        self.structured_output = VLLMStructuredOutput(
+            tool_call_parser=config.tool_call_parser,
+            auto_tool_choice_enabled=config.enable_auto_tool_choice,
+        )
+
+    def prepare_chat(self, payload: Mapping[str, Any]) -> PreparedVLLMRequest:
+        """校验并构造本地 vLLM Chat Completions 请求。
+
+        Args:
+            payload: 调用方 JSON 请求对象。
+
+        Returns:
+            已补齐模型、输出 token、thinking、usage 与严格工具约束的请求。
+
+        Raises:
+            TypeError: 图像扩展或请求结构类型错误。
+            ValueError: OpenAI/vLLM 契约冲突或字段值非法。
+            KeyError: 必需的嵌套消息字段缺失。
+        """
+        transformed = self.image.apply_precision(dict(payload))
+        if "chat_template" in transformed:
+            raise ValueError("chat_template 由 vLLM 服务端配置固定，不允许客户端覆盖。")
+        options = _LocalRequestOptions.model_validate(transformed)
+        forward = dict(transformed)
+
+        # 本地后端只有一个 served model；客户端 model 仅是 OpenAI 兼容字段，
+        # 不参与路由，统一覆盖为当前配置模型，避免旧 alias 穿透到 vLLM 404。
+        forward["model"] = self.model_name
+        if not {"max_tokens", "max_completion_tokens"}.intersection(
+            options.model_fields_set
+        ):
+            forward["max_tokens"] = self.max_tokens
+        request_sampling = {
+            "temperature": options.temperature,
+            "top_p": options.top_p,
+            "top_k": options.topk,
+            "min_p": options.min_p,
+            "repetition_penalty": options.repetition_penalty,
+            "presence_penalty": options.presence_penalty,
+            "frequency_penalty": options.frequency_penalty,
+        }
+        for key, value in self._sampling_defaults.items():
+            if request_sampling[key] is None:
+                forward[key] = value
+
+        template_kwargs = self._sanitize_client_template_kwargs(
+            options.chat_template_kwargs
+        )
+        if "enable_thinking" in options.model_fields_set:
+            del forward["enable_thinking"]
+
+        if options.enable_thinking is not None:
+            thinking_enabled = options.enable_thinking
+        elif "enable_thinking" in template_kwargs:
+            configured = template_kwargs["enable_thinking"]
+            if not isinstance(configured, bool):
+                raise ValueError("chat_template_kwargs.enable_thinking 必须是布尔值。")
+            thinking_enabled = configured
+        else:
+            thinking_enabled = self.enable_thinking
+
+        template_kwargs["enable_thinking"] = thinking_enabled
+        forward["chat_template_kwargs"] = template_kwargs
+        if (
+            thinking_enabled
+            and "thinking_token_budget" not in options.model_fields_set
+            and self.thinking_token_budget is not None
+        ):
+            forward["thinking_token_budget"] = self.thinking_token_budget
+
+        if options.stream:
+            stream_options = (
+                {} if options.stream_options is None else dict(options.stream_options)
+            )
+            stream_options["include_usage"] = True
+            forward["stream_options"] = stream_options
+
+        forward, structured_output = self.structured_output.rewrite(
+            forward,
+            thinking_enabled=thinking_enabled,
+        )
+        effective_thinking = forward["chat_template_kwargs"]["enable_thinking"]
+        return PreparedVLLMRequest(
+            payload=forward,
+            stream=options.stream,
+            multimodal=self.image.has_image(forward),
+            thinking_enabled=effective_thinking,
+            structured_output=structured_output,
+        )
+
+    @staticmethod
+    def _sanitize_client_template_kwargs(
+        value: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        """过滤调用方模板参数，保留业务 kwargs 但固定服务端模板。
+
+        Args:
+            value: 调用方 ``chat_template_kwargs``。
+
+        Returns:
+            可安全转发给本地 vLLM 的模板参数副本。
+
+        Raises:
+            ValueError: 调用方尝试通过兼容字段注入 request chat template。
+        """
+        template_kwargs = {} if value is None else dict(value)
+        if "chat_template" in template_kwargs:
+            raise ValueError(
+                "chat_template_kwargs.chat_template 由 vLLM 服务端配置固定，不允许客户端覆盖。"
+            )
+        return template_kwargs
+
+    def prepare_input_tokens(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """把 Responses 风格 input_tokens 请求转换为 vLLM tokenize chat payload。
+
+        Args:
+            payload: ``/responses/input_tokens`` 请求对象。
+
+        Returns:
+            可直接发送给 vLLM ``/tokenize`` 的 chat payload。
+
+        Raises:
+            ValueError: 输入消息、content block 或 model 契约无效。
+        """
+        output: dict[str, Any] = {"messages": self._responses_messages(payload)}
+        for key in ("tools", "tool_choice"):
+            if key in payload:
+                output[key] = payload[key]
+        if "chat_template_kwargs" in payload:
+            raw_template_kwargs = payload["chat_template_kwargs"]
+            if not isinstance(raw_template_kwargs, Mapping):
+                raise ValueError("chat_template_kwargs 必须是 JSON object。")
+            output["chat_template_kwargs"] = self._sanitize_client_template_kwargs(
+                raw_template_kwargs
+            )
+        # tokenize 与 chat 使用同一个唯一 served model，客户端 model 不参与选择。
+        output["model"] = self.model_name
+        return self.image.apply_precision(output)
+
+    @classmethod
+    def _responses_messages(cls, payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """把 Responses 顶层 input/messages 统一成 Chat Completions messages。"""
+        if "messages" in payload:
+            messages = payload["messages"]
+            if not isinstance(messages, list):
+                raise ValueError("messages 必须是 list。")
+            return [cls._responses_message(message) for message in messages]
+
+        messages: list[dict[str, Any]] = []
+        if "instructions" in payload:
+            messages.append({"role": "system", "content": str(payload["instructions"])})
+        if "input" not in payload:
+            raise ValueError("缺少 input 或 messages。")
+        cls._append_responses_input(messages, payload["input"])
+        return messages
+
+    @classmethod
+    def _append_responses_input(
+        cls,
+        messages: list[dict[str, Any]],
+        input_value: Any,
+    ) -> None:
+        """把 Responses input 值追加为一条或多条 chat message。"""
+        if isinstance(input_value, str):
+            messages.append({"role": "user", "content": input_value})
+            return
+        if isinstance(input_value, Mapping):
+            messages.append(cls._responses_message(input_value))
+            return
+        if not isinstance(input_value, list):
+            raise ValueError("input 必须是字符串、message 对象或 message 列表。")
+        for item in input_value:
+            if not isinstance(item, Mapping):
+                raise ValueError("input 列表元素必须是 message 对象。")
+            messages.append(cls._responses_message(item))
+
+    @classmethod
+    def parse_external_model(cls, raw: Mapping[str, Any]) -> ExternalModelTarget | None:
+        """把租户配置解析为不可变外部 OpenAI-compatible 目标。
+
+        Args:
+            raw: 租户模型注册表返回的配置对象。
+
+        Returns:
+            严格校验的外部模型目标；builtin 配置返回 None 以继续使用本地模型。
+        """
+        candidate = dict(raw)
+        provider = (
+            str(candidate["provider"]).strip().lower()
+            if "provider" in candidate
+            else ""
+        )
+        if provider == "builtin":
+            return None
+        if provider == "openai-compatible":
+            candidate["provider"] = "openai_compatible"
+        if "base-url" in candidate:
+            candidate["base_url"] = candidate["base-url"]
+        if "model-name" in candidate:
+            candidate["model"] = candidate["model-name"]
+        if "model_name" in candidate:
+            candidate["model"] = candidate["model_name"]
+        if "api-key" in candidate:
+            candidate["api_key"] = candidate["api-key"]
+        external = _ExternalModelConfig.model_validate(candidate)
+        return ExternalModelTarget(
+            base_url=external.base_url,
+            model=external.model,
+            api_key=external.api_key,
+        )
+
+    @classmethod
+    def _responses_message(cls, message: Mapping[str, Any]) -> dict[str, Any]:
+        """把单条 Responses message 转换为 Chat Completions message。"""
+        if "role" not in message or not isinstance(message["role"], str):
+            raise ValueError("input message 必须包含字符串 role。")
+        if "content" not in message:
+            raise ValueError("input message 必须包含 content。")
+        return {
+            "role": message["role"],
+            "content": cls._responses_content(message["content"]),
+        }
+
+    @staticmethod
+    def _responses_content(content: Any) -> Any:
+        """把 Responses 文本 block 转换为 Chat Completions content。"""
+        if isinstance(content, str):
+            return content
+        if not isinstance(content, list):
+            raise ValueError("responses.input_tokens content 必须是 string 或 list。")
+        output: list[dict[str, Any]] = []
+        for block in content:
+            if not isinstance(block, Mapping):
+                raise ValueError("responses.input_tokens content 元素必须是对象。")
+            if "type" not in block:
+                raise ValueError("responses.input_tokens content 元素缺少 type。")
+            block_type = block["type"]
+            if block_type in {"input_text", "text"}:
+                if "text" not in block:
+                    raise ValueError("文本 content block 缺少 text。")
+                output.append({"type": "text", "text": str(block["text"])})
+                continue
+            if block_type in {"input_image", "input_file"}:
+                raise ValueError(
+                    "/responses/input_tokens 暂不支持图片或文件精确预统计。"
+                )
+            raise ValueError(f"不支持的 Responses content.type: {block_type}")
+        return output

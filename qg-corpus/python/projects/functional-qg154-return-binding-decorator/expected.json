@@ -1,0 +1,7 @@
+{
+  "case_id": "functional-qg154-return-binding-decorator",
+  "present": [],
+  "absent": [
+    "QG154"
+  ]
+}

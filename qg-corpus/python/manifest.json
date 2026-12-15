@@ -1,0 +1,993 @@
+{
+  "schema": "rqg.qg-python-corpus/v1",
+  "language": "python",
+  "projects": [
+    {
+      "case_id": "ast-protocol-declared_frozen_postinit_field_is_not_qg183",
+      "root": "projects/ast-protocol-declared_frozen_postinit_field_is_not_qg183/source",
+      "oracle": "projects/ast-protocol-declared_frozen_postinit_field_is_not_qg183/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-declared_frozen_postinit_field_is_not_qg183/source/sample.py": "4f2da8b33abff6bb7085d58e0de2bc170b5d47e057c01e85b1624cb66d68deda"
+      }
+    },
+    {
+      "case_id": "ast-protocol-internal_object_discriminator_still_qg060",
+      "root": "projects/ast-protocol-internal_object_discriminator_still_qg060/source",
+      "oracle": "projects/ast-protocol-internal_object_discriminator_still_qg060/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-internal_object_discriminator_still_qg060/source/sample.py": "3558f34bf56ad11fb12007d2ac97e9b7227cc709516e4f824c47b1bcdbf8d2cb"
+      }
+    },
+    {
+      "case_id": "ast-protocol-shadowed_ast_is_not_trusted",
+      "root": "projects/ast-protocol-shadowed_ast_is_not_trusted/source",
+      "oracle": "projects/ast-protocol-shadowed_ast_is_not_trusted/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-shadowed_ast_is_not_trusted/source/sample.py": "2a050a5c2870d5646e74d560203851684b3430f54b7b51b9ef08e1dc438eec9b"
+      }
+    },
+    {
+      "case_id": "ast-protocol-stdlib_ast_alias_is_not_qg060",
+      "root": "projects/ast-protocol-stdlib_ast_alias_is_not_qg060/source",
+      "oracle": "projects/ast-protocol-stdlib_ast_alias_is_not_qg060/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-stdlib_ast_alias_is_not_qg060/source/sample.py": "97a6d02ae9245bc731e0dfbe5223832a9f8ed66928e430272fa80e77581a0646"
+      }
+    },
+    {
+      "case_id": "ast-protocol-stdlib_ast_tagged_union_is_not_qg060",
+      "root": "projects/ast-protocol-stdlib_ast_tagged_union_is_not_qg060/source",
+      "oracle": "projects/ast-protocol-stdlib_ast_tagged_union_is_not_qg060/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-stdlib_ast_tagged_union_is_not_qg060/source/sample.py": "191c469d5c0b4afdd9c7c1307947f7a2bcfca94e66e656710265649764a7c61c"
+      }
+    },
+    {
+      "case_id": "ast-protocol-undeclared_frozen_postinit_attribute_is_qg183",
+      "root": "projects/ast-protocol-undeclared_frozen_postinit_attribute_is_qg183/source",
+      "oracle": "projects/ast-protocol-undeclared_frozen_postinit_attribute_is_qg183/expected.json",
+      "source_sha256": {
+        "projects/ast-protocol-undeclared_frozen_postinit_attribute_is_qg183/source/sample.py": "7fd5d3ddf07d54b1e84a2cf77154071db561463b91edf65fc722708397c193e4"
+      }
+    },
+    {
+      "case_id": "functional-qg001-callback-reference",
+      "root": "projects/functional-qg001-callback-reference/source",
+      "oracle": "projects/functional-qg001-callback-reference/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-callback-reference/source/sample.py": "53c73e2a687ca0f39979a915eb6a08146debe8673eb49fd8d9da6fd6acc006f5"
+      }
+    },
+    {
+      "case_id": "functional-qg001-nested-callback",
+      "root": "projects/functional-qg001-nested-callback/source",
+      "oracle": "projects/functional-qg001-nested-callback/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-nested-callback/source/sample.py": "802444e6c5e8854f4fbff7ee743609c7bc402f5513d3671c47fcccebab2c228c"
+      }
+    },
+    {
+      "case_id": "functional-qg001-nested-once",
+      "root": "projects/functional-qg001-nested-once/source",
+      "oracle": "projects/functional-qg001-nested-once/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-nested-once/source/sample.py": "b38751f2fe80fd92fbeb48bb6868e67e87851d71a162300e3d2a77deb6a268c8"
+      }
+    },
+    {
+      "case_id": "functional-qg001-private-once",
+      "root": "projects/functional-qg001-private-once/source",
+      "oracle": "projects/functional-qg001-private-once/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-private-once/source/sample.py": "3bb4a07a455cebf77a25fb3dd7ade6cd9478ed271ba4908002397466910ecdf2"
+      }
+    },
+    {
+      "case_id": "functional-qg001-public-small",
+      "root": "projects/functional-qg001-public-small/source",
+      "oracle": "projects/functional-qg001-public-small/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-public-small/source/sample.py": "d3d00b169a234d3ad15a4f425ced7efcbea4e063cb2c35a2c43515afc7325079"
+      }
+    },
+    {
+      "case_id": "functional-qg001-reused-across-functions",
+      "root": "projects/functional-qg001-reused-across-functions/source",
+      "oracle": "projects/functional-qg001-reused-across-functions/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-reused-across-functions/source/sample.py": "922d207ee81131097ffa1ca445736ad7e8b34c3b0a60abd8b62470fee9eaaa9b"
+      }
+    },
+    {
+      "case_id": "functional-qg001-twice-one-owner",
+      "root": "projects/functional-qg001-twice-one-owner/source",
+      "oracle": "projects/functional-qg001-twice-one-owner/expected.json",
+      "source_sha256": {
+        "projects/functional-qg001-twice-one-owner/source/sample.py": "1fd68b60fff5602ca7e78d0800f5f8de8bae8f71f4132c17eaf5dfacbce885c4"
+      }
+    },
+    {
+      "case_id": "functional-qg002-class-lines-10",
+      "root": "projects/functional-qg002-class-lines-10/source",
+      "oracle": "projects/functional-qg002-class-lines-10/expected.json",
+      "source_sha256": {
+        "projects/functional-qg002-class-lines-10/source/sample.py": "70b6592740b9b21e627595bbabf9de2f1bab84b6326fe956b15ad23c01f3ce27"
+      }
+    },
+    {
+      "case_id": "functional-qg002-class-lines-9",
+      "root": "projects/functional-qg002-class-lines-9/source",
+      "oracle": "projects/functional-qg002-class-lines-9/expected.json",
+      "source_sha256": {
+        "projects/functional-qg002-class-lines-9/source/sample.py": "6bef7a6390039101a8b21d28ab7624430e214396357b2f26fb889552124cb533"
+      }
+    },
+    {
+      "case_id": "functional-qg004-012-025-mapping-by_id",
+      "root": "projects/functional-qg004-012-025-mapping-by_id/source",
+      "oracle": "projects/functional-qg004-012-025-mapping-by_id/expected.json",
+      "source_sha256": {
+        "projects/functional-qg004-012-025-mapping-by_id/source/sample.py": "76224674bb6d0b1efdd2e6579a462c3b6db3515aac0622fac6186421ccf86bdb"
+      }
+    },
+    {
+      "case_id": "functional-qg004-012-025-mapping-metadata",
+      "root": "projects/functional-qg004-012-025-mapping-metadata/source",
+      "oracle": "projects/functional-qg004-012-025-mapping-metadata/expected.json",
+      "source_sha256": {
+        "projects/functional-qg004-012-025-mapping-metadata/source/sample.py": "1b581fc97d17734dd84d27638e13e8ec48f241e92ad0bcd85caf0884b27f5fb1"
+      }
+    },
+    {
+      "case_id": "functional-qg004-012-025-mapping-object_cache",
+      "root": "projects/functional-qg004-012-025-mapping-object_cache/source",
+      "oracle": "projects/functional-qg004-012-025-mapping-object_cache/expected.json",
+      "source_sha256": {
+        "projects/functional-qg004-012-025-mapping-object_cache/source/sample.py": "a162f92057b9dcce13420d3c161dd6cc4afb25359c647ddf95eaa70c77c03669"
+      }
+    },
+    {
+      "case_id": "functional-qg004-012-025-mapping-unusual_value",
+      "root": "projects/functional-qg004-012-025-mapping-unusual_value/source",
+      "oracle": "projects/functional-qg004-012-025-mapping-unusual_value/expected.json",
+      "source_sha256": {
+        "projects/functional-qg004-012-025-mapping-unusual_value/source/sample.py": "d75d8299d42a77bb178c7dec11bfde5edacc59597527f336b00ee97fe85bb627"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-bare-except-pass",
+      "root": "projects/functional-qg007-handler-bare-except-pass/source",
+      "oracle": "projects/functional-qg007-handler-bare-except-pass/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-bare-except-pass/source/sample.py": "f1cf739b7913ff9d394d7c99156e9eae0093d0a88e25c3e850b68eeac6575ed1"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-bare-reraise",
+      "root": "projects/functional-qg007-handler-bare-reraise/source",
+      "oracle": "projects/functional-qg007-handler-bare-reraise/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-bare-reraise/source/sample.py": "f988ff4e286e7ed95f323b8538a70945600262e9cefbd8f7ddbd4db5eaf84df1"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-caught-reraise",
+      "root": "projects/functional-qg007-handler-caught-reraise/source",
+      "oracle": "projects/functional-qg007-handler-caught-reraise/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-caught-reraise/source/sample.py": "930343cea87c209b4e00378bd3c698e6f825c422ee6ba2ad6bac32a97dd72b0f"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-conditional-both-branches",
+      "root": "projects/functional-qg007-handler-conditional-both-branches/source",
+      "oracle": "projects/functional-qg007-handler-conditional-both-branches/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-conditional-both-branches/source/sample.py": "91a338670f8e5a0536f1bf94c4b2d42984b591b86940fc7717fb6743132f8c16"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-conditional-print",
+      "root": "projects/functional-qg007-handler-conditional-print/source",
+      "oracle": "projects/functional-qg007-handler-conditional-print/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-conditional-print/source/sample.py": "f43fe6968152aed0ba91ea4b4da335fa33db7b8d5475b606ab87a656378f40da"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-empty-printed-comprehension",
+      "root": "projects/functional-qg007-handler-empty-printed-comprehension/source",
+      "oracle": "projects/functional-qg007-handler-empty-printed-comprehension/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-empty-printed-comprehension/source/sample.py": "32049f08563a81a355bb6c92a468c6f58d823e85df52fc5cf6f50a85c66529a1"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-explicit-logging-error",
+      "root": "projects/functional-qg007-handler-explicit-logging-error/source",
+      "oracle": "projects/functional-qg007-handler-explicit-logging-error/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-explicit-logging-error/source/sample.py": "a53e38466a93f3e72703d96f3e10af83b01537e563b2ea9f118c3158e0f38b6e"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-explicit-logging-exception",
+      "root": "projects/functional-qg007-handler-explicit-logging-exception/source",
+      "oracle": "projects/functional-qg007-handler-explicit-logging-exception/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-explicit-logging-exception/source/sample.py": "0d2e8eecbc2627b03abec9233690234ceb9a5d7a382080ccb482a3bd8d027a14"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-explicit-print",
+      "root": "projects/functional-qg007-handler-explicit-print/source",
+      "oracle": "projects/functional-qg007-handler-explicit-print/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-explicit-print/source/sample.py": "9d251baadf6e73f6c001cb44daad82fa07e14409eef32849373c954955d41a66"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-explicit-print-class",
+      "root": "projects/functional-qg007-handler-explicit-print-class/source",
+      "oracle": "projects/functional-qg007-handler-explicit-print-class/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-explicit-print-class/source/sample.py": "7d6dcc52b8ec3b6b29703e8ef5c8b1138cc262bd9430513ab4ad29af8b0003e4"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-generic-exception-rethrow",
+      "root": "projects/functional-qg007-handler-generic-exception-rethrow/source",
+      "oracle": "projects/functional-qg007-handler-generic-exception-rethrow/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-generic-exception-rethrow/source/sample.py": "4478e1949f2427f134ccfddf733d1e3f11e584896016401d07e48c251bfc0b8a"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-lazy-printed-lambda",
+      "root": "projects/functional-qg007-handler-lazy-printed-lambda/source",
+      "oracle": "projects/functional-qg007-handler-lazy-printed-lambda/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-lazy-printed-lambda/source/sample.py": "eeb3ab21a121f2e3b826c5f44c3710e1da609e384f9819716d640b974c164b7a"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-nonzero-exit",
+      "root": "projects/functional-qg007-handler-nonzero-exit/source",
+      "oracle": "projects/functional-qg007-handler-nonzero-exit/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-nonzero-exit/source/sample.py": "32420741845b0648d44d7f1ca79760620b1d5a6df88dcc588c2eabc04478ceb7"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-other-print",
+      "root": "projects/functional-qg007-handler-other-print/source",
+      "oracle": "projects/functional-qg007-handler-other-print/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-other-print/source/sample.py": "9dbf589e9db23489f9370d8920ee395dcff7308f3c4f3edbd24c7a213eab8259"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-print-then-default",
+      "root": "projects/functional-qg007-handler-print-then-default/source",
+      "oracle": "projects/functional-qg007-handler-print-then-default/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-print-then-default/source/sample.py": "dd50681d029686dddd491f111fd19c936ddc015d006d7cf1e1fd85591344e18c"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-return-error-container",
+      "root": "projects/functional-qg007-handler-return-error-container/source",
+      "oracle": "projects/functional-qg007-handler-return-error-container/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-return-error-container/source/sample.py": "10b410e56f3310bb628135fce6006faf92f63d9a486d08b8a5b4de79e6dc91b0"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-shadowed-exit",
+      "root": "projects/functional-qg007-handler-shadowed-exit/source",
+      "oracle": "projects/functional-qg007-handler-shadowed-exit/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-shadowed-exit/source/sample.py": "9798308d582598933f2f18e23b75c688c92663fa5d22290000af9427bad83450"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-shadowed-logging",
+      "root": "projects/functional-qg007-handler-shadowed-logging/source",
+      "oracle": "projects/functional-qg007-handler-shadowed-logging/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-shadowed-logging/source/sample.py": "e9413ec78b5e97e8141e730ecb67c6d628943bd25dd2ae161e83055b4e4f2b15"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-shadowed-print",
+      "root": "projects/functional-qg007-handler-shadowed-print/source",
+      "oracle": "projects/functional-qg007-handler-shadowed-print/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-shadowed-print/source/sample.py": "ca933228bcb282bde8260933e292eae06add9b3e390ff84865dbdb6d4eb1c3fe"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-shadowed-sys",
+      "root": "projects/functional-qg007-handler-shadowed-sys/source",
+      "oracle": "projects/functional-qg007-handler-shadowed-sys/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-shadowed-sys/source/sample.py": "ba9fc304af4d967292c0d431b50e1fa911063a3f02df7c0532b9ee77e89cfa02"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-specific-handler-raise",
+      "root": "projects/functional-qg007-handler-specific-handler-raise/source",
+      "oracle": "projects/functional-qg007-handler-specific-handler-raise/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-specific-handler-raise/source/sample.py": "b8a0675eb17351274506fc8206cc035ef20b3fa92e2de0c109ae53e40d8a124d"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-specific-handler-return",
+      "root": "projects/functional-qg007-handler-specific-handler-return/source",
+      "oracle": "projects/functional-qg007-handler-specific-handler-return/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-specific-handler-return/source/sample.py": "d967204983f486ac3e6d082258594e8e2eea3d6d7c03e6287004750172415644"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-sys-nonzero-exit",
+      "root": "projects/functional-qg007-handler-sys-nonzero-exit/source",
+      "oracle": "projects/functional-qg007-handler-sys-nonzero-exit/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-sys-nonzero-exit/source/sample.py": "7a85cab6beee88cf8ee60494ed49bd2f3b0d1509b07bac0874467aaf2aee0b3a"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-system-exit-failure",
+      "root": "projects/functional-qg007-handler-system-exit-failure/source",
+      "oracle": "projects/functional-qg007-handler-system-exit-failure/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-system-exit-failure/source/sample.py": "c44bedae326cb3b79860bfaed33faae796abf73e8930b7b69fd47f128041e31d"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-typed-pass",
+      "root": "projects/functional-qg007-handler-typed-pass/source",
+      "oracle": "projects/functional-qg007-handler-typed-pass/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-typed-pass/source/sample.py": "f381150012c10022af3ad5bd825583917aa472be7d46d88a883974ac0aeb2831"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-typed-raise",
+      "root": "projects/functional-qg007-handler-typed-raise/source",
+      "oracle": "projects/functional-qg007-handler-typed-raise/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-typed-raise/source/sample.py": "5f20d816aa5e36043bede76371c62d39eb37e44498c7e3950520dbbf6cd30385"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-typed-raise-conditional",
+      "root": "projects/functional-qg007-handler-typed-raise-conditional/source",
+      "oracle": "projects/functional-qg007-handler-typed-raise-conditional/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-typed-raise-conditional/source/sample.py": "9cccc632aa1836bef21450d678a43180c4f58ab17187d0e2d1e24197ce630652"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-unimported-logging",
+      "root": "projects/functional-qg007-handler-unimported-logging/source",
+      "oracle": "projects/functional-qg007-handler-unimported-logging/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-unimported-logging/source/sample.py": "04790520e833829575289cd6a4435f130c4111b9ebb54004c257a4ca2dd0dae0"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-unknown-logging-receiver",
+      "root": "projects/functional-qg007-handler-unknown-logging-receiver/source",
+      "oracle": "projects/functional-qg007-handler-unknown-logging-receiver/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-unknown-logging-receiver/source/sample.py": "3ee60d7cf9dbbb412f1d439838a996a113ed3dc957bca4571a004510abaab2ab"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-unlogged-default",
+      "root": "projects/functional-qg007-handler-unlogged-default/source",
+      "oracle": "projects/functional-qg007-handler-unlogged-default/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-unlogged-default/source/sample.py": "7e81a57e16adf926b80d255b92f543bce0f4d79f561b7d2dcfe8a1ce1aaec208"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-unlogged-pass",
+      "root": "projects/functional-qg007-handler-unlogged-pass/source",
+      "oracle": "projects/functional-qg007-handler-unlogged-pass/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-unlogged-pass/source/sample.py": "f59ac04373b97a7f6c5043e6127636cf797cdfa2b7f9d86c02f2c051b0f65780"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-zero-exit",
+      "root": "projects/functional-qg007-handler-zero-exit/source",
+      "oracle": "projects/functional-qg007-handler-zero-exit/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-zero-exit/source/sample.py": "e418f681259bf4d2575741582682ffbf6c2ec3577bad1fdc39b62f14143bed22"
+      }
+    },
+    {
+      "case_id": "functional-qg007-handler-zero-exit-after-print",
+      "root": "projects/functional-qg007-handler-zero-exit-after-print/source",
+      "oracle": "projects/functional-qg007-handler-zero-exit-after-print/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-handler-zero-exit-after-print/source/sample.py": "b3c021b365f2dd73f931abc6b79d5f430be326101a4d7541f93651f5dcdd6ff2"
+      }
+    },
+    {
+      "case_id": "functional-qg007-swallow-name-operation",
+      "root": "projects/functional-qg007-swallow-name-operation/source",
+      "oracle": "projects/functional-qg007-swallow-name-operation/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-swallow-name-operation/source/sample.py": "30f17e5ac37a6c4a967a38090e72b3fb90b29f5d71aebcddf81f570a1803c512"
+      }
+    },
+    {
+      "case_id": "functional-qg007-swallow-name-probe_health",
+      "root": "projects/functional-qg007-swallow-name-probe_health/source",
+      "oracle": "projects/functional-qg007-swallow-name-probe_health/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-swallow-name-probe_health/source/sample.py": "8458e514d994e4c6420338e41ee9bfb161ad285f1f2a871b2dde671813eb5c4e"
+      }
+    },
+    {
+      "case_id": "functional-qg007-swallow-name-safe_get",
+      "root": "projects/functional-qg007-swallow-name-safe_get/source",
+      "oracle": "projects/functional-qg007-swallow-name-safe_get/expected.json",
+      "source_sha256": {
+        "projects/functional-qg007-swallow-name-safe_get/source/sample.py": "449d34b16d4b1af449617e22cef3b2ecebd0c0b7f20a6bd578a03092467db4a3"
+      }
+    },
+    {
+      "case_id": "functional-qg008-methods-20",
+      "root": "projects/functional-qg008-methods-20/source",
+      "oracle": "projects/functional-qg008-methods-20/expected.json",
+      "source_sha256": {
+        "projects/functional-qg008-methods-20/source/sample.py": "ae4b303f8f954a8fdb04056213b42b35326cb2db49cc2a1f275659fd87533ebd"
+      }
+    },
+    {
+      "case_id": "functional-qg008-methods-21",
+      "root": "projects/functional-qg008-methods-21/source",
+      "oracle": "projects/functional-qg008-methods-21/expected.json",
+      "source_sha256": {
+        "projects/functional-qg008-methods-21/source/sample.py": "f86eadc807ff4ea77f69823f35bc4a6d223a9666a62133f1fb6f48d9b0a2151f"
+      }
+    },
+    {
+      "case_id": "functional-qg008-methods-50",
+      "root": "projects/functional-qg008-methods-50/source",
+      "oracle": "projects/functional-qg008-methods-50/expected.json",
+      "source_sha256": {
+        "projects/functional-qg008-methods-50/source/sample.py": "c9838647a52aea3d611d4b4ef308f31e2b1a3411f6abd875f1618c42a6236bd6"
+      }
+    },
+    {
+      "case_id": "functional-qg008-methods-51",
+      "root": "projects/functional-qg008-methods-51/source",
+      "oracle": "projects/functional-qg008-methods-51/expected.json",
+      "source_sha256": {
+        "projects/functional-qg008-methods-51/source/sample.py": "006ebf6ac1df934a91f47fc2f3411417ab7f5f884ff808c7fc355e4b42f9e75e"
+      }
+    },
+    {
+      "case_id": "functional-qg013-five-one-shot",
+      "root": "projects/functional-qg013-five-one-shot/source",
+      "oracle": "projects/functional-qg013-five-one-shot/expected.json",
+      "source_sha256": {
+        "projects/functional-qg013-five-one-shot/source/sample.py": "bdb7ddaddb314d15d60ae3cbce241429268d9c5132bf0c75a81a5e4d61ad8829"
+      }
+    },
+    {
+      "case_id": "functional-qg013-public-methods",
+      "root": "projects/functional-qg013-public-methods/source",
+      "oracle": "projects/functional-qg013-public-methods/expected.json",
+      "source_sha256": {
+        "projects/functional-qg013-public-methods/source/sample.py": "85a1c9b30815846ddcc9b19b36b5f14425258bcda390d59acf4c5407a9a1d67c"
+      }
+    },
+    {
+      "case_id": "functional-qg013-shared-primitives",
+      "root": "projects/functional-qg013-shared-primitives/source",
+      "oracle": "projects/functional-qg013-shared-primitives/expected.json",
+      "source_sha256": {
+        "projects/functional-qg013-shared-primitives/source/sample.py": "c1908adfb86e63b3fa873b6f85e022c9a5a5f44d54cbc51ed60723cf25e94d4e"
+      }
+    },
+    {
+      "case_id": "functional-qg017-branches-24",
+      "root": "projects/functional-qg017-branches-24/source",
+      "oracle": "projects/functional-qg017-branches-24/expected.json",
+      "source_sha256": {
+        "projects/functional-qg017-branches-24/source/sample.py": "fba4d90984ec5da459310873c43857972040a55f6898966a389aedb55284dab7"
+      }
+    },
+    {
+      "case_id": "functional-qg017-branches-25",
+      "root": "projects/functional-qg017-branches-25/source",
+      "oracle": "projects/functional-qg017-branches-25/expected.json",
+      "source_sha256": {
+        "projects/functional-qg017-branches-25/source/sample.py": "2b4598f5006ebd7dfb46a23ccbb59d55c0e8a4f030a5431c68c2792570b665bd"
+      }
+    },
+    {
+      "case_id": "functional-qg017-branches-26",
+      "root": "projects/functional-qg017-branches-26/source",
+      "oracle": "projects/functional-qg017-branches-26/expected.json",
+      "source_sha256": {
+        "projects/functional-qg017-branches-26/source/sample.py": "497a04912f60c7ef2ee7980886a66dd9812dc434350e5ccbc67b23b7a7434e54"
+      }
+    },
+    {
+      "case_id": "functional-qg039-no-name-guess-credential",
+      "root": "projects/functional-qg039-no-name-guess-credential/source",
+      "oracle": "projects/functional-qg039-no-name-guess-credential/expected.json",
+      "source_sha256": {
+        "projects/functional-qg039-no-name-guess-credential/source/sample.py": "dea09cdcfe1c545910c434325631747e8f8c6d6fa31bd35a602ec23f3bcbbf03"
+      }
+    },
+    {
+      "case_id": "functional-qg039-no-name-guess-is_enabled",
+      "root": "projects/functional-qg039-no-name-guess-is_enabled/source",
+      "oracle": "projects/functional-qg039-no-name-guess-is_enabled/expected.json",
+      "source_sha256": {
+        "projects/functional-qg039-no-name-guess-is_enabled/source/sample.py": "b852130c91c4e927f027927faed2a3c545b5626eb827c740a59887369707da6e"
+      }
+    },
+    {
+      "case_id": "functional-qg060-optional-union",
+      "root": "projects/functional-qg060-optional-union/source",
+      "oracle": "projects/functional-qg060-optional-union/expected.json",
+      "source_sha256": {
+        "projects/functional-qg060-optional-union/source/sample.py": "cb92349c5d03e810df99bc983dcc0f675b0100df210ad3a1fcf26e7007cf594b"
+      }
+    },
+    {
+      "case_id": "functional-qg070-literal-result",
+      "root": "projects/functional-qg070-literal-result/source",
+      "oracle": "projects/functional-qg070-literal-result/expected.json",
+      "source_sha256": {
+        "projects/functional-qg070-literal-result/source/sample.py": "2fe5fc8470d54b3febf08cd181159f0abfc18e08c200d42232a7f3437e445dc3"
+      }
+    },
+    {
+      "case_id": "functional-qg070-unresolved-receiver",
+      "root": "projects/functional-qg070-unresolved-receiver/source",
+      "oracle": "projects/functional-qg070-unresolved-receiver/expected.json",
+      "source_sha256": {
+        "projects/functional-qg070-unresolved-receiver/source/sample.py": "404b9f7416693fb7cbe6acd0f4f7be4c8e8181c62e70fbc07a89dc19a75fe3c9"
+      }
+    },
+    {
+      "case_id": "functional-qg089-class-suffix-Adapter",
+      "root": "projects/functional-qg089-class-suffix-Adapter/source",
+      "oracle": "projects/functional-qg089-class-suffix-Adapter/expected.json",
+      "source_sha256": {
+        "projects/functional-qg089-class-suffix-Adapter/source/sample.py": "7518b9507ed12d6bbdfcf94263901c0af43e27d9ba91a0514da2dad229baafd9"
+      }
+    },
+    {
+      "case_id": "functional-qg089-class-suffix-Manager",
+      "root": "projects/functional-qg089-class-suffix-Manager/source",
+      "oracle": "projects/functional-qg089-class-suffix-Manager/expected.json",
+      "source_sha256": {
+        "projects/functional-qg089-class-suffix-Manager/source/sample.py": "11c4ea6c57ba323ab43643f40e531f1418539f73bb9837f84d22b81036da94b4"
+      }
+    },
+    {
+      "case_id": "functional-qg106-identifiers-anonymous",
+      "root": "projects/functional-qg106-identifiers-anonymous/source",
+      "oracle": "projects/functional-qg106-identifiers-anonymous/expected.json",
+      "source_sha256": {
+        "projects/functional-qg106-identifiers-anonymous/source/sample.py": "f1bc77caeb56baaae2498ba64989bd6241130ad0d57be9af9ce772aaec6e1391"
+      }
+    },
+    {
+      "case_id": "functional-qg106-identifiers-config",
+      "root": "projects/functional-qg106-identifiers-config/source",
+      "oracle": "projects/functional-qg106-identifiers-config/expected.json",
+      "source_sha256": {
+        "projects/functional-qg106-identifiers-config/source/sample.py": "e709afd4e629d559924a8baaa5fe6cc9a2fe0f9598a7fb9afdae6fdf6c8b0d1f"
+      }
+    },
+    {
+      "case_id": "functional-qg123-name-get_items",
+      "root": "projects/functional-qg123-name-get_items/source",
+      "oracle": "projects/functional-qg123-name-get_items/expected.json",
+      "source_sha256": {
+        "projects/functional-qg123-name-get_items/source/sample.py": "c9540e5a0f5317b4a0c16d9ecb32c8aeee2bf9cbb7c83489b3fd98bac6be9926"
+      }
+    },
+    {
+      "case_id": "functional-qg123-name-save_items",
+      "root": "projects/functional-qg123-name-save_items/source",
+      "oracle": "projects/functional-qg123-name-save_items/expected.json",
+      "source_sha256": {
+        "projects/functional-qg123-name-save_items/source/sample.py": "591115bb9dbed43af6113946b469fa71f1729f1f08fbd0f83bb2ff42eaa408d9"
+      }
+    },
+    {
+      "case_id": "functional-qg153-projection-anything",
+      "root": "projects/functional-qg153-projection-anything/source",
+      "oracle": "projects/functional-qg153-projection-anything/expected.json",
+      "source_sha256": {
+        "projects/functional-qg153-projection-anything/source/sample.py": "5f57eed625702034508c7bb1d21cc63047e95b08aaa77a6e3b9a0cfe3aac6a27"
+      }
+    },
+    {
+      "case_id": "functional-qg153-projection-metadata",
+      "root": "projects/functional-qg153-projection-metadata/source",
+      "oracle": "projects/functional-qg153-projection-metadata/expected.json",
+      "source_sha256": {
+        "projects/functional-qg153-projection-metadata/source/sample.py": "4f225dcf32c018a1d6d1aa9827c51b1694bea12cca2664f9ca52e58636ba1894"
+      }
+    },
+    {
+      "case_id": "functional-qg153-projection-registry",
+      "root": "projects/functional-qg153-projection-registry/source",
+      "oracle": "projects/functional-qg153-projection-registry/expected.json",
+      "source_sha256": {
+        "projects/functional-qg153-projection-registry/source/sample.py": "85b8c78b4360fb24856671e7d7af535c8bdc94d65436715316069250f5a98a8a"
+      }
+    },
+    {
+      "case_id": "functional-qg154-return-binding-decorator",
+      "root": "projects/functional-qg154-return-binding-decorator/source",
+      "oracle": "projects/functional-qg154-return-binding-decorator/expected.json",
+      "source_sha256": {
+        "projects/functional-qg154-return-binding-decorator/source/sample.py": "400ddd47f3a555cc87343323516b8343ad958ec9a7c3d3c8f8c1a5dacc8661ec"
+      }
+    },
+    {
+      "case_id": "functional-qg154-return-binding-produce",
+      "root": "projects/functional-qg154-return-binding-produce/source",
+      "oracle": "projects/functional-qg154-return-binding-produce/expected.json",
+      "source_sha256": {
+        "projects/functional-qg154-return-binding-produce/source/sample.py": "7108eafe4add69469907c7e4584c143486bb528a3b115d38b86b373054d20a14"
+      }
+    },
+    {
+      "case_id": "functional-qg154-unused-nested",
+      "root": "projects/functional-qg154-unused-nested/source",
+      "oracle": "projects/functional-qg154-unused-nested/expected.json",
+      "source_sha256": {
+        "projects/functional-qg154-unused-nested/source/sample.py": "8a1df42ded87d0845174cea2fdf2d171ec1ec397314b33feec5d5870fc1df512"
+      }
+    },
+    {
+      "case_id": "geek-ai-agent-qg168-history-normalization-chain",
+      "oracle": "projects/geek-ai-agent-qg168-history-normalization-chain/expected.json",
+      "baseline": "projects/geek-ai-agent-qg168-history-normalization-chain/baseline",
+      "target": "projects/geek-ai-agent-qg168-history-normalization-chain/target",
+      "source_sha256": {
+        "projects/geek-ai-agent-qg168-history-normalization-chain/baseline/core/history/session.py": "04a021708d3e7d1e1a4b7d5ebfaea3f89748a935e411bb63f3d173eb83734233",
+        "projects/geek-ai-agent-qg168-history-normalization-chain/target/core/history/session.py": "aaadf24735cb22ce428a66fc34d8d2da55abb459ee7a20802fe8a8c42857a597"
+      }
+    },
+    {
+      "case_id": "geek-ai-rag-qg007-queue-full-backpressure",
+      "root": "projects/geek-ai-rag-qg007-queue-full-backpressure/source",
+      "oracle": "projects/geek-ai-rag-qg007-queue-full-backpressure/expected.json",
+      "source_sha256": {
+        "projects/geek-ai-rag-qg007-queue-full-backpressure/source/core/embedder.py": "44e86be31e9fce04a4ce7054e45b7d89443a8946e6fe048397750da7d381a1d0"
+      }
+    },
+    {
+      "case_id": "python-qg010-wrapper-negative",
+      "root": "projects/python-qg010-wrapper-negative/source",
+      "oracle": "projects/python-qg010-wrapper-negative/expected.json",
+      "source_sha256": {
+        "projects/python-qg010-wrapper-negative/source/sample.py": "fe25b937b7ff61a5bf1c9565c39036e327893690462f910024b5a2315e78a474"
+      }
+    },
+    {
+      "case_id": "python-qg010-wrapper-positive",
+      "root": "projects/python-qg010-wrapper-positive/source",
+      "oracle": "projects/python-qg010-wrapper-positive/expected.json",
+      "source_sha256": {
+        "projects/python-qg010-wrapper-positive/source/sample.py": "8be4130feed323c3dc96e97842c5bafbe6a407aca7404f00827c05bab97c0622"
+      }
+    },
+    {
+      "case_id": "python-qg014-qg016-qg017-negative",
+      "root": "projects/python-qg014-qg016-qg017-negative/source",
+      "oracle": "projects/python-qg014-qg016-qg017-negative/expected.json",
+      "source_sha256": {
+        "projects/python-qg014-qg016-qg017-negative/source/sample.py": "eca4bff3b522d4eccc7ca431fdfa85573f971c906f05cee1a037ad1f04016100"
+      }
+    },
+    {
+      "case_id": "python-qg014-qg016-qg017-positive",
+      "root": "projects/python-qg014-qg016-qg017-positive/source",
+      "oracle": "projects/python-qg014-qg016-qg017-positive/expected.json",
+      "source_sha256": {
+        "projects/python-qg014-qg016-qg017-positive/source/sample.py": "a22eb6333b5b0aea5dade0053263bddd15f5de47c43599592e35ec247a9f15e1"
+      }
+    },
+    {
+      "case_id": "qg168-git-one-shot-chain-positive",
+      "baseline": "projects/qg168-git-one-shot-chain-positive/baseline",
+      "target": "projects/qg168-git-one-shot-chain-positive/target",
+      "oracle": "projects/qg168-git-one-shot-chain-positive/expected.json",
+      "source_sha256": {
+        "projects/qg168-git-one-shot-chain-positive/baseline/sample.py": "1786ad4628dc17c5859d0028d78485bea209be9e90056339a15bc0d47b2aa13d",
+        "projects/qg168-git-one-shot-chain-positive/target/sample.py": "28800b63e3784d93cc886cdab07c388d21aa9ac3ee00937278f69540b0dd5a7a"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-ordinary-field",
+      "root": "projects/name-semantics-qg210-ordinary-field/source",
+      "oracle": "projects/name-semantics-qg210-ordinary-field/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-ordinary-field/source/sample.py": "b4d9e861e4daeb2a6c87da77d1ebb1b4e5d0d00ceb744f7bbac4dcb739cd8f75"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-private-field",
+      "root": "projects/name-semantics-qg210-private-field/source",
+      "oracle": "projects/name-semantics-qg210-private-field/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-private-field/source/sample.py": "9b0aadd05091b2de09d8d7b81cab4c3a0374c1a8e288ac912fba549fdf68fabf"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-arbitrary-dunder-field",
+      "root": "projects/name-semantics-qg210-arbitrary-dunder-field/source",
+      "oracle": "projects/name-semantics-qg210-arbitrary-dunder-field/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-arbitrary-dunder-field/source/sample.py": "818d346c9238de59b5a63e1515ab03ee8582bf1c91c8b8dc08733543f74d35ff"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-class-initializer",
+      "root": "projects/name-semantics-qg210-class-initializer/source",
+      "oracle": "projects/name-semantics-qg210-class-initializer/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-class-initializer/source/sample.py": "553324d5dfafac5b2159ed8368a8e2a50eb8f1aa5248bec27cc3bc04d6dfda4b"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-only",
+      "root": "projects/name-semantics-qg210-annotation-only/source",
+      "oracle": "projects/name-semantics-qg210-annotation-only/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-only/source/sample.py": "1bf9cbf6003d70d701d8a3eb1b685715ae16932e3fa6011cfcc91b2df56abfe9"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-ordinary-static-hook-name",
+      "root": "projects/name-semantics-qg210-ordinary-static-hook-name/source",
+      "oracle": "projects/name-semantics-qg210-ordinary-static-hook-name/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-ordinary-static-hook-name/source/sample.py": "0eb3833b21725988d362aaba7e68bc614b6d0eb0ec90ad3075b562875d004a87"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-implicit-dict",
+      "root": "projects/name-semantics-qg210-implicit-dict/source",
+      "oracle": "projects/name-semantics-qg210-implicit-dict/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-implicit-dict/source/sample.py": "f155f10c515337977cfaeeb302512f237b655e303aa86ccafedc90242b2993d5"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-implicit-class",
+      "root": "projects/name-semantics-qg210-implicit-class/source",
+      "oracle": "projects/name-semantics-qg210-implicit-class/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-implicit-class/source/sample.py": "1a180bd6d131ce85160ced40a4557107d444efefdcaf5415da43f5772d5f3181"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-custom-getattr-open",
+      "root": "projects/name-semantics-qg210-custom-getattr-open/source",
+      "oracle": "projects/name-semantics-qg210-custom-getattr-open/expected.json",
+      "polarity": "UNKNOWN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-custom-getattr-open/source/sample.py": "3544be3db7a7b2d4291951a80afb8df2a7c7b41d08d570433f9d7d5eccc486b8"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-private-write-before-read",
+      "root": "projects/name-semantics-qg210-private-write-before-read/source",
+      "oracle": "projects/name-semantics-qg210-private-write-before-read/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-private-write-before-read/source/sample.py": "5eb204de333bde61bc7f71fc7107338e7691dde36a85b6b6fad65c8bcdd15769"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-implicit-module",
+      "root": "projects/name-semantics-qg210-implicit-module/source",
+      "oracle": "projects/name-semantics-qg210-implicit-module/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-implicit-module/source/sample.py": "e1addbadc2340b29103890a8862646dba7123d60809e81a61f0470135d431f3f"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-custom-setattr-open",
+      "root": "projects/name-semantics-qg210-custom-setattr-open/source",
+      "oracle": "projects/name-semantics-qg210-custom-setattr-open/expected.json",
+      "polarity": "UNKNOWN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-custom-setattr-open/source/sample.py": "3c2e598c9fc92bca739a418710726eef32f31dc5aaa3b3697dc59690c6d11dc8"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-metadata-absent",
+      "root": "projects/name-semantics-qg210-annotation-metadata-absent/source",
+      "oracle": "projects/name-semantics-qg210-annotation-metadata-absent/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-metadata-absent/source/sample.py": "899d9c93c5e03140e8421c8ea49312edcce8ea1a016ccc31cc41121494c7a1ab"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-metadata-present",
+      "root": "projects/name-semantics-qg210-annotation-metadata-present/source",
+      "oracle": "projects/name-semantics-qg210-annotation-metadata-present/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-metadata-present/source/sample.py": "6f2a20c4313c86679f1440cdb7f532ca755665d244774166eb8a12e1daa1853a"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-class-if",
+      "root": "projects/name-semantics-qg210-annotation-class-if/source",
+      "oracle": "projects/name-semantics-qg210-annotation-class-if/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-class-if/source/sample.py": "d13444921157d3b8674cab02f42163b90e71431b43cf58bcb2b9aa2fae3c9b5c"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-class-except",
+      "root": "projects/name-semantics-qg210-annotation-class-except/source",
+      "oracle": "projects/name-semantics-qg210-annotation-class-except/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-class-except/source/sample.py": "a5f36d0a9e2e4c503076fdef7faa74a2616bec323ddfac58f691a798523a2080"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-attribute-target",
+      "root": "projects/name-semantics-qg210-annotation-attribute-target/source",
+      "oracle": "projects/name-semantics-qg210-annotation-attribute-target/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-attribute-target/source/sample.py": "33cd54bbfe81d4c2faedd0641fbbd67ea5b9961736431bc54e0af309d3162bc9"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-subscript-target",
+      "root": "projects/name-semantics-qg210-annotation-subscript-target/source",
+      "oracle": "projects/name-semantics-qg210-annotation-subscript-target/expected.json",
+      "polarity": "TN",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-subscript-target/source/sample.py": "9b32176ad24e93c25754b5d555dabcbc1b7e4c9b3035bcc10552ab0830ade759"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-method-scope",
+      "root": "projects/name-semantics-qg210-annotation-method-scope/source",
+      "oracle": "projects/name-semantics-qg210-annotation-method-scope/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-method-scope/source/sample.py": "cf7d659aba5c694421c3bdbb83ab470edec52c9423585a54c0f4428af4a4ab70"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-async-scope",
+      "root": "projects/name-semantics-qg210-annotation-async-scope/source",
+      "oracle": "projects/name-semantics-qg210-annotation-async-scope/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-async-scope/source/sample.py": "747087b4537a77253330b44444f0c98dbc3596ff76f0ee55f9b45435373eb9a9"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-nested-class-scope",
+      "root": "projects/name-semantics-qg210-annotation-nested-class-scope/source",
+      "oracle": "projects/name-semantics-qg210-annotation-nested-class-scope/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-nested-class-scope/source/sample.py": "993bb0e32de67847978d8537273acbe20c3a101aea0d3880b7c6639228486980"
+      }
+    },
+    {
+      "case_id": "name-semantics-qg210-annotation-conditional-method-scope",
+      "root": "projects/name-semantics-qg210-annotation-conditional-method-scope/source",
+      "oracle": "projects/name-semantics-qg210-annotation-conditional-method-scope/expected.json",
+      "polarity": "TP",
+      "source_sha256": {
+        "projects/name-semantics-qg210-annotation-conditional-method-scope/source/sample.py": "0222a263c15fec315352a478393c281975a07546c2ffb732803e51bdd8619036"
+      }
+    },
+    {
+      "case_id": "functional-qg168-same-line-call-sites-positive",
+      "oracle": "projects/functional-qg168-same-line-call-sites-positive/expected.json",
+      "source_sha256": {
+        "projects/functional-qg168-same-line-call-sites-positive/baseline/sample.py": "1786ad4628dc17c5859d0028d78485bea209be9e90056339a15bc0d47b2aa13d",
+        "projects/functional-qg168-same-line-call-sites-positive/target/sample.py": "28800b63e3784d93cc886cdab07c388d21aa9ac3ee00937278f69540b0dd5a7a"
+      },
+      "baseline": "projects/functional-qg168-same-line-call-sites-positive/baseline",
+      "target": "projects/functional-qg168-same-line-call-sites-positive/target"
+    },
+    {
+      "case_id": "functional-qg168-same-line-call-sites-negative",
+      "oracle": "projects/functional-qg168-same-line-call-sites-negative/expected.json",
+      "source_sha256": {
+        "projects/functional-qg168-same-line-call-sites-negative/baseline/sample.py": "1786ad4628dc17c5859d0028d78485bea209be9e90056339a15bc0d47b2aa13d",
+        "projects/functional-qg168-same-line-call-sites-negative/target/sample.py": "60054e3bdc00242315e7fbc64ba81787292a2c71623b5d36ec123cc21a3e0406"
+      },
+      "baseline": "projects/functional-qg168-same-line-call-sites-negative/baseline",
+      "target": "projects/functional-qg168-same-line-call-sites-negative/target"
+    },
+    {
+      "case_id": "native-qg003-qualified-required",
+      "root": "projects/native-qg003-qualified-required/source",
+      "oracle": "projects/native-qg003-qualified-required/expected.json",
+      "source_sha256": {
+        "projects/native-qg003-qualified-required/source/schema.py": "6be093983d9954431d820d0a5a09fbda991af7bffa7489386fdd4dfad868b0df",
+        "projects/native-qg003-qualified-required/source/consumer.py": "3123bb1872644c809286f03f18cdd652874f2d3ec03df7c641bc59fe95ae1f05"
+      }
+    },
+    {
+      "case_id": "native-qg004-qualified-required",
+      "root": "projects/native-qg004-qualified-required/source",
+      "oracle": "projects/native-qg004-qualified-required/expected.json",
+      "source_sha256": {
+        "projects/native-qg004-qualified-required/source/schema.py": "6be093983d9954431d820d0a5a09fbda991af7bffa7489386fdd4dfad868b0df",
+        "projects/native-qg004-qualified-required/source/consumer.py": "3a47af4d002c30166a1f377f288ca994c3682371868f6ef908151eb91ecbd87f"
+      }
+    },
+    {
+      "case_id": "native-qg003-004-qualified-optional",
+      "root": "projects/native-qg003-004-qualified-optional/source",
+      "oracle": "projects/native-qg003-004-qualified-optional/expected.json",
+      "source_sha256": {
+        "projects/native-qg003-004-qualified-optional/source/schema.py": "6be093983d9954431d820d0a5a09fbda991af7bffa7489386fdd4dfad868b0df",
+        "projects/native-qg003-004-qualified-optional/source/consumer.py": "3f743a9175305049747399a71881cbb7a6830d8dc9f9a4709370a708ef7f80fa"
+      }
+    },
+    {
+      "case_id": "native-qg003-004-distinct-schema",
+      "root": "projects/native-qg003-004-distinct-schema/source",
+      "oracle": "projects/native-qg003-004-distinct-schema/expected.json",
+      "source_sha256": {
+        "projects/native-qg003-004-distinct-schema/source/schema.py": "6be093983d9954431d820d0a5a09fbda991af7bffa7489386fdd4dfad868b0df",
+        "projects/native-qg003-004-distinct-schema/source/other.py": "17a9930e745b71e27a30f2d456238a9705bbf19b8bacbdbc59681e56651af308",
+        "projects/native-qg003-004-distinct-schema/source/consumer.py": "463a396c91b8eaafd94acb8c63d57f5ca91f26dc6b892f331b9260e8e7d9d856"
+      }
+    },
+    {
+      "case_id": "mapping-qg003-004-own-get-override",
+      "root": "projects/mapping-qg003-004-own-get-override/source",
+      "oracle": "projects/mapping-qg003-004-own-get-override/expected.json",
+      "source_sha256": {
+        "projects/mapping-qg003-004-own-get-override/source/sample.py": "2089f69e7ad82d2c0cf75e1fea2ae2881b6d84639b1056433417b7f35aa5f04e"
+      }
+    },
+    {
+      "case_id": "mapping-qg003-004-inherited-get",
+      "root": "projects/mapping-qg003-004-inherited-get/source",
+      "oracle": "projects/mapping-qg003-004-inherited-get/expected.json",
+      "source_sha256": {
+        "projects/mapping-qg003-004-inherited-get/source/sample.py": "6a0bc89b896a2d05b7846fb77d62c64565ab9b7a33f58b0f3bbaf126aa2741a4"
+      }
+    }
+  ]
+}

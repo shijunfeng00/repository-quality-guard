@@ -38,6 +38,21 @@ def dotted_name(node: ast.AST) -> str:
     return ".".join(reversed(parts))
 
 
+def inheritance_base_name(node: ast.AST) -> str:
+    """Extract a declared base identity, omitting type parameters.
+
+    Resolve only lexical Name/Attribute bases. Dynamic expressions stay unknown.
+
+    Args:
+        node: AST expression used as a class inheritance base.
+
+    Returns:
+        The dotted lexical identity, or an empty string when it is unresolved.
+    """
+    value = node.value if isinstance(node, ast.Subscript) else node
+    return dotted_name(value)
+
+
 def decorator_leaf(name: str) -> str:
     """Return the normalized leaf name of one resolved decorator.
 

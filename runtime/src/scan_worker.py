@@ -11,11 +11,11 @@ import sys
 import threading
 import time
 import traceback
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import cli
-from .process_lifecycle import terminate_isolated_process_tree
+from .process_lifecycle import install_isolated_parent_death_guard
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +53,7 @@ class _Status:
     error_type: str = ""
     message: str = ""
     traceback_tail: str = ""
+    phase_seconds: dict[str, float] = field(default_factory=dict)
 
 
 def _write_status(path: Path, status: _Status) -> None:
@@ -99,10 +100,14 @@ def main(argv: list[str] | None = None) -> int:
     options = build_parser().parse_args(argv)
     if not options.status or not options.parent_pid:
         raise RuntimeError("scan worker 缺少父进程状态通道，不允许独立启动。")
-    faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+    parent_pid = install_isolated_parent_death_guard()
+    if parent_pid != options.parent_pid:
+        raise RuntimeError("scan worker 父进程身份与启动参数不一致。")
     started = time.perf_counter()
     status = Path(options.status)
-    phase = ["scan_target"]
+    phase = ["resolve_target"]
+    phase_started = started
+    phase_seconds: dict[str, float] = {}
     stopped = threading.Event()
 
     def heartbeat() -> None:
@@ -111,34 +116,65 @@ def main(argv: list[str] | None = None) -> int:
         Returns:
             None after the terminal status stops the heartbeat loop.
         """
+        # Capture frames from the existing Python heartbeat while it owns the
+        # GIL. An asynchronous watchdog crashed inside CPython dump_frame
+        # during a normal self-audit while other threads were changing frames.
+        next_dump = started + 60
         while not stopped.wait(5):
-            if os.getppid() != options.parent_pid:
-                terminate_isolated_process_tree()
+            now = time.perf_counter()
             _write_status(
                 status,
-                _Status("RUNNING", phase[0], round(time.perf_counter() - started, 1)),
+                _Status("RUNNING", phase[0], round(now - started, 1)),
             )
+            if now >= next_dump:
+                faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+                next_dump = now + 60
+
+    def advance(next_phase: str) -> None:
+        """记录刚完成的扫描阶段耗时。
+
+        切换 worker 心跳状态，使后续诊断定位到新的扫描阶段。
+
+        Args:
+            next_phase: 即将开始的扫描阶段名称。
+
+        Returns:
+            None；阶段耗时保存在当前 worker 的状态中。
+        """
+        nonlocal phase_started
+        now = time.perf_counter()
+        phase_seconds[phase[0]] = round(now - phase_started, 3)
+        phase_started = now
+        phase[0] = next_phase
 
     _write_status(status, _Status("RUNNING", phase[0], 0))
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
     try:
-        _target, report, _interface = cli.scan_target(_legacy_args(options))
+        _target, report, _interface = cli.scan_target(
+            _legacy_args(options), progress=advance
+        )
         revision = (
             report.baseline.revision
             if report.baseline is not None
             else options.diff_base
         )
-        phase[0] = "serialize_result"
+        advance("serialize_result")
         output = Path(options.output)
         with output.open("wb") as stream:
             pickle.dump((report, revision), stream, protocol=pickle.HIGHEST_PROTOCOL)
             stream.flush()
             os.fsync(stream.fileno())
         elapsed = time.perf_counter() - started
+        phase_seconds[phase[0]] = round(time.perf_counter() - phase_started, 3)
         stopped.set()
         thread.join(timeout=1)
-        _write_status(status, _Status("SUCCEEDED", phase[0], round(elapsed, 1)))
+        _write_status(
+            status,
+            _Status(
+                "SUCCEEDED", phase[0], round(elapsed, 1), phase_seconds=phase_seconds
+            ),
+        )
         sys.stderr.write(
             f"Quality Guard scan DONE wall={elapsed:.3f}s findings={len(report.findings)}\n"
         )

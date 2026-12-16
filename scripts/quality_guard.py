@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "2d4972966886d3ebeec0e562b19e73ba279e4c30cdb104ea86867c62949f2358"
+    seal = "d6f23f46d098d1256a4e0f304abc33fb5216945af22ac1f45743690c730a171d"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     from runtime.src import workflow

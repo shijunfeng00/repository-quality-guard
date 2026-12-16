@@ -56,10 +56,19 @@ function installSource(argv) {
   if (!directory || directory.startsWith('--')) throw new Error('missing source directory');
   const { values } = require('node:util').parseArgs({
     args: options,
-    options: { destination: { type: 'string', multiple: true }, python: { type: 'string', multiple: true }, profile: { type: 'string', multiple: true } },
+    options: {
+      destination: { type: 'string', multiple: true },
+      python: { type: 'string', multiple: true },
+      profile: { type: 'string', multiple: true },
+      build_type: { type: 'string', multiple: true },
+    },
   });
   for (const [name, items] of Object.entries(values)) {
     if (items.length !== 1 || !items[0]) throw new Error('expected one value for --' + name);
+  }
+  const build = values.build_type?.[0];
+  if (build && !['fat-lto', 'thin-lto', 'debug'].includes(build)) {
+    throw new Error('expected --build_type=fat-lto|thin-lto|debug');
   }
   const profile = values.profile?.[0];
   const python = values.python?.[0] || (process.platform === 'win32' ? 'python' : 'python3');
@@ -79,7 +88,9 @@ function installSource(argv) {
       if (clone.status !== 0) return clone.status ?? 1;
     }
     const installer = path.join(root, 'scripts', 'install_source.py');
-    const result = spawnSync(python, [installer], { stdio: 'inherit' });
+    const installArgs = [installer];
+    if (build) installArgs.push('--build_type=' + build);
+    const result = spawnSync(python, installArgs, { stdio: 'inherit' });
     if (result.error) throw result.error;
     if (result.status !== 0 || !destination) return result.status ?? 1;
     const command = [path.join(root, 'runtime', 'deploy.py'), root, destination];
@@ -95,7 +106,7 @@ function installSource(argv) {
 async function main(argv) {
   if (argv[0] === '--source' || argv[0] === '--github') return installSource(argv);
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('rqg-bootstrap (--github <destination> | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--profile NAME_OR_DIR]\n' +
+    console.log('rqg-bootstrap (--github <destination> | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--build_type=fat-lto|thin-lto|debug] [--profile NAME_OR_DIR]\n' +
       'rqg-bootstrap --bundle DIR --destination DIR --manifest-sha256 HEX ' +
       '(--release-url URL | --asset-root DIR --manifest FILE) [--profile NAME_OR_DIR] [--python PATH]');
     return 0;

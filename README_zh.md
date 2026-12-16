@@ -218,10 +218,12 @@ python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 
 **项目审计 Profile**。在 npx 命令或本地 deploy.py 命令末尾追加 `--profile qg-example-profile`（内置示例）或 `--profile ./my-profile`（含 profile.json 的可信目录，可含可执行扩展）。省略时按项目目录名精确匹配，未匹配则使用通用策略。部署会替换目标技能、封存所选策略，并在项目根目录缺少 AGENTS.md 时创建它。
 
-安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Thin LTO，兼容的 Graph 会复用。首次编译可能需要数十分钟。首次安装可在 npx 命令前加 `CARGO_PROFILE_RELEASE_LTO=fat`。已有 Graph 时先取消 `RQG_GRAPH_CLI` 覆盖，再用本地源码强制重建。
+安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Fat LTO，首次编译可能需要数十分钟或更久。省略构建参数时会复用兼容的 Graph。在 npx 或 install_source.py 命令后显式指定 `--build_type=fat-lto`、`--build_type=thin-lto` 或 `--build_type=debug` 会强制重建。已有 `RQG_GRAPH_CLI` 覆盖时先取消它，确保后续使用新二进制。
+
+例如，同时选择项目审计策略和 Thin LTO。
 
 ```sh
-CARGO_PROFILE_RELEASE_LTO=fat python "$RQG/scripts/install_source.py" --rebuild-graph
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
 ```
 
 **验证安装**。在目标项目根目录运行。

@@ -40,12 +40,13 @@ def existing_graph(binary):
     return None
 
 
-def ensure_graph(rebuild, *, debug=False):
+def ensure_graph(rebuild, *, build_type=None):
     """只在缺少原生 CLI 或显式要求时使用 Cargo 构建。"""
     binary = (
         Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
     )
-    if not (rebuild or debug):
+    debug = build_type == "debug"
+    if not (rebuild or build_type):
         existing = existing_graph(binary)
         if existing:
             print(f"复用 Graph {existing}")
@@ -62,6 +63,8 @@ def ensure_graph(rebuild, *, debug=False):
         )
         env = dict(os.environ)
         env.setdefault("CARGO_TARGET_DIR", output)
+        if build_type and not debug:
+            env["CARGO_PROFILE_RELEASE_LTO"] = build_type.removesuffix("-lto")
         subprocess.run(
             [
                 "cargo",
@@ -102,7 +105,11 @@ def main():
         "--rebuild-graph", action="store_true", help="强制重建当前源码的 Graph"
     )
     group.add_argument(
-        "--debug-graph", action="store_true", help="用开发配置强制重建 Graph，默认构建使用 Release + Thin LTO"
+        "--debug-graph", action="store_true", help="用开发配置强制重建 Graph，默认构建使用 Release + Fat LTO"
+    )
+    group.add_argument(
+        "--build_type", choices=("fat-lto", "thin-lto", "debug"),
+        help="显式指定 Graph 编译方式并强制重建，默认新构建使用 fat-lto",
     )
     args = parser.parse_args()
     if sys.prefix == sys.base_prefix:
@@ -116,7 +123,7 @@ def main():
         check=True,
     )
     if not args.skip_graph:
-        ensure_graph(args.rebuild_graph, debug=args.debug_graph)
+        ensure_graph(args.rebuild_graph, build_type="debug" if args.debug_graph else args.build_type)
 
 
 if __name__ == "__main__":

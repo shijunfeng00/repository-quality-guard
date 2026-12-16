@@ -36,7 +36,7 @@ brokk-bifrost-rust-analysis = { path = "crates/bifrost-rust-analysis", version =
 debug = "line-tables-only"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 strip = "symbols"
 
 [profile.measure]

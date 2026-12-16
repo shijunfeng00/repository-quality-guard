@@ -218,10 +218,12 @@ python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 
 **Project audit Profile**. Append `--profile qg-example-profile` (bundled example) or `--profile ./my-profile` (trusted directory with profile.json and optional executable extensions) to npx or deploy.py. By default, the project directory name selects an exact match, falling back to generic policy. Deployment replaces the skill, seals the selected policy and creates AGENTS.md at the project root if missing.
 
-The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Thin LTO. Compatible Graph binaries are reused. The first build can take tens of minutes. Prefix npx with `CARGO_PROFILE_RELEASE_LTO=fat` for a fresh Fat LTO build. For an existing Graph, unset any `RQG_GRAPH_CLI` override and rebuild from local source.
+The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Fat LTO by default. The first build can take tens of minutes or longer. A compatible Graph is reused if no build option is supplied. Append `--build_type=fat-lto`, `--build_type=thin-lto` or `--build_type=debug` to npx or install_source.py to force a rebuild. Unset any `RQG_GRAPH_CLI` override first to use the new binary.
+
+To select an audit Profile and Thin LTO together, run the following command.
 
 ```sh
-CARGO_PROFILE_RELEASE_LTO=fat python "$RQG/scripts/install_source.py" --rebuild-graph
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
 ```
 
 **Verify the installation** from the target project root.

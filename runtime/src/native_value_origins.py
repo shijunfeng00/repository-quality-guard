@@ -8,7 +8,7 @@ from collections import defaultdict
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
-from .config import graph_runtime_identity
+from .config import graph_available, graph_runtime_identity
 from .evidence_lookup import graph_session, query_graph
 from .native_audit import native_query_root
 
@@ -28,7 +28,7 @@ class NativeScalarOrigins:
     def _load(self, path: str) -> dict[ast.expr, tuple[ast.expr, dict]]:
         """从同源原生回执中提取唯一源位置匹配的读取与来源表达式。"""
         unit = self.snapshot.units[path]
-        if unit.tree is None or graph_runtime_identity() == "UNAVAILABLE":
+        if unit.tree is None or not graph_available():
             return {}
         raw = unit.source.encode()
         digest = hashlib.sha256(raw).hexdigest()

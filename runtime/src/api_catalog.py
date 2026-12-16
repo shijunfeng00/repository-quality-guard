@@ -25,7 +25,7 @@ from .analysis_snapshot import (
 )
 from .config import (
     GuardConfig,
-    graph_runtime_identity,
+    graph_cache_key,
     is_test_path,
     is_tool_generated_path,
     private_cache_directory,
@@ -1065,8 +1065,8 @@ def _refresh_catalog(
     cached_records: list[_ApiRecord] = []
     cached_states: dict[str, _FileState] = {}
     file_coverage: dict[str, dict[str, str]] = {}
-    runtime_sha256 = graph_runtime_identity()
-    if runtime_sha256 == "UNAVAILABLE":
+    runtime_key = graph_cache_key()
+    if runtime_key == "UNAVAILABLE":
         raise RuntimeError("缺少 rqg-graph Runtime，不能生成原生 API Catalog")
     prior_input_digest = None
     prior_syntax = {}
@@ -1076,7 +1076,7 @@ def _refresh_catalog(
         if payload["schema"] != _API_SCHEMA:
             raise ValueError(f"API catalog schema 不匹配: {payload['schema']}")
         cache_available = (
-            payload.get("graph_runtime_sha256") == runtime_sha256
+            payload.get("graph_cache_key") == runtime_key
             and payload.get("root") == str(root)
             and "input_digest" in payload
         )
@@ -1140,7 +1140,7 @@ def _refresh_catalog(
             states,
             file_coverage,
             {
-                "graph_runtime_sha256": runtime_sha256,
+                "graph_cache_key": runtime_key,
                 "root": str(root),
                 "input_digest": input_digest,
             },

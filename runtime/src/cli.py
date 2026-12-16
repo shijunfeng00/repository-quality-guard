@@ -41,7 +41,7 @@ from .architecture_diff import compare_git_architecture
 from .call_chain_rules import single_use_chain_findings
 from .config import (
     GuardConfig,
-    graph_runtime_identity,
+    graph_available,
     is_test_path,
     runtime_cache_root,
 )
@@ -239,7 +239,7 @@ def _apply_focus(report: ScanReport, target: AuditTarget) -> ScanReport:
         else target.notes
     )
     report.scope_notes = tuple(dict.fromkeys((*report.scope_notes, *target_notes)))
-    if graph_runtime_identity() == "UNAVAILABLE":
+    if not graph_available():
         report.scope_notes = (
             *report.scope_notes,
             "Native Graph CLI 不可用：原生关系与数据流证据为 UNKNOWN；保留既有源码规则结果，不代表原生覆盖完整。",

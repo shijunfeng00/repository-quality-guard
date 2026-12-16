@@ -76,6 +76,24 @@ def get_graph_cli_executable() -> str:
     return "rqg-graph"
 
 
+def graph_available() -> bool:
+    """只检查原生入口是否存在，不为能力探测读取二进制。"""
+    return shutil.which(get_graph_cli_executable()) is not None
+
+
+def graph_cache_key() -> str:
+    """仅用于派生缓存失效。正式来源凭证仍使用实际文件摘要。"""
+    executable = shutil.which(get_graph_cli_executable())
+    if executable is None:
+        return "UNAVAILABLE"
+    path = Path(executable).resolve(strict=True)
+    stat = path.stat()
+    if os.name != "posix" or not stat.st_ino:
+        return graph_runtime_identity()
+    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    return repr((str(path), identity))
+
+
 @lru_cache(maxsize=4)
 def _graph_binary_digest(path: str, identity: tuple[int, ...]) -> str:
     """Hash a resolved Graph binary once per immutable file identity."""

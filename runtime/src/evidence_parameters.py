@@ -15,7 +15,7 @@ from .local_material import unpack_findings
 from .relation_partitions import RelationPartitions
 from .relation_graph import RepositoryRelationGraph, _MAX_PATH_DEPTH
 from .model import Finding
-from .config import graph_runtime_identity
+from .config import graph_cache_key
 from .policy_common import all_parameters, direct_body_nodes
 from .signature_rules import (
     bound_parameter_none_domains,
@@ -603,7 +603,7 @@ def local_default_contract_findings(
         "local-parameter-contracts",
         extra_identity=(
             repr(sorted(graph.snapshot.selection_policy.items())),
-            graph_runtime_identity(),
+            graph_cache_key(),
             repr(sorted(graph.snapshot.native_project_configs.items())),
         ),
         extra_owners=(

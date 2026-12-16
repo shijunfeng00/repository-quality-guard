@@ -22,6 +22,7 @@ from typing import Any
 from . import cli
 from .config import (
     GuardConfig,
+    graph_available,
     graph_runtime_identity,
     is_tool_generated_path,
     private_cache_directory,
@@ -551,7 +552,7 @@ def scan_target_cached(
     if (
         not target.git_enabled
         or args.mode != "normal"
-        or graph_runtime_identity() == "UNAVAILABLE"
+        or not graph_available()
     ):
         report, revision = _run_worker(args, target)
         return target, report, report.interface_diff, revision, "BYPASS"

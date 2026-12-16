@@ -1149,6 +1149,29 @@ def query_graph(
         )
         language = None
 
+    result = _decode_graph(
+        document, operation, parameter_ports, file, language, local_origins
+    )
+    if (
+        cacheable
+        and not result.query_failed
+        and not result.provider_run.get("semantic_model_sha256")
+    ):
+        image.answers[query_key] = result
+        if len(image.answers) > 64:
+            image.answers.popitem(last=False)
+    return result
+
+
+def _decode_graph(
+    document,
+    operation,
+    parameter_ports=False,
+    file=None,
+    language=None,
+    local_origins=False,
+):
+    """Validate live, batched and stored Graph documents identically."""
     schema = {
         "flow-state": "rqg.graph.flow_state.v1",
         "async-usage": "rqg.graph.async-usage.v1",
@@ -1328,14 +1351,6 @@ def query_graph(
         else None,
     )
 
-    if (
-        cacheable
-        and not result.query_failed
-        and not provider.get("semantic_model_sha256")
-    ):
-        image.answers[query_key] = result
-        if len(image.answers) > 64:
-            image.answers.popitem(last=False)
     return result
 
 
@@ -1695,6 +1710,134 @@ def _source_excerpt(
     ], True
 
 
+_TRACE_CACHE = contextvars.ContextVar("trace_cache", default=None)
+
+
+@contextmanager
+def _trace_session(root):
+    """Enable cross-process reuse exclusively for interactive native evidence."""
+    from .trace_cache import TraceCache, trace_identity
+
+    def generation():
+        reply = _read_graph_document(root, "snapshot-key", ["snapshot-key"], None)
+        if reply.get("schema") != "rqg.graph.snapshot_key.v1" or not reply.get(
+            "sha256"
+        ):
+            raise ValueError("Graph 快照身份无效")
+        if not reply["reusable"]:
+            return None
+        try:
+            return trace_identity(root, reply["sha256"], reply["configuration"])
+        except (OSError, RuntimeError):
+            return None
+
+    with graph_session(root):
+        if (
+            _ACTIVE_GRAPH_SESSION.get() is None
+            or CURRENT_IMAGE.get() is not None
+            or os.environ.get("RQG_QUERY_CACHE") == "0"
+        ):
+            yield
+            return
+        identity = generation()
+        cache = TraceCache(root, identity) if identity else None
+        token = _TRACE_CACHE.set(cache)
+        try:
+            yield
+            if identity and identity != generation():
+                raise RuntimeError("Graph 查询期间输入身份变化，请重试")
+        finally:
+            _TRACE_CACHE.reset(token)
+    if cache is not None:
+        cache.commit()
+
+
+def _trace_declarations(root):
+    cache = _TRACE_CACHE.get()
+    if cache is None:
+        return query_graph(root, "declarations")
+    doc = cache.load("declarations")
+    if doc is None:
+        doc = _read_graph_document(root, "declarations", ["declarations"], None)
+        result = _decode_graph(doc, "declarations")
+        _stage_trace(cache, "declarations", doc, result)
+        return result
+    return _decode_graph(doc, "declarations")
+
+
+def _stage_trace(cache, selector, doc, result):
+    if (
+        cache is not None
+        and not result.query_failed
+        and not doc.get("provider_panics")
+        and result.provider_run.get("sha256")
+        and not result.provider_run.get("semantic_model_sha256")
+        and result.snapshot.get("sha256")
+        and result.status in {"COMPLETE", "PARTIAL"}
+    ):
+        cache.stage(selector, doc)
+
+
+def _call_frontier(root, nodes, direction, snapshot):
+    """Batch only misses and restore original BFS order before consuming the budget."""
+    if _ACTIVE_GRAPH_SESSION.get() is None:
+        return (
+            query_graph(
+                root,
+                "calls",
+                target_id=node["declaration_id"],
+                file=node["source_path"],
+                direction=direction,
+            )
+            for node in nodes
+        )
+    cache = _TRACE_CACHE.get()
+    selectors = [
+        {"file": n["source_path"], "target_id": n["declaration_id"]} for n in nodes
+    ]
+    documents = [cache.load([direction, s]) if cache else None for s in selectors]
+    slots = [i for i, d in enumerate(documents) if d is None]
+    if slots:
+        missing = [selectors[i] for i in slots]
+        reply = _read_graph_document(
+            root, "calls-batch", ["calls-batch", direction, json.dumps(missing)], None
+        )
+        if (
+            reply.get("schema") != "rqg.graph.calls_batch.v1"
+            or reply.get("sha256") != snapshot
+        ):
+            raise RuntimeError("Graph 调用批次快照或协议不符")
+        for index, (slot, row) in enumerate(zip(slots, reply["items"], strict=True)):
+            if row.get("index") != index or any(
+                row.get(k) != v for k, v in selectors[slot].items()
+            ):
+                raise RuntimeError("Graph 调用批次返回顺序或目标不符")
+            documents[slot] = (
+                RuntimeError(row["error"]) if "error" in row else row["result"]
+            )
+    results = []
+    for selector, doc in zip(selectors, documents, strict=True):
+        if isinstance(doc, RuntimeError):
+            results.append(doc)
+            continue
+        result = _decode_graph(doc, "calls")
+        if (
+            result.snapshot.get("sha256") != snapshot
+            or doc["direction"] != direction
+            or len(doc["targets"]) != 1
+            or doc["targets"][0]["declaration_id"] != selector["target_id"]
+            or doc["targets"][0]["source_path"] != selector["file"]
+        ):
+            raise RuntimeError("Graph 调用项与声明不匹配")
+        results.append(result)
+    for slot in slots:
+        if not isinstance(results[slot], RuntimeError):
+            _stage_trace(
+                cache, [direction, selectors[slot]], documents[slot], results[slot]
+            )
+    return iter(results)
+
+
 def _native_call_edges(
     repository: Path,
     target: dict[str, object],
@@ -1720,19 +1863,23 @@ def _native_call_edges(
     truncated = False
     native_direction = "incoming" if direction == "callers" else "outgoing"
 
+    frontier_end = 0
     while cursor < len(pending) and len(selected) < budget:
         current, chain, level = pending[cursor]
         cursor += 1
         if level >= depth:
             continue
-        result = query_graph(
-            repository,
-            "calls",
-            target_id=str(current["declaration_id"]),
-            file=str(current["source_path"]),
-            direction=native_direction,
-            # 展示预算在选边时应用，保留原生分析独立的有界预算。
-        )
+        if cursor > frontier_end:
+            frontier_end = len(pending)
+            frontier = _call_frontier(
+                repository,
+                [item[0] for item in pending[cursor - 1 : frontier_end]],
+                native_direction,
+                snapshot_sha256,
+            )
+        result = next(frontier)
+        if isinstance(result, RuntimeError):
+            raise result
         if result.snapshot.get("sha256") != snapshot_sha256:
             raise RuntimeError("Graph 查询之间的 SourceSnapshot 身份发生变化")
         provider_runs.append(
@@ -2311,8 +2458,15 @@ def _render_native_evidence(
 ) -> tuple[str, int]:
     """保留原生 Evidence；未导出的 Python 局部参数使用独立源码证据领域。"""
     relative_file = _repository_file(repository, parsed.file)
-    with graph_session(repository):
-        declarations = query_graph(repository, "declarations")
+    trace = (
+        parsed.variable is None
+        and parsed.to is None
+        and not parsed.references
+        and not parsed.contract_evidence
+    )
+    session = _trace_session if trace else graph_session
+    with session(repository):
+        declarations = _trace_declarations(repository)
         if declarations.query_failed:
             raise RuntimeError("Graph declarations 查询失败")
         snapshot_sha256 = declarations.snapshot.get("sha256")

@@ -121,7 +121,7 @@ struct Arguments {
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins] | --parameter-ports] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
+    "Usage:\n  rqg-graph session --repo PATH (JSONL argv: calls-batch incoming|outgoing JSON-array-of-{target_id,file} or snapshot-key)\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins] | --parameter-ports] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
 }
 
 fn next_value(
@@ -1041,6 +1041,15 @@ fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
     Ok(document)
 }
 
+/// External packs require the workspace owner's full activation and validation.
+fn plain_source_session(root: &std::path::Path) -> Result<bool, Box<dyn Error>> {
+    if SESSION_IMAGE.with(|slot| slot.borrow().is_some()) {
+        return Ok(false);
+    }
+    let (config, catalog) = rqg_graph::workspace::installed_python_model_inputs(root)?;
+    Ok(config.is_none() && !catalog.try_exists()?)
+}
+
 /// Keep a single Bifrost workspace alive for the complete stdin JSONL session.
 /// Existing six one-shot commands and their JSON schemas remain unchanged.
 fn run_session() -> Result<(), Box<dyn Error>> {
@@ -1100,7 +1109,19 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             // Session-only confirmation runs the same source and model checks
             // without projecting every declaration a second time.
             let confirm = argv.len() == 1 && argv[0] == "verify-snapshot";
-            if confirm {
+            let snapshot_key = argv.len() == 1 && argv[0] == "snapshot-key";
+            let batch = if argv.first().is_some_and(|arg| arg == "calls-batch") {
+                if argv.len() != 3 {
+                    return Err("calls-batch requires direction and JSON selectors".into());
+                }
+                let direction = calls_cli::Direction::parse(argv[1].to_str().ok_or("invalid direction")?)?;
+                let items = serde_json::from_str(argv[2].to_str().ok_or("invalid targets")?)?;
+                Some((direction, items))
+            } else {
+                None
+            };
+            if confirm || snapshot_key || batch.is_some() {
+                argv.truncate(1);
                 argv[0] = OsString::from("declarations");
             }
             argv.push(OsString::from("--repo"));
@@ -1126,18 +1147,37 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                 }
                 return Err("source snapshot changed: restart the Graph session".into());
             };
+            if snapshot_key {
+                return Ok(json!({
+                    "schema":"rqg.graph.snapshot_key.v1",
+                    "sha256":current.sha256,
+                    "configuration": format!("{:#?}", AnalyzerConfig::default()),
+                    "reusable":plain_source_session(&repository)?,
+                }));
+            }
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
-            let document = if confirm {
+            let document = if let Some((direction, items)) = batch {
+                clear_provider_panic_diagnostics();
+                calls_cli::batch(repository.clone(), direction, items)?
+            } else if confirm {
                 let project = Arc::new(FilesystemProject::new(repository.clone())?);
                 let snapshot = source_snapshot_for_query(project.as_ref())?;
                 let config = AnalyzerConfig::default();
-                let workspace = open_workspace_with_progress(project.clone(), config.clone())?;
                 let run = ProviderRun::capture(
                     project.as_ref(), &config, query_store(&repository),
                     "verify-snapshot", QueryBudget::default(), QueryTermination::Complete,
                     None, None,
-                ).with_semantic_models(&workspace);
+                );
+                // A cache-only trace has no active workspace. The native source
+                // verification above still covers membership and current bytes.
+                let run = if SESSION_WORKSPACE.with(|slot| slot.borrow().is_none())
+                    && plain_source_session(&repository)? {
+                    run
+                } else {
+                    let workspace = open_workspace_with_progress(project, config)?;
+                    run.with_semantic_models(&workspace)
+                };
                 json!({"schema":"rqg.graph.snapshot_check.v1",
                        "sha256":snapshot.sha256, "provider_run":run})
             } else {

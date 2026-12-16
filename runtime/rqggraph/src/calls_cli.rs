@@ -13,9 +13,7 @@ use brokk_bifrost_core::analyzer::usages::model::{UsageProof, UsageProofAuthorit
 use brokk_bifrost_core::cancellation::CancellationToken;
 use rqg_graph::call_semantics::call_return_projection;
 use rqg_graph::provenance::{ProviderRun, QueryBudget, QueryTermination};
-use rqg_graph::{
-    AnalyzerConfig, FactsAdapter, FilesystemProject, bind_call_sites_with_evidence,
-};
+use rqg_graph::{AnalyzerConfig, FactsAdapter, FilesystemProject, bind_call_sites_with_evidence};
 use serde_json::{Value, json};
 
 use crate::entry_coverage::{EntryEvidence, entry_references};
@@ -46,6 +44,7 @@ impl Direction {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Arguments {
     pub repository: PathBuf,
     pub direction: Direction,
@@ -274,6 +273,37 @@ fn query_termination(
 }
 
 pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
+    execute(arguments, None)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selector {
+    target_id: String,
+    file: PathBuf,
+}
+
+/// Resolve the ordered frontier in one workspace. Failures keep their input slot.
+pub(crate) fn batch(
+    repository: PathBuf,
+    direction: Direction,
+    items: Vec<Selector>,
+) -> Result<Value, Box<dyn Error>> {
+    execute(
+        Arguments {
+            repository,
+            direction,
+            target_id: None,
+            target_fqn: None,
+            file: None,
+            max_files: crate::DEFAULT_MAX_FILES,
+            max_sites: crate::DEFAULT_MAX_USAGES,
+        },
+        Some(items),
+    )
+}
+
+fn execute(arguments: Arguments, batch: Option<Vec<Selector>>) -> Result<Value, Box<dyn Error>> {
     if let Some(file) = arguments.file.as_deref() {
         validate_relative_path(file)?;
     }
@@ -285,7 +315,7 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
     let workspace = open_workspace_with_progress(Arc::clone(&project), AnalyzerConfig::default())?;
     let analyzer = workspace.analyzer();
     let adapter = FactsAdapter::new(analyzer);
-    let targets = resolve_target(&adapter, analyzer, &files, &arguments)?;
+    let resolve = |request: &Arguments| resolve_target(&adapter, analyzer, &files, request);
     let source_snapshot = crate::source_snapshot_for_query(project.as_ref())?;
     let source_hashes = source_snapshot
         .files
@@ -293,19 +323,18 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
         .map(|file| (file.path.clone(), file.sha256.clone()))
         .collect::<BTreeMap<_, _>>();
 
-    let mut results = Vec::with_capacity(targets.len());
-    for target in &targets {
-        let result = catch_unwind(AssertUnwindSafe(|| match arguments.direction {
-            Direction::Incoming => {
-                adapter.incoming_calls(target, arguments.max_files, arguments.max_sites)
-            }
-            Direction::Outgoing => adapter.outgoing_calls(target, arguments.max_sites),
-        }));
-        match result {
-            Ok(result) => results.push((target, result)),
-            Err(_) => results.push((
-                target,
-                CallRelationResult {
+    let serial = |targets: &[brokk_bifrost_core::analyzer::CodeUnit]| {
+        let mut results = Vec::with_capacity(targets.len());
+        for target in targets {
+            let result = catch_unwind(AssertUnwindSafe(|| match arguments.direction {
+                Direction::Incoming => {
+                    adapter.incoming_calls(target, arguments.max_files, arguments.max_sites)
+                }
+                Direction::Outgoing => adapter.outgoing_calls(target, arguments.max_sites),
+            }));
+            match result {
+                Ok(result) => results.push(result),
+                Err(_) => results.push(CallRelationResult {
                     diagnostics: vec![CallRelationDiagnostic::analysis_failed(
                         format!(
                             "Bifrost call relation provider panicked for {}",
@@ -315,12 +344,13 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
                         "provider_panic".to_owned(),
                     )],
                     ..CallRelationResult::default()
-                },
-            )),
+                }),
+            }
         }
-    }
 
-    let relation_panics = crate::provider_panic_diagnostics();
+        results
+    };
+
     let unsupported_files = files
         .iter()
         .filter(|file| !analyzer.is_analyzed(file))
@@ -330,341 +360,410 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
         || files.iter().any(|file| {
             analyzer.is_analyzed(file) && adapter.parse_completeness(file).label() == "partial"
         });
-    let mut budget = BTreeMap::new();
-    if arguments.direction == Direction::Incoming {
-        budget.insert("max_files".to_owned(), arguments.max_files as u64);
-    } else {
-        budget.insert("max_files".to_owned(), 1);
-    }
-    budget.insert("max_sites".to_owned(), arguments.max_sites as u64);
+    let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],
+                  facts: Vec<CallRelationResult>|
+     -> Result<Value, Box<dyn Error>> {
+        let mut results: Vec<_> = targets.iter().zip(facts).collect();
+        let relation_panics = crate::provider_panic_diagnostics();
+        let mut budget = BTreeMap::new();
+        if arguments.direction == Direction::Incoming {
+            budget.insert("max_files".to_owned(), arguments.max_files as u64);
+        } else {
+            budget.insert("max_files".to_owned(), 1);
+        }
+        budget.insert("max_sites".to_owned(), arguments.max_sites as u64);
 
-    let mut target_rows = Vec::with_capacity(targets.len());
-    let mut target_coverage = Vec::with_capacity(targets.len());
-    let mut entry_coverage = Vec::with_capacity(targets.len());
-    let mut return_sources = Vec::new();
-    let mut call_rows = Vec::new();
-    let mut external_terminal_rows = Vec::new();
-    let mut diagnostic_rows = Vec::new();
-    let mut complete_results = 0usize;
-    let mut partial_results = 0usize;
-    let mut truncated_results = 0usize;
-    let mut cancelled_results = 0usize;
-    let mut proven_sites = 0usize;
-    let mut unproven_sites = 0usize;
-    let mut scanned_files = 0usize;
-    let mut scanned_source_bytes = 0usize;
-    let mut examined_candidates = 0usize;
-    let mut caller_inventory_complete = 0usize;
-    let mut caller_inventory_incomplete = 0usize;
-    let mut caller_inventory_unknown = 0usize;
-    let mut partial_reasons = std::collections::BTreeSet::new();
+        let mut target_rows = Vec::with_capacity(targets.len());
+        let mut target_coverage = Vec::with_capacity(targets.len());
+        let mut entry_coverage = Vec::with_capacity(targets.len());
+        let mut return_sources = Vec::new();
+        let mut call_rows = Vec::new();
+        let mut external_terminal_rows = Vec::new();
+        let mut diagnostic_rows = Vec::new();
+        let mut complete_results = 0usize;
+        let mut partial_results = 0usize;
+        let mut truncated_results = 0usize;
+        let mut cancelled_results = 0usize;
+        let mut proven_sites = 0usize;
+        let mut unproven_sites = 0usize;
+        let mut scanned_files = 0usize;
+        let mut scanned_source_bytes = 0usize;
+        let mut examined_candidates = 0usize;
+        let mut caller_inventory_complete = 0usize;
+        let mut caller_inventory_incomplete = 0usize;
+        let mut caller_inventory_unknown = 0usize;
+        let mut partial_reasons = std::collections::BTreeSet::new();
 
-    let entry_cancellation = CancellationToken::default();
-    let entries = EntryEvidence::new(&workspace, &source_snapshot, &entry_cancellation);
-    let mut entry_budget = SemanticBudget::default();
-    let mut entry_request = SemanticRequest::new(&mut entry_budget, &entry_cancellation);
-    for (target, result) in &mut results {
-        // Populate the existing formal binding fields before serialization.
-        // The same binder powers call_semantics witnesses; this keeps the
-        // native calls.v1 rows and semantic witnesses on one algorithm.
-        let binding_evidence = bind_call_sites_with_evidence(analyzer, &mut result.sites);
-        let (return_diagnostics, witnesses) = call_return_projection(&workspace, &result.sites);
-        for witness in witnesses {
-            let snapshot_match = source_hashes.get(&witness.caller_path) == Some(&witness.caller_sha256)
-                && source_hashes.get(&witness.callee_path) == Some(&witness.callee_sha256);
-            let mut row = serde_json::to_value(witness)?;
-            row["snapshot_match"] = json!(snapshot_match);
-            return_sources.push(row);
+        let entry_cancellation = CancellationToken::default();
+        let entries = EntryEvidence::new(&workspace, &source_snapshot, &entry_cancellation);
+        let mut entry_budget = SemanticBudget::default();
+        let mut entry_request = SemanticRequest::new(&mut entry_budget, &entry_cancellation);
+        for (target, result) in &mut results {
+            // Populate the existing formal binding fields before serialization.
+            // The same binder powers call_semantics witnesses; this keeps the
+            // native calls.v1 rows and semantic witnesses on one algorithm.
+            let binding_evidence = bind_call_sites_with_evidence(analyzer, &mut result.sites);
+            let (return_diagnostics, witnesses) = call_return_projection(&workspace, &result.sites);
+            for witness in witnesses {
+                let snapshot_match = source_hashes.get(&witness.caller_path)
+                    == Some(&witness.caller_sha256)
+                    && source_hashes.get(&witness.callee_path) == Some(&witness.callee_sha256);
+                let mut row = serde_json::to_value(witness)?;
+                row["snapshot_match"] = json!(snapshot_match);
+                return_sources.push(row);
+            }
+            // Return-source MAY/UNKNOWN stays in diagnostics without downgrading
+            // the call-relation query. Relation-path consumers reason over the
+            // call frontier, not the independent normal-return value-flow frontier.
+            let target_record = crate::declaration_record(target, analyzer);
+            target_rows.push(target_record);
+            let inventory = inventory_label(result, arguments.direction);
+            match inventory {
+                "complete" => caller_inventory_complete += 1,
+                "incomplete" => caller_inventory_incomplete += 1,
+                "unknown" => caller_inventory_unknown += 1,
+                _ => {}
+            }
+            if result.cancelled {
+                cancelled_results += 1;
+            }
+            if result.truncated {
+                truncated_results += 1;
+            }
+            let termination = query_termination(
+                result,
+                arguments.direction,
+                workspace_has_gaps,
+                !relation_panics.is_empty(),
+            );
+            let written_caller_complete = inventory == "complete"
+                && termination == QueryTermination::Complete
+                && result.proof_authority == UsageProofAuthority::Native;
+            let references = if arguments.direction == Direction::Incoming
+                && !written_caller_complete
+                && target.is_callable()
+            {
+                entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+            } else {
+                None
+            };
+            let (entry, _) = entries.coverage(
+                target,
+                inventory,
+                written_caller_complete,
+                references.as_ref(),
+                &mut entry_request,
+            );
+            entry_coverage.push(entry);
+            target_coverage.push(json!({
+                "target_id": target.declaration_id().to_string(),
+                "proof_authority": proof_authority_label(result.proof_authority),
+                "caller_inventory": inventory,
+                "termination": &termination,
+                "truncated": result.truncated,
+                "cancelled": result.cancelled,
+            }));
+            match termination {
+                QueryTermination::Complete => complete_results += 1,
+                QueryTermination::BudgetExhausted(reason) => {
+                    partial_results += 1;
+                    partial_reasons.insert(reason);
+                }
+                QueryTermination::Cancelled => partial_results += 1,
+                QueryTermination::Partial(reason) | QueryTermination::Failed(reason) => {
+                    partial_results += 1;
+                    partial_reasons.insert(reason);
+                }
+            }
+            scanned_files += result.work.scanned_files;
+            scanned_source_bytes += result.work.scanned_source_bytes;
+            examined_candidates += result.work.examined_candidates;
+            for (site, binding) in result.sites.iter().zip(&binding_evidence) {
+                match site.proof {
+                    UsageProof::Proven => proven_sites += 1,
+                    UsageProof::Unproven => unproven_sites += 1,
+                }
+                let path = site.file.rel_path().to_string_lossy().into_owned();
+                call_rows.push(call_site_record(
+                    site,
+                    source_hashes.get(&path).map(String::as_str),
+                    analyzer,
+                    result.proof_authority,
+                    binding,
+                ));
+            }
+            for (file, range) in &result.external_terminal_sites {
+                let path = file.rel_path().to_string_lossy().into_owned();
+                external_terminal_rows.push(json!({
+                    "source_path": path,
+                    "source_sha256": source_hashes.get(&path),
+                    "language": file.language().config_label(),
+                    "call_range": crate::source_range(range),
+                    "target_status": "external_terminal_without_workspace_declaration",
+                }));
+            }
+            diagnostic_rows.extend(result.diagnostics.iter().map(diagnostic_record));
+            diagnostic_rows.extend(return_diagnostics.into_iter().map(|diagnostic| {
+                serde_json::to_value(diagnostic)
+                    .expect("CallDiagnostic always serializes to the frozen schema")
+            }));
+            for (site, evidence) in result.sites.iter().zip(&binding_evidence) {
+                diagnostic_rows.extend(
+                    rqg_graph::call_binding_diagnostics(
+                        &site.file.rel_path().to_string_lossy(),
+                        &site.callee.fq_name(),
+                        site.range.into(),
+                        evidence,
+                    )
+                    .into_iter()
+                    .map(|diagnostic| {
+                        serde_json::to_value(diagnostic)
+                            .expect("CallDiagnostic always serializes to the frozen schema")
+                    }),
+                );
+            }
         }
-        // Return-source MAY/UNKNOWN stays in diagnostics without downgrading
-        // the call-relation query. Relation-path consumers reason over the
-        // call frontier, not the independent normal-return value-flow frontier.
-        let target_record = crate::declaration_record(target, analyzer);
-        target_rows.push(target_record);
-        let inventory = inventory_label(result, arguments.direction);
-        match inventory {
-            "complete" => caller_inventory_complete += 1,
-            "incomplete" => caller_inventory_incomplete += 1,
-            "unknown" => caller_inventory_unknown += 1,
-            _ => {}
-        }
-        if result.cancelled {
-            cancelled_results += 1;
-        }
-        if result.truncated {
-            truncated_results += 1;
-        }
-        let termination = query_termination(
-            result,
-            arguments.direction,
-            workspace_has_gaps,
-            !relation_panics.is_empty(),
-        );
-        let written_caller_complete = inventory == "complete"
-            && termination == QueryTermination::Complete
-            && result.proof_authority == UsageProofAuthority::Native;
-        let references = if arguments.direction == Direction::Incoming
-            && !written_caller_complete
-            && target.is_callable()
-        {
-            entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+
+        call_rows.sort_by(|left, right| {
+            left["source_path"]
+                .as_str()
+                .cmp(&right["source_path"].as_str())
+                .then_with(|| {
+                    left["call_range"]["start_byte"]
+                        .as_u64()
+                        .cmp(&right["call_range"]["start_byte"].as_u64())
+                })
+                .then_with(|| {
+                    left["caller"]["declaration_id"]
+                        .as_str()
+                        .cmp(&right["caller"]["declaration_id"].as_str())
+                })
+                .then_with(|| {
+                    left["callee"]["declaration_id"]
+                        .as_str()
+                        .cmp(&right["callee"]["declaration_id"].as_str())
+                })
+        });
+        external_terminal_rows.sort_by(|left, right| {
+            left["source_path"]
+                .as_str()
+                .cmp(&right["source_path"].as_str())
+                .then_with(|| {
+                    left["call_range"]["start_byte"]
+                        .as_u64()
+                        .cmp(&right["call_range"]["start_byte"].as_u64())
+                })
+        });
+        target_rows.sort_by(|left, right| {
+            left["source_path"]
+                .as_str()
+                .cmp(&right["source_path"].as_str())
+                .then_with(|| {
+                    left["declaration_id"]
+                        .as_str()
+                        .cmp(&right["declaration_id"].as_str())
+                })
+        });
+
+        // 已解析的唯一 caller 自带真实文件；FQN 查询无需额外文件开关。
+        let native_semantics: Option<Value> = if arguments.direction == Direction::Outgoing {
+            #[cfg(feature = "flow")]
+            {
+                Some(match targets {
+                    [target] => crate::native_semantics_cli::query_projection(
+                        &workspace,
+                        target.source(),
+                        &source_snapshot,
+                        Some((target, arguments.max_sites)),
+                    ),
+                    _ => json!({"outcome":"ambiguous_caller_declaration", "procedures":[]}),
+                })
+            }
+            #[cfg(not(feature = "flow"))]
+            return Err("outgoing calls requires the Graph 'flow' feature".into());
         } else {
             None
         };
-        let (entry, _) = entries.coverage(
-            target, inventory, written_caller_complete, references.as_ref(), &mut entry_request,
-        );
-        entry_coverage.push(entry);
-        target_coverage.push(json!({
-            "target_id": target.declaration_id().to_string(),
-            "proof_authority": proof_authority_label(result.proof_authority),
-            "caller_inventory": inventory,
-            "termination": &termination,
-            "truncated": result.truncated,
-            "cancelled": result.cancelled,
-        }));
-        match termination {
-            QueryTermination::Complete => complete_results += 1,
-            QueryTermination::BudgetExhausted(reason) => {
-                partial_results += 1;
-                partial_reasons.insert(reason);
-            }
-            QueryTermination::Cancelled => partial_results += 1,
-            QueryTermination::Partial(reason) | QueryTermination::Failed(reason) => {
-                partial_results += 1;
-                partial_reasons.insert(reason);
-            }
-        }
-        scanned_files += result.work.scanned_files;
-        scanned_source_bytes += result.work.scanned_source_bytes;
-        examined_candidates += result.work.examined_candidates;
-        for (site, binding) in result.sites.iter().zip(&binding_evidence) {
-            match site.proof {
-                UsageProof::Proven => proven_sites += 1,
-                UsageProof::Unproven => unproven_sites += 1,
-            }
-            let path = site.file.rel_path().to_string_lossy().into_owned();
-            call_rows.push(call_site_record(
-                site,
-                source_hashes.get(&path).map(String::as_str),
-                analyzer,
-                result.proof_authority,
-                binding,
-            ));
-        }
-        for (file, range) in &result.external_terminal_sites {
-            let path = file.rel_path().to_string_lossy().into_owned();
-            external_terminal_rows.push(json!({
-                "source_path": path,
-                "source_sha256": source_hashes.get(&path),
-                "language": file.language().config_label(),
-                "call_range": crate::source_range(range),
-                "target_status": "external_terminal_without_workspace_declaration",
-            }));
-        }
-        diagnostic_rows.extend(result.diagnostics.iter().map(diagnostic_record));
-        diagnostic_rows.extend(return_diagnostics.into_iter().map(|diagnostic| {
-            serde_json::to_value(diagnostic)
-                .expect("CallDiagnostic always serializes to the frozen schema")
-        }));
-        for (site, evidence) in result.sites.iter().zip(&binding_evidence) {
-            diagnostic_rows.extend(
-                rqg_graph::call_binding_diagnostics(
-                    &site.file.rel_path().to_string_lossy(),
-                    &site.callee.fq_name(),
-                    site.range.into(),
-                    evidence,
-                )
-                .into_iter()
-                .map(|diagnostic| {
-                    serde_json::to_value(diagnostic)
-                        .expect("CallDiagnostic always serializes to the frozen schema")
-                }),
-            );
-        }
-    }
-
-    call_rows.sort_by(|left, right| {
-        left["source_path"]
-            .as_str()
-            .cmp(&right["source_path"].as_str())
-            .then_with(|| {
-                left["call_range"]["start_byte"]
-                    .as_u64()
-                    .cmp(&right["call_range"]["start_byte"].as_u64())
-            })
-            .then_with(|| {
-                left["caller"]["declaration_id"]
-                    .as_str()
-                    .cmp(&right["caller"]["declaration_id"].as_str())
-            })
-            .then_with(|| {
-                left["callee"]["declaration_id"]
-                    .as_str()
-                    .cmp(&right["callee"]["declaration_id"].as_str())
-            })
-    });
-    external_terminal_rows.sort_by(|left, right| {
-        left["source_path"]
-            .as_str()
-            .cmp(&right["source_path"].as_str())
-            .then_with(|| {
-                left["call_range"]["start_byte"]
-                    .as_u64()
-                    .cmp(&right["call_range"]["start_byte"].as_u64())
-            })
-    });
-    target_rows.sort_by(|left, right| {
-        left["source_path"]
-            .as_str()
-            .cmp(&right["source_path"].as_str())
-            .then_with(|| {
-                left["declaration_id"]
-                    .as_str()
-                    .cmp(&right["declaration_id"].as_str())
-            })
-    });
-
-    // 已解析的唯一 caller 自带真实文件；FQN 查询无需额外文件开关。
-    let native_semantics: Option<Value> = if arguments.direction == Direction::Outgoing {
         #[cfg(feature = "flow")]
-        {
-            Some(match targets.as_slice() {
-                [target] => crate::native_semantics_cli::query_projection(
-                    &workspace, target.source(), &source_snapshot, Some((target, arguments.max_sites)),
-                ),
-                _ => json!({"outcome":"ambiguous_caller_declaration", "procedures":[]}),
-            })
-        }
+        let native_failure = native_semantics
+            .as_ref()
+            .and_then(crate::native_semantics_cli::query_failure);
         #[cfg(not(feature = "flow"))]
-        return Err("outgoing calls requires the Graph 'flow' feature".into());
-    } else {
-        None
-    };
-    #[cfg(feature = "flow")]
-    let native_failure = native_semantics.as_ref().and_then(crate::native_semantics_cli::query_failure);
-    #[cfg(not(feature = "flow"))]
-    let native_failure: Option<QueryTermination> = None;
-    let provider_panics = crate::provider_panic_diagnostics();
-    let all_complete = complete_results == results.len() && partial_results == 0;
-    let query_termination = if let Some(failure) = native_failure {
-        failure
-    } else if !provider_panics.is_empty() {
-        QueryTermination::Failed("native_call_provider_panicked".to_owned())
-    } else if all_complete {
-        QueryTermination::Complete
-    } else if cancelled_results > 0 {
-        QueryTermination::Cancelled
-    } else if truncated_results > 0 {
-        QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
-    } else {
-        let reason = if partial_reasons.len() == 1 {
-            partial_reasons
-                .into_iter()
-                .next()
-                .expect("one partial reason was counted")
+        let native_failure: Option<QueryTermination> = None;
+        let provider_panics = crate::provider_panic_diagnostics();
+        let all_complete = complete_results == results.len() && partial_results == 0;
+        let query_termination = if let Some(failure) = native_failure {
+            failure
+        } else if !provider_panics.is_empty() {
+            QueryTermination::Failed("native_call_provider_panicked".to_owned())
+        } else if all_complete {
+            QueryTermination::Complete
+        } else if cancelled_results > 0 {
+            QueryTermination::Cancelled
+        } else if truncated_results > 0 {
+            QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
         } else {
-            "call_relation_or_workspace_coverage_incomplete".to_owned()
+            let reason = if partial_reasons.len() == 1 {
+                partial_reasons
+                    .into_iter()
+                    .next()
+                    .expect("one partial reason was counted")
+            } else {
+                "call_relation_or_workspace_coverage_incomplete".to_owned()
+            };
+            QueryTermination::Partial(reason)
         };
-        QueryTermination::Partial(reason)
-    };
-    let status = match &query_termination {
-        QueryTermination::Complete => "complete",
-        QueryTermination::BudgetExhausted(_) => "partial",
-        QueryTermination::Cancelled => "partial",
-        QueryTermination::Partial(_) => "partial",
-        QueryTermination::Failed(_) => "failed",
-    };
-    let query_scope = format!(
-        "calls:{}:{}",
-        arguments.direction.label(),
-        targets
+        let status = match &query_termination {
+            QueryTermination::Complete => "complete",
+            QueryTermination::BudgetExhausted(_) => "partial",
+            QueryTermination::Cancelled => "partial",
+            QueryTermination::Partial(_) => "partial",
+            QueryTermination::Failed(_) => "failed",
+        };
+        let query_scope = format!(
+            "calls:{}:{}",
+            arguments.direction.label(),
+            targets
+                .iter()
+                .map(|target| target.declaration_id().to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        let provider_run = ProviderRun::capture(
+            project.as_ref(),
+            &AnalyzerConfig::default(),
+            store.clone(),
+            query_scope,
+            QueryBudget { limits: budget },
+            query_termination,
+            None,
+            None,
+        )
+        .with_semantic_models(&workspace);
+        let omission_rows = omissions
             .iter()
-            .map(|target| target.declaration_id().to_string())
-            .collect::<Vec<_>>()
-            .join(","),
-    );
-    let provider_run = ProviderRun::capture(
-        project.as_ref(),
-        &AnalyzerConfig::default(),
-        store,
-        query_scope,
-        QueryBudget { limits: budget },
-        query_termination,
-        None,
-        None,
-    ).with_semantic_models(&workspace);
-    let omission_rows = omissions
-        .iter()
-        .map(|omission| {
-            json!({
-                "path": omission.path.to_string_lossy(),
-                "reason": format!("{:?}", omission.reason),
+            .map(|omission| {
+                json!({
+                    "path": omission.path.to_string_lossy(),
+                    "reason": format!("{:?}", omission.reason),
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    let source_snapshot_record = json!({
-        "sha256": source_snapshot.sha256,
-        "root_kind": source_snapshot.root_kind,
-        "git_head": source_snapshot.git_head,
-        "git_tree": source_snapshot.git_tree,
-        "analysis_generation": source_snapshot.analysis_generation,
-        "files": source_snapshot.files.len(),
-        "coverage": source_snapshot.coverage,
-    });
+            .collect::<Vec<_>>();
+        let source_snapshot_record = json!({
+            "sha256": source_snapshot.sha256,
+            "root_kind": source_snapshot.root_kind,
+            "git_head": source_snapshot.git_head,
+            "git_tree": source_snapshot.git_tree,
+            "analysis_generation": source_snapshot.analysis_generation,
+            "files": source_snapshot.files.len(),
+            "coverage": source_snapshot.coverage,
+        });
 
-    let mut document = json!({
-        "schema": "rqg.graph.calls.v1",
-        "provider": "bifrost-native-call-relations",
-        "provider_version": rqg_graph::provenance::BIFROST_VERSION,
-        "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
-        "status": status,
-        "direction": arguments.direction.label(),
-        "proof_authority": results.iter().map(|(_, result)| proof_authority_label(result.proof_authority)).collect::<std::collections::BTreeSet<_>>(),
-        "targets": target_rows,
-        "target_coverage": target_coverage,
-        "entry_coverage": entry_coverage,
-        "return_sources": return_sources,
-        "workspace": {
-            "files_total": files.len(),
-            "files_omitted": omission_rows.len(),
-            "files_unsupported": unsupported_files,
-            "has_coverage_gaps": workspace_has_gaps,
-            "provider_panics": provider_panics.len(),
-        },
-        "query": {
-            "completion": status,
-            "targets_queried": results.len(),
-            "targets_complete": complete_results,
-            "targets_partial": partial_results,
-            "targets_truncated": truncated_results,
-            "targets_cancelled": cancelled_results,
-            "caller_inventory": {
-                "complete": caller_inventory_complete,
-                "incomplete": caller_inventory_incomplete,
-                "unknown": caller_inventory_unknown,
-                "not_applicable": arguments.direction == Direction::Outgoing,
+        let mut document = json!({
+            "schema": "rqg.graph.calls.v1",
+            "provider": "bifrost-native-call-relations",
+            "provider_version": rqg_graph::provenance::BIFROST_VERSION,
+            "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
+            "status": status,
+            "direction": arguments.direction.label(),
+            "proof_authority": results.iter().map(|(_, result)| proof_authority_label(result.proof_authority)).collect::<std::collections::BTreeSet<_>>(),
+            "targets": target_rows,
+            "target_coverage": target_coverage,
+            "entry_coverage": entry_coverage,
+            "return_sources": return_sources,
+            "workspace": {
+                "files_total": files.len(),
+                "files_omitted": omission_rows.len(),
+                "files_unsupported": unsupported_files,
+                "has_coverage_gaps": workspace_has_gaps,
+                "provider_panics": provider_panics.len(),
             },
-            "scanned_files": scanned_files,
-            "scanned_source_bytes": scanned_source_bytes,
-            "examined_candidates": examined_candidates,
-        },
-        "workspace_calls": {
-            "call_sites": call_rows.len(),
-            "proven": proven_sites,
-            "unproven": unproven_sites,
-            "external_terminal_sites": external_terminal_rows.len(),
-        },
-        "calls": call_rows,
-        "external_terminal_sites": external_terminal_rows,
-        "diagnostics": diagnostic_rows,
-        "provider_run": provider_run,
-        "source_snapshot": source_snapshot_record,
-        "provider_panics": provider_panics,
-        "omissions": omission_rows,
-    });
-    if let Some(native_semantics) = native_semantics {
-        document["native_semantics"] = native_semantics;
+            "query": {
+                "completion": status,
+                "targets_queried": results.len(),
+                "targets_complete": complete_results,
+                "targets_partial": partial_results,
+                "targets_truncated": truncated_results,
+                "targets_cancelled": cancelled_results,
+                "caller_inventory": {
+                    "complete": caller_inventory_complete,
+                    "incomplete": caller_inventory_incomplete,
+                    "unknown": caller_inventory_unknown,
+                    "not_applicable": arguments.direction == Direction::Outgoing,
+                },
+                "scanned_files": scanned_files,
+                "scanned_source_bytes": scanned_source_bytes,
+                "examined_candidates": examined_candidates,
+            },
+            "workspace_calls": {
+                "call_sites": call_rows.len(),
+                "proven": proven_sites,
+                "unproven": unproven_sites,
+                "external_terminal_sites": external_terminal_rows.len(),
+            },
+            "calls": call_rows,
+            "external_terminal_sites": external_terminal_rows,
+            "diagnostics": diagnostic_rows,
+            "provider_run": provider_run,
+            "source_snapshot": source_snapshot_record,
+            "provider_panics": provider_panics,
+            "omissions": omission_rows,
+        });
+        if let Some(native_semantics) = native_semantics {
+            document["native_semantics"] = native_semantics;
+        }
+        Ok(document)
+    };
+    let Some(items) = batch else {
+        let targets = resolve(&arguments)?;
+        return render(&targets, serial(&targets));
+    };
+    let mut rows = Vec::with_capacity(items.len());
+    let mut targets = Vec::with_capacity(items.len());
+    let mut slots = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let mut row = json!({"index": index, "target_id": item.target_id, "file": item.file});
+        let request = Arguments {
+            target_id: Some(item.target_id),
+            file: Some(item.file),
+            ..arguments.clone()
+        };
+        match resolve(&request) {
+            Ok(mut units) if units.len() == 1 => {
+                slots.push(index);
+                targets.push(units.remove(0));
+            }
+            Ok(_) => row["error"] = json!("ambiguous declaration"),
+            Err(error) => row["error"] = json!(error.to_string()),
+        }
+        rows.push(row);
     }
-    Ok(document)
+    let facts = match arguments.direction {
+        Direction::Incoming if !targets.is_empty() => catch_unwind(AssertUnwindSafe(|| {
+            adapter.incoming_batch(&targets, arguments.max_files, arguments.max_sites)
+        }))
+        .unwrap_or_else(|_| serial(&targets)),
+        _ => serial(&targets),
+    };
+    if facts.len() != targets.len() {
+        return Err("incomplete call batch".into());
+    }
+    for ((index, target), fact) in slots.into_iter().zip(&targets).zip(facts) {
+        match render(std::slice::from_ref(target), vec![fact]) {
+            Ok(document) => rows[index]["result"] = document,
+            Err(error) => rows[index]["error"] = json!(error.to_string()),
+        }
+    }
+    let mut models = rows
+        .iter()
+        .filter_map(|row| row.get("result"))
+        .map(|doc| &doc["provider_run"]["semantic_model_sha256"]);
+    let model = models.next().cloned().unwrap_or(Value::Null);
+    if models.any(|next| next != &model) {
+        return Err("inconsistent call batch models".into());
+    }
+    Ok(
+        json!({"schema":"rqg.graph.calls_batch.v1","sha256":source_snapshot.sha256,
+        "provider_run":{"semantic_model_sha256":model},"items":rows}),
+    )
 }

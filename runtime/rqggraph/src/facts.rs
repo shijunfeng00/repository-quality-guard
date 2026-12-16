@@ -63,6 +63,29 @@ impl<'a> FactsAdapter<'a> {
         CallRelationService::outgoing(self.analyzer, scope.token(), caller, max_sites)
     }
 
+    /// Preserve the single-target limits while sharing native usage discovery.
+    pub fn incoming_batch(
+        &self,
+        targets: &[CodeUnit],
+        max_files: usize,
+        max_candidates: usize,
+    ) -> Vec<CallRelationResult> {
+        use brokk_bifrost_analysis::analyzer::usages::{CallRelationLimits, FuzzyResult};
+        let scope = AnalyzerQueryScope::new(self.analyzer);
+        CallRelationService::incoming_batch_with_unproven_limit(
+            self.analyzer,
+            scope.token(),
+            targets,
+            CallRelationLimits {
+                max_files,
+                max_candidates,
+                max_source_bytes: usize::MAX,
+            },
+            FuzzyResult::MAX_UNPROVEN_HITS_PER_SYMBOL,
+            None,
+        )
+    }
+
     pub fn incoming_calls(
         &self,
         target: &CodeUnit,

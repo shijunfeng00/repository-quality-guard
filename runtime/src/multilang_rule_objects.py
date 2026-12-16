@@ -109,6 +109,11 @@ class DuplicateScriptDeclarationRule(CoreQualityRule[ScriptDuplicateContext]):
         implementations = [row for row in context.definitions if row["has_body"]]
         if len(implementations) <= 1:
             return []
+        # A single getter and setter implement complementary sides of one property.
+        if len(implementations) == 2 and {
+            row["declaration_kind"] for row in implementations
+        } == {"GetAccessor", "SetAccessor"}:
+            return []
         return [
             Finding(
                 code=self.code,

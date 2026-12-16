@@ -1,0 +1,11 @@
+function checkOpenUiRepair(formCandidate: string | null, prior: {t: string, v: string}[], newlineToken: string) {
+  if (formCandidate !== null) {
+    const signature = (tokens: typeof prior) => JSON.stringify(tokens.map(({ t, v }) => [t, v]));
+    return signature(prior);
+  }
+  {
+    const signature = (tokens: typeof prior) =>
+      JSON.stringify(tokens.filter((t) => t.t !== newlineToken).map((t) => [t.t, t.v]));
+    return signature(prior);
+  }
+}

@@ -428,9 +428,8 @@ class _ScriptAggregateIndex:
                 if definition["name"].startswith("<anonymous@"):
                     continue
                 lines = definition["end_line"] - definition["line"] + 1
-                scopes[(path, definition["scope_key"], definition["name"])].append(
-                    definition
-                )
+                binding = definition["binding"]
+                scopes[(path, binding["scope"], binding["name"])].append(definition)
                 if lines >= 4 and definition["shape"]:
                     shapes[definition["shape"]].append((script, definition))
                 flat_key = (path, definition["qualname"])

@@ -1,0 +1,10 @@
+function inspect(flag: boolean) {
+  if (flag) {
+    const signature = (x: string) => x.trim();
+    return signature(" a ");
+  }
+  {
+    const signature = (x: string) => x.toUpperCase();
+    return signature("b");
+  }
+}

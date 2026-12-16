@@ -92,6 +92,34 @@ function scopeKey(node, sf, checker) {
   }
   return 'source-file';
 }
+// The topology owner and the binding used to detect duplicate implementations
+// can differ. In particular, a block does not introduce a new function owner.
+function implementationBinding(node, sf, checker, name) {
+  let declaration = node;
+  if (ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
+    const parent = node.parent;
+    const assigned = ts.isCallExpression(parent) && reactUseCallbackBody(parent, checker) === node
+      ? parent.parent : parent;
+    if (ts.isVariableDeclaration(assigned) || ts.isPropertyAssignment(assigned)) {
+      declaration = assigned;
+      name = assigned.name.getText(sf);
+    } else {
+      // A named function expression binds its own name only inside itself.
+      return {scope: `expression@${node.getStart(sf)}`, name};
+    }
+  }
+  const lexical = ts.isFunctionDeclaration(declaration) ||
+    (ts.isVariableDeclaration(declaration) && ts.isBlockOrCatchScoped(declaration));
+  const container = lexical ? ts.getEnclosingBlockScopeContainer(declaration)
+    : ts.getEnclosingContainer(declaration);
+  if (ts.isSourceFile(container)) return {scope: 'source-file', name};
+  const position = sf.getLineAndCharacterOfPosition(container.getStart(sf));
+  const side = ts.isClassLike(container) && (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static)
+    ? '.static' : '';
+  const scope = `${ts.SyntaxKind[container.kind]}${side}@${position.line + 1}:${position.character + 1}`;
+  return {scope, name};
+}
+
 function callableKind(node) {
   return ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) ||
     ts.isSetAccessorDeclaration(node) ? 'method' : 'function';
@@ -1450,6 +1478,7 @@ function parseScript(item, programContext) {
       syntaxFacts[positionKey] = metrics.syntax;
       const definition = {
         name, qualname, kind: callableKind(node), declaration_kind: ts.SyntaxKind[node.kind],
+        binding: implementationBinding(node, sf, programContext.checker, name),
         scope_key: scopeKey(node, sf, programContext.checker), line: start.line + 1, column: start.character + 1,
         end_line: end.line + 1, parameter_count: (node.parameters || []).length,
         ...metrics.syntax, ...metrics.semantic

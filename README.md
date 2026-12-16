@@ -67,15 +67,23 @@ RQG 也不是一套只能原样使用的固定规则：你可以针对自己的�
 
 # 支持语言
 
-RQG 当前覆盖 **Python、JavaScript、TypeScript、CSS、HTML 和 C/C++**。不同语言能检查到的深度不同，其中 Python 最完整。
+RQG 的审计规则覆盖 **Python、JavaScript、TypeScript、Java、Go、Rust、C、C++、CSS 和 HTML**。Python 的规则最完整。混合仓库可以统一审计，但每种语言能提供的证据不同。
 
-| 语言 | 目前能检查什么 |
+| 语言 | 主要检查能力 |
 | --- | --- |
-| **Python** | 最完整：能理解函数、类、继承、接口变化、调用关系、受影响测试，以及项目自己的定制规则 |
-| **JavaScript / TypeScript** | 能检查代码结构、复杂度、重复定义，以及部分调用和职责归属问题 |
-| **CSS** | 主要检查语法、重复样式块等结构问题 |
-| **HTML** | 主要检查基础结构问题，例如重复 `id` |
-| **C / C++** | 使用 Tree-sitter 比较复杂度变化。简单 C++ 调用链结合 Bifrost 复核。常规审计无需 Clang，编译覆盖另列 |
+| **Python** | 函数、类、继承、接口变更、调用关系和受影响的测试 |
+| **JavaScript / TypeScript** | 代码复杂度、同一作用域内的重复实现、调用关系和部分跨文件参数绑定 |
+| **Java** | 方法长度、控制流嵌套和分支数。语法分析本身不能确定重载调用的目标 |
+| **Go** | 函数和方法的长度、控制流嵌套和分支数 |
+| **Rust** | 自由函数及 `trait`、`impl` 中有函数体的方法的长度、控制流嵌套和分支数 |
+| **C** | 函数长度、控制流嵌套和分支数 |
+| **C++** | 对比变更前后的复杂度，用 Bifrost 复核简单调用链。编译覆盖单独报告 |
+| **CSS** | 语法和重复样式块等结构问题 |
+| **HTML** | 重复 `id` 等结构问题 |
+
+Java、Go、Rust 和 C 的结构检查复用 [QG014、QG016 和 QG017](references/RULES.md)。例如，Rust 方法可以因嵌套过深触发 QG016。要判断某个调用实际指向哪个实现，还要看相应查询返回的绑定证据和覆盖范围。
+
+**API 目录**目前收录 Python、JavaScript、TypeScript、C++ 和 HTML。Java、Go、Rust 和 C 文件仍会参与结构审计，即使 `doc-search` 查不到其中的函数。
 
 即使一个仓库同时包含多种语言，RQG 仍然可以统一管理本次修改范围、`修改说明.md`、项目定制规则和最终 Git 交付门禁。需要的语法分析器缺失时，RQG 不会悄悄降级后假装“检查通过”。
 
@@ -210,6 +218,12 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
+Codex 无交互终端可使用下列项目级命令。等待 Graph 初始化完成后再启动其他查询，避免并行触发重复构建。
+
+```sh
+npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
+```
+
 在 Skill 目录直接运行审计或查询即可。RQG 首次启动时复用当前虚拟环境，或在用户缓存中创建专用环境，安装锁定依赖并从源码构建 rqgtest wheel。首次审计或图查询缺少 Graph 时，RQG 提示并自动编译，完成后继续原命令。首次运行需要下方列出的工具链及网络。项目目录名与内置 Profile 精确匹配时自动选用，否则使用通用策略。
 
 如需一次完成初始化并封存项目策略，请直接选择下方远程或本地完整安装。文中的 `--profile` 和 `--build_type` 属于 RQG 安装器，无法传给 `skills add`。
@@ -224,6 +238,8 @@ python3 -m venv "$HOME/.venvs/rqg"
 ```
 
 **从 GitHub 安装**。在目标项目根目录执行。安装器临时拉取同版本标签，构建依赖并部署技能。
+
+内存受限的机器可以在下面的 GitHub 安装命令末尾加 `--build_type=thin-lto`，无需指定 Profile。若默认构建因内存耗尽而中止，也可用此参数重试。
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard

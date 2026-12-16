@@ -12,7 +12,13 @@ metadata:
 
 ## 首次使用
 
-用户要求安装时，在目标项目根目录用 `npx skills add shijunfeng00/repository-quality-guard` 安装到项目。已有 Skill 时直接验证。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
+已有 Skill 时直接验证。需要安装时，在目标项目根目录运行 `npx skills add shijunfeng00/repository-quality-guard` 并选择项目级安装。Codex 无交互终端可运行以下命令。
+
+```sh
+npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
+```
+
+先完成一次 Graph 初始化，再执行其他查询。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
 
 ```sh
 python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats

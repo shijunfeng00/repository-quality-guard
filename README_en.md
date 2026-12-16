@@ -67,15 +67,23 @@ RQG is also not a fixed rule set that every project must use unchanged. You can 
 
 # Language support
 
-RQG currently supports **Python, JavaScript, TypeScript, CSS, HTML, and C/C++**. Analysis depth varies by language, with Python receiving the deepest coverage.
+RQG audits **Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, CSS, and HTML**. Python has the broadest rule coverage. A single audit can cover a mixed repository, with different evidence available for each language.
 
-| Language | What RQG can currently check |
+| Language | Main checks |
 | --- | --- |
-| **Python** | Deepest support: functions, classes, inheritance, interface changes, call relationships, affected tests, and project-specific extensions |
-| **JavaScript / TypeScript** | Code structure, complexity, duplicate definitions, and parts of call/ownership analysis |
+| **Python** | Functions, classes, inheritance, interface changes, call relationships, and affected tests |
+| **JavaScript / TypeScript** | Complexity, duplicate implementations in the same scope, call relationships, and some cross-file parameter bindings |
+| **Java** | Method length, control-flow nesting, and branch count. Syntax alone cannot resolve an overloaded call |
+| **Go** | Function and method length, control-flow nesting, and branch count |
+| **Rust** | Length, control-flow nesting, and branch count for free functions and methods with bodies in `trait` and `impl` blocks |
+| **C** | Function length, control-flow nesting, and branch count |
+| **C++** | Changes in complexity and Bifrost checks for simple call chains. Compiler coverage is reported separately |
 | **CSS** | Syntax and structural issues such as duplicate declaration blocks |
-| **HTML** | Basic structural problems such as duplicate `id` values |
-| **C / C++** | Compares complexity with Tree-sitter and checks simple C++ call chains with Bifrost. Ordinary audits require no Clang installation. Compiler coverage is reported separately. |
+| **HTML** | Structural issues such as duplicate `id` values |
+
+Java, Go, Rust, and C share structural rules [QG014, QG016, and QG017](references/RULES.md). For example, excessive nesting in a Rust method can trigger QG016. To determine which implementation a call reaches, check the binding evidence and coverage returned by the query.
+
+The **API catalog** currently indexes Python, JavaScript, TypeScript, C++, and HTML. Java, Go, Rust, and C files still receive structural checks even when `doc-search` cannot find their functions.
 
 Even in mixed-language repositories, RQG can still manage the overall change scope, `修改说明.md`, project policy, and the final Git delivery gate. If a required parser is missing, RQG does not silently degrade and pretend the change passed.
 
@@ -210,6 +218,12 @@ Run this command in your project root with Git, Node.js and npm. Choose your cod
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
+For Codex without an interactive terminal, use the project-level command below. Wait for Graph initialization to finish before starting more queries to avoid duplicate builds.
+
+```sh
+npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
+```
+
 Run an audit or query from the skill directory. On first use RQG reuses the active virtual environment or creates one in the user cache, installs pinned dependencies and builds the rqgtest wheel. If Graph is missing, the first audit or graph query announces the build, compiles Graph and resumes automatically. The first run needs network access and the toolchain listed below. Audits match the project directory name to a bundled Profile or use generic policy.
 
 To initialize and seal a project policy in one workflow, choose the remote or local full installation below. Pass `--profile` and `--build_type` to the RQG installer. The Skills CLI does not forward these options.
@@ -224,6 +238,8 @@ python3 -m venv "$HOME/.venvs/rqg"
 ```
 
 **Install from GitHub** at the target project root. The installer fetches the matching tag in a temporary directory, builds dependencies and deploys the skill.
+
+On machines with limited memory, append `--build_type=thin-lto` to the GitHub installation command below. This also works for retrying after an out-of-memory failure. No profile is required.
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard

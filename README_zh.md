@@ -25,6 +25,15 @@
 
 </div>
 
+**安装并验证**　在目标项目根目录执行，选择项目级安装。
+
+```sh
+npx skills add shijunfeng00/repository-quality-guard
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats
+```
+
+第二条命令会自动准备运行环境并输出项目图统计。首次编译可能需要数十分钟。[工具链要求和自定义安装](#安装与验证)
+
 ---
 
 ## 目录

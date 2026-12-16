@@ -12,6 +12,13 @@ metadata:
 
 ## 首次使用
 
+用户要求安装时，在目标项目根目录用 `npx skills add shijunfeng00/repository-quality-guard` 安装到项目。已有 Skill 时直接验证。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
+
+```sh
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats
+```
+
+
 用 `npx skills add` 安装或直接克隆后，照常执行 `python scripts/quality_guard.py` 子命令。启动器复用当前虚拟环境，或自动在用户缓存中创建环境并安装锁定依赖和 rqgtest。首次审计或查询图关系时，缺少 Graph 会提示并自动编译，完成后继续原命令。直接运行 rqgtest 时使用同一环境的 Python。已封存部署使用部署时的环境。
 
 若用户要求特定编译方式，在首次审计前激活专用虚拟环境并运行 `python scripts/install_source.py --build_type=thin-lto`，也可选择 `debug` 或 `fat-lto`。

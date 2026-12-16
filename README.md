@@ -25,6 +25,15 @@ This is not a checklist or a style guide. It is an **enforced high-quality deliv
 
 </div>
 
+**Install and verify** from the target project root. Choose a project-level installation.
+
+```sh
+npx skills add shijunfeng00/repository-quality-guard
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats
+```
+
+The second command prepares the runtime and prints project graph statistics. The first build can take tens of minutes. [Prerequisites and custom installation](#install-and-verify)
+
 ---
 
 ## Contents

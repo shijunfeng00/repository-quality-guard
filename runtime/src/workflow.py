@@ -10,10 +10,16 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
 
 from . import cli as legacy_cli
-from .api_catalog import apply_search_strategy, build_api_catalog, search_api_catalog
+from .api_catalog import (
+    apply_search_strategy,
+    build_api_catalog,
+    search_api_catalog,
+    search_output,
+)
 from .compact_report import (
     REPORT_FILENAME,
     render_compact_report,
@@ -77,9 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     search = subparsers.add_parser("doc-search", help="BM25 检索已有接口能力。")
     _common_target_options(search)
     search.add_argument("query", help="自然语言、符号或类型能力描述。")
+    search.add_argument("--terms", default="")
+    for query in (generate, search):
+        query.add_argument("--json", action="store_true")
     search.add_argument("--limit", type=int, default=10)
     search.add_argument(
-        "--output", default=None, help="接口目录输出路径；默认 docs/api-reference。"
+        "--output", default=None, help="接口索引目录，默认保存在项目外。"
     )
 
     audit = subparsers.add_parser("audit", help="扫描当前修改并生成紧凑语义审计报告。")
@@ -109,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = subparsers.add_parser("verify", help="最终只读重扫并验证报告。")
     _common_target_options(verify)
+    verify.add_argument("--details", action="store_true")
     verify.add_argument(
         "--report-output", default=None, help="报告路径；默认仓库根 修改说明.md。"
     )
@@ -271,7 +281,8 @@ def _append_search_ledger(
 def _run_doc_generate(options: argparse.Namespace) -> int:
     """执行全量或范围增量接口文档刷新。"""
     target = _doc_target(options)
-    config = legacy_cli.api_catalog_config(target, options.profile)
+    with redirect_stdout(sys.stderr):
+        config = legacy_cli.api_catalog_config(target, options.profile)
     output = _resolve_output(target.root, options.output)
     metrics = build_api_catalog(
         target.root,
@@ -281,6 +292,9 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
     )
     (output / "search-ledger.jsonl").unlink(missing_ok=True)
     status = str(metrics["coverage"])
+    if options.json:
+        print(json.dumps(metrics, ensure_ascii=False))
+        return 6 if status != "COMPLETE" else 0
     language_symbols = (
         ",".join(
             f"{language}:{count}"
@@ -308,11 +322,15 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
 
 def _run_doc_search(options: argparse.Namespace) -> int:
     """执行自动增量保鲜后的 BM25 TopK 能力检索。"""
+    if not options.query.strip():
+        raise ValueError("请输入非空查询")
+    options.query = (options.query + " " + options.terms).strip()
     if options.limit <= 0:
         raise ValueError("--limit 必须大于 0")
     target = _doc_target(options)
-    config, profile = legacy_cli.api_catalog_context(target, options.profile)
-    output = _resolve_output(target.root, options.output)
+    with redirect_stdout(sys.stderr):
+        config, profile = legacy_cli.api_catalog_context(target, options.profile)
+    output = search_output(target.root, options.output)
     hits, metrics = search_api_catalog(
         target.root,
         output,
@@ -325,6 +343,14 @@ def _run_doc_search(options: argparse.Namespace) -> int:
         profile, options.query, hits, target.root, options.limit
     )
     _append_search_ledger(output, options.query, hits, metrics)
+    if options.json:
+        print(
+            json.dumps(
+                dict(metrics=metrics, hits=[asdict(h) for h in hits]),
+                ensure_ascii=False,
+            )
+        )
+        return 0
     _write_cli_line(
         f"doc-search PASS coverage={metrics['coverage']} "
         f"refresh={metrics['refresh_mode']} changed_files={metrics['changed_files']} "
@@ -566,6 +592,42 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
     return REPORT_GATE_EXIT_CODE if unverified else 0
 
 
+def _scope_summary(report, validation):
+    """Label distinct stages without guessing a missing count."""
+    manifest = report.source_manifest
+
+    def paths(key):
+        return len(manifest[key]) if key in manifest else "未知"
+
+    changed = (
+        validation.changed_count if validation.changed_count is not None else "未知"
+    )
+    return (
+        f"Git 变更 {changed} 个文件 · 快照源码 {paths('source_paths')} 个文件 · "
+        f"语法候选 {paths('syntax_candidate_paths')} 个文件 · "
+        f"生产扫描 {report.files_scanned} 个文件 · 测试扫描 {report.test_files_scanned} 个文件"
+    )
+
+
+def _issue_summary(validation, details=False):
+    """Group original issues by validation stage and preserve their original order."""
+    start = 0
+    for label, end in validation.sections or (("未分类", len(validation.issues)),):
+        if end > start:
+            group = validation.issues[start:end]
+            _write_cli_line(
+                f"{label} × {len(group)} · 第 {start + 1}–{end} 项", error=True
+            )
+            for issue in group if details else group[:1]:
+                _write_cli_line(f"- {issue}", error=True)
+        start = end
+    if not details:
+        _write_cli_line(
+            f"共 {len(validation.issues)} 个待处理问题，使用 rqg verify --details 展开。",
+            error=True,
+        )
+
+
 def _run_audit(options: argparse.Namespace) -> int:
     """生成机器事实与人工语义字段分离的紧凑审计报告。"""
     if options.targets_manifest is not None:
@@ -635,18 +697,13 @@ def _run_audit(options: argparse.Namespace) -> int:
         f"audit_mode={options.mode} debt_mode={options.debt_mode} report_issues={len(validation.issues)}"
     )
     _write_cli_line(str(report_path))
+    _write_cli_line(_scope_summary(report, validation))
     if validation.issues:
         _write_cli_line(
             "audit UNVERIFIED：报告仍待语义/测试契约/Reduction/Commit 填写；不得把 audit 当最终通过。",
             error=True,
         )
-        for issue in validation.issues[:20]:
-            _write_cli_line(f"- {issue}", error=True)
-        if len(validation.issues) > 20:
-            _write_cli_line(
-                f"- 其余 {len(validation.issues) - 20} 项见报告并由 verify 全量校验。",
-                error=True,
-            )
+        _issue_summary(validation)
         return REPORT_GATE_EXIT_CODE
     _write_cli_line(
         "audit READY_FOR_VERIFY：报告结构已完整；仍必须执行 verify 才有最终状态。"
@@ -670,10 +727,10 @@ def _run_verify(options: argparse.Namespace) -> int:
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
     )
+    _write_cli_line(_scope_summary(report, validation))
     if validation.issues:
         _write_cli_line("verify REJECT：报告契约未通过", error=True)
-        for issue in validation.issues:
-            _write_cli_line(f"- {issue}", error=True)
+        _issue_summary(validation, options.details)
         return 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
     static_status = code_status(
         report, additions_reviewed=validation.semantic_status == "PASS"
@@ -713,7 +770,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     options = build_parser().parse_args(argv)
     try:
-        if options.command == "evidence":
+        if options.command == "evidence" or getattr(options, "json", False):
             # 证据查询标准输出仅承载查询结果，完整性诊断走 stderr。
             with redirect_stdout(sys.stderr):
                 integrity = legacy_cli.integrity_gate()

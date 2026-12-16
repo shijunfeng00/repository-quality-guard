@@ -64,13 +64,15 @@ def path_summary(result):
     ]
     for step in result["witness"]:
         rows.append(
-            f"{step['source_symbol']} → {step['target_symbol']}  {step['source_path']}:{step['source_range']['start_line']}  [{step['certainty']}]"
+            f"{step['source_symbol']} → {step['target_symbol']}  {step['source_path']}:{step['source_range']['start_line']}  [路径边 {step['certainty']} · 调用点 {step.get('proof', 'UNKNOWN')}]"
         )
     for boundary in result["frontiers"]:
         if boundary.get("termination") == "budget_exhausted":
             rows.append(
                 f"搜索中止 · {boundary['reason']} · {boundary['file']} · 剩余 {boundary['remaining']}"
             )
+        elif boundary.get("reason") in ("edge_budget", "depth_budget"):
+            rows.append(f"搜索中止 · {boundary['reason']}")
     if not result["witness"]:
         rows.append("当前没有路径见证")
     return compact(rows)

@@ -530,7 +530,9 @@ def _extract_api_records(
                 raise ValueError(f"API Catalog 刷新期间源码发生变化: {relative}")
             return content
 
-        with graph_session(root, timeout_seconds=120):
+        with graph_session(
+            root, timeout_seconds=120, cache_root=private_cache_directory("api-graph")
+        ):
             result = query_graph(root, "declarations", timeout_seconds=120)
             sources = native_source_bytes(
                 root, result, selected, source_reader=source_for
@@ -1236,6 +1238,18 @@ def build_api_catalog(
         "total_with_index_seconds": metrics["total_seconds"] + index_seconds,
         "output": str(output),
     }
+
+
+def search_output(root: Path, output: str | None) -> Path:
+    """Scope reusable query data to a canonical project without writing into it."""
+    if output is not None:
+        return Path(output).expanduser().resolve()
+    parent = private_cache_directory("api-search")
+    if parent.resolve().is_relative_to(root.resolve()):
+        raise ValueError(
+            "请将 REPO_QUALITY_GUARD_CACHE_DIR 设到项目外，或显式指定 --output"
+        )
+    return parent / hashlib.sha256(str(root.resolve()).encode()).hexdigest()
 
 
 def search_api_catalog(

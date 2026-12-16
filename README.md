@@ -210,6 +210,32 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 
 # 快速开始
 
+## 从项目目录使用 rqg
+
+安装源码时，在专用虚拟环境运行 `python scripts/install_source.py`。完整部署也会把 `rqg` 安装到同一环境的 bin（Windows 为 Scripts）。激活这个环境后，在项目目录或子目录运行。仅复制 Skill 时，可直接用 `python /path/to/skill/scripts/quality_guard.py` 替换命令中的 `rqg`。多份安装互相冲突时，用 `--repo PATH` 选择已部署的项目。
+
+先用 `rqg --help` 了解流程，再用 `rqg graph --help` 选动作，用 `rqg graph show --help` 查参数。以下符号和文件名替换为实际项目内容。
+
+```sh
+rqg --help
+rqg api search "price" --terms tax --limit 5 --json
+rqg graph show --file src/order.py --line 42
+rqg graph show --symbol price --references
+rqg graph path --symbol order --to price
+rqg graph variable --symbol price --variable tax
+rqg graph contract --symbol price --json
+rqg graph stats
+rqg test --list
+rqg test --file tests/test_order.py
+rqg audit --staged
+rqg rule QG195 QG004
+rqg verify --staged --details
+```
+
+默认从目标上下游各追五层，`--depth 1` 只看相邻节点。单个调用点有静态证明时，整条路径仍可能为 MAY。查询加 `--json` 后可直接解析标准输出，诊断在标准错误。API 检索默认只在项目外更新索引。用 `rqg api build --output /tmp/catalog` 显式导出，检索时传入同一 `--output` 即可复用。
+
+Audit 退出 3 时，按报告填写待办，再用同一范围和 Profile 运行 Verify。`--details` 展开全部问题。
+
 ## 安装与验证
 
 在目标项目根目录运行以下命令，按提示选择 Coding Agent 和项目级安装。请先准备 Git、Node.js 和 npm。
@@ -218,7 +244,7 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-Codex 无交互终端可使用下列项目级命令。等待 Graph 初始化完成后再启动其他查询，避免并行触发重复构建。
+Codex 无交互终端可使用下列项目级命令。并发首查会等待同一环境的 Graph 构建完成。
 
 ```sh
 npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y

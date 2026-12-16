@@ -191,6 +191,8 @@ class ReportValidation:
 
     issues: tuple[str, ...]
     semantic_status: str
+    sections: tuple[tuple[str, int], ...] = ()
+    changed_count: int | None = None
 
     @property
     def passed(self) -> bool:
@@ -1760,22 +1762,37 @@ def validate_compact_report(
     )
     if front_matter(text).get("audit_mode") != expected_mode:
         issues.append("审计模式与 audit/verify 请求不一致。")
+    sections = [("报告", len(issues))]
     digest = _report_digest(report, facts, items)
     issues.extend(_addition_issues(text, facts, digest))
+    sections.append(("ADD", len(issues)))
     semantic_issues, semantic_blocking = _semantic_issues(text, items, digest)
     issues.extend(semantic_issues)
+    sections.append(("SEM", len(issues)))
     issues.extend(_debt_issues(text, facts))
+    sections.append(("历史债务", len(issues)))
     purposes = _test_case_purposes(report, revision)
     issues.extend(_case_purpose_issues(text, purposes))
     issues.extend(_case_change_issues(text, purposes))
+    sections.append(("测试契约", len(issues)))
     question_issues, question_blocking = _question_issues(text, facts, items)
     issues.extend(question_issues)
+    sections.append(("架构", len(issues)))
     manual = _manual_values(text)
     for key in ("检查范围", "可继续削减项", "已执行减法", "保留项证据"):
         if _has_placeholder(manual[key]):
             issues.append(f"Reduction Pass 未完成：{key}")
     if not manual["Reduction结论"].startswith("COMPLETE"):
         issues.append("Reduction Pass 结论必须以 COMPLETE 开头；报告填写不是流程终点。")
+    sections.append(("Reduction", len(issues)))
     issues.extend(_commit_issues(text, report))
+    sections.append(("Commit", len(issues)))
     status = "REJECT" if semantic_blocking or question_blocking else "PASS"
-    return ReportValidation(tuple(issues), status)
+    changed = (
+        len(facts.changed_files)
+        + len(facts.test_changed_files)
+        + len(facts.artifact_changed_files)
+        if report.baseline is not None
+        else None
+    )
+    return ReportValidation(tuple(issues), status, tuple(sections), changed)

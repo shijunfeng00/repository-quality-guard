@@ -36,7 +36,14 @@ def _prepare_dependencies() -> None:
         os.environ["RQG_NODE_MODULES"] = str(node_modules)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv=None):
+    """Resolve public commands before importing optional dependencies."""
+    from scripts.rqg import main as dispatch
+
+    return dispatch(sys.argv[1:] if argv is None else argv, ROOT)
+
+
+def run_workflow(argv: list[str] | None = None) -> int:
     """准备依赖、验证发布完整性并执行唯一 QG workflow。
 
     Args:
@@ -51,16 +58,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "f1cf54624ff1b539d2d229d2e3db12e536d941368d3b7b00056acf7b8db734b5"
+    seal = "00d893fa15c7ecf67828e7d84caec7936e57077ac2797dc2ad46bf8c43675f58"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    if argv and argv[0] == "test":
+        return subprocess.call([sys.executable, "-m", "rqgtest.run", *argv[1:]])
     from runtime.src import workflow
 
     return int(workflow.main(sys.argv[1:] if argv is None else argv))
 
 
 if __name__ == "__main__":
-    from runtime.src.process_lifecycle import install_parent_death_guard
+    import runpy
+
+    install_parent_death_guard = runpy.run_path(
+        str(ROOT / "runtime/src/process_lifecycle.py")
+    )["install_parent_death_guard"]
 
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     install_parent_death_guard()

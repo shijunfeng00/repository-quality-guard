@@ -663,6 +663,10 @@ def deploy(
         _activate_release(staging, destination, repo, agents_source)
     finally:
         _remove_tree(staging)
+    if (destination / "scripts/rqg.py").is_file():
+        import runpy
+
+        runpy.run_path(str(destination / "scripts/rqg.py"))["install"](destination)
     return seal[:20]
 
 

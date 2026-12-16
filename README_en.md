@@ -210,6 +210,32 @@ RQG is not “another Agent that reviews the first Agent.” It separates the wo
 
 # Quick start
 
+## Run rqg from your project
+
+In a dedicated virtual environment, run `python scripts/install_source.py` from the checkout. Full deployment also installs `rqg` into that environment's bin directory (Scripts on Windows). Activate the environment and work from your project or a subdirectory. With a copied Skill, substitute `python /path/to/skill/scripts/quality_guard.py` for `rqg`. Use `--repo PATH` to select a deployed project when bindings conflict.
+
+Start with `rqg --help`, then `rqg graph --help` and `rqg graph show --help`. Substitute real paths and names for these examples.
+
+```sh
+rqg --help
+rqg api search "price" --terms tax --limit 5 --json
+rqg graph show --file src/order.py --line 42
+rqg graph show --symbol price --references
+rqg graph path --symbol order --to price
+rqg graph variable --symbol price --variable tax
+rqg graph contract --symbol price --json
+rqg graph stats
+rqg test --list
+rqg test --file tests/test_order.py
+rqg audit --staged
+rqg rule QG195 QG004
+rqg verify --staged --details
+```
+
+Trace follows five levels in each direction by default. Use `--depth 1` for neighbors. A proven call site can be part of a MAY path. For queries, `--json` sends one object to stdout and diagnostics to stderr. Search stores its index outside the project. Export with `rqg api build --output /tmp/catalog` and pass the same directory to search to reuse it.
+
+If Audit returns 3, fill the report and run Verify with the same scope and Profile. Use `--details` to see all issues.
+
 ## Install and verify
 
 Run this command in your project root with Git, Node.js and npm. Choose your coding agent and project-level installation when prompted.
@@ -218,7 +244,7 @@ Run this command in your project root with Git, Node.js and npm. Choose your cod
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-For Codex without an interactive terminal, use the project-level command below. Wait for Graph initialization to finish before starting more queries to avoid duplicate builds.
+For Codex without an interactive terminal, use the project-level command below. Concurrent first queries wait for the Graph build in the same environment.
 
 ```sh
 npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y

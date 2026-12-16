@@ -701,6 +701,10 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
 
     confirm_graph_snapshot(repository, declarations)
     document["open_reasons"] = sorted(set(reasons))
+    if getattr(parsed, "json", False):
+        return json.dumps(
+            document, ensure_ascii=False
+        ) + "\n", 2 if result.query_failed else 0
     if not parsed.full:
         from .evidence_summary import variable_summary
 

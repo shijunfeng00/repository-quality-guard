@@ -720,7 +720,10 @@ def _poison_graph_session(process, stderr, reader, state: dict[str, bool]) -> No
 
 @contextmanager
 def graph_session(
-    repository: Path, timeout_seconds: float | None = None
+    repository: Path,
+    timeout_seconds: float | None = None,
+    *,
+    cache_root: Path | None = None,
 ) -> Iterator[None]:
     """为固定仓库快照持有一个 JSONL Graph 进程。
 
@@ -737,7 +740,7 @@ def graph_session(
     root = repository.resolve(strict=True)
     image = CURRENT_IMAGE.get()
     if image is None or image.root != root:
-        with _graph_process(root, timeout_seconds) as session:
+        with _graph_process(root, timeout_seconds, cache_root=cache_root) as session:
             with _use_session(session):
                 yield
         return
@@ -764,15 +767,25 @@ def _use_session(session):
 
 @contextmanager
 def _graph_process(
-    root: Path, timeout_seconds: float | None, binding: str | None = None
+    root: Path,
+    timeout_seconds: float | None,
+    binding: str | None = None,
+    *,
+    cache_root: Path | None = None,
 ):
     """Own one JSONL child and terminate it before releasing the session pipes."""
     executable = get_graph_cli_executable()
     stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+    env = None
+    if binding:
+        env = dict(os.environ, RQG_PRIVATE_AUDIT_IMAGE=binding)
+    elif cache_root is not None:
+        env = dict(os.environ, BIFROST_CACHE_ROOT=str(cache_root))
+        env.pop("BIFROST_CACHE_DIR", None)
     try:
         process = subprocess.Popen(
             [executable, "session", "--repo", str(root)],
-            env={**os.environ, "RQG_PRIVATE_AUDIT_IMAGE": binding} if binding else None,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr,
@@ -1391,6 +1404,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--api", metavar="CAPABILITY", help="从已有 API Catalog BM25 检索能力"
     )
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--output", help="API 目录，默认位于项目外")
+    parser.add_argument("--graph-action", help=argparse.SUPPRESS)
     parser.add_argument("--repo", type=Path, help="项目目录（默认当前目录）")
     parser.add_argument(
         "--contract-evidence",
@@ -1534,28 +1550,49 @@ def _source_snapshot(repo: Path):
     return directory_analysis_snapshot(repo, GuardConfig())
 
 
-def _render_api(repo: Path, query: str, limit: int) -> str:
+def _render_api(
+    repo: Path, query: str, limit: int, directory=None, machine=False
+) -> str:
     """复用官方 API Catalog/BM25 和强摘要保鲜，不额外建立检索实现。"""
     _ensure_source_imports()
-    from runtime.src.api_catalog import search_api_catalog
-    from runtime.src.config import GuardConfig
+    from runtime.src.api_catalog import (
+        search_api_catalog,
+        search_output,
+        apply_search_strategy,
+    )
+    from runtime.src import cli
+    from contextlib import redirect_stdout
 
     if not repo.is_dir():
         raise ValueError(f"不存在仓库目录: {repo}")
-    root = repo.resolve()
+    with redirect_stdout(sys.stderr):
+        target = cli.resolve_target(cli.build_parser().parse_args([str(repo)]))
+        config, profile = cli.api_catalog_context(target, None)
+    root = target.root
     hits, metrics = search_api_catalog(
         root,
-        root / "docs" / "api-reference",
-        GuardConfig.load(root),
+        search_output(root, directory),
+        config,
         query,
         limit=limit,
     )
+    hits = apply_search_strategy(profile, query, hits, root, limit)
+    if machine:
+        from dataclasses import asdict
+
+        return (
+            json.dumps(
+                dict(metrics=metrics, hits=[asdict(h) for h in hits]),
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
     output = [
         "# API Catalog 文档查询",
         "",
         f"能力描述：{query}；来源：现有 RQG API Catalog（BM25 Core）",
         f"source_digest=`{metrics['source_digest']}`；refresh=`{metrics['refresh_mode']}`",
-        "此入口直接复用官方 doc-search 的索引和强内容摘要保鲜；生成缓存仅写入可再生 docs/api-reference。",
+        "此入口直接复用官方 doc-search 的索引和强内容摘要保鲜；默认使用项目外索引。",
         "BM25 候选只用于定位符号，不代表唯一 owner、真实调用链或业务正确性；未召回不等于不存在。",
         "",
     ]
@@ -2520,7 +2557,7 @@ def _render_native_evidence(
             if source_contract is not None:
                 rendered = (
                     json.dumps(source_contract, ensure_ascii=False, indent=2) + "\n"
-                    if parsed.contract_evidence
+                    if parsed.contract_evidence or parsed.json
                     else render_source_parameters(source_contract)
                 )
                 return rendered, 0
@@ -2593,7 +2630,7 @@ def _render_native_evidence(
                 item.get("termination") == "budget_exhausted" for item in result["frontiers"]
             )
             code = 2 if interrupted else 0
-            if not parsed.full:
+            if not parsed.full and not parsed.json:
                 from .evidence_summary import path_summary
 
                 return path_summary(result), code
@@ -2645,6 +2682,7 @@ def _render_native_evidence(
         if not target_source_verified:
             overall_status = "PARTIAL"
         truncated = False
+        payload = {}
         if parsed.references:
             from .evidence_summary import reference_summary
 
@@ -2656,6 +2694,7 @@ def _render_native_evidence(
             )
             if refs.query_failed or refs.snapshot.get("sha256") != snapshot_sha256:
                 raise RuntimeError("引用查询失败或源码快照不一致")
+            payload["references"] = refs.native_document
             output.extend(reference_summary(refs, parsed.max_edges))
             if parsed.full:
                 output.append(
@@ -2674,6 +2713,7 @@ def _render_native_evidence(
             stack, notes, runs, truncated = hierarchy_stack(
                 repository, target, parsed, snapshot_sha256, current
             )
+            payload["hierarchy"] = stack
             if parsed.full:
                 output.extend(stack)
             else:
@@ -2682,6 +2722,25 @@ def _render_native_evidence(
             provider_runs.extend(runs)
             if notes or truncated:
                 overall_status = "PARTIAL"
+        elif parsed.json:
+            payload["edges"] = {}
+            for side in ("callers", "callees"):
+                if parsed.direction not in ("both", side):
+                    continue
+                edges, notes, runs, cut = _native_call_edges(
+                    repository,
+                    target,
+                    side,
+                    parsed.depth,
+                    parsed.max_edges,
+                    snapshot_sha256,
+                )
+                payload["edges"][side] = edges
+                diagnostics.extend(notes)
+                provider_runs.extend(runs)
+                truncated |= cut
+                if notes or cut:
+                    overall_status = "PARTIAL"
         elif not parsed.full:
             from .evidence_summary import call_stack
 
@@ -2713,6 +2772,21 @@ def _render_native_evidence(
         )
         if status != "COMPLETE" and overall_status == "COMPLETE":
             overall_status = "PARTIAL"
+        if parsed.json:
+            return json.dumps(
+                dict(
+                    target=target,
+                    definition=excerpt,
+                    source_snapshot=snapshot_sha256,
+                    status=overall_status,
+                    open_world=True,
+                    truncated=truncated,
+                    provider_runs=provider_runs,
+                    diagnostics=diagnostics,
+                    **payload,
+                ),
+                ensure_ascii=False,
+            ) + "\n", 0
         if truncated:
             output.extend(
                 [
@@ -2813,6 +2887,24 @@ def _execute_query(parsed: argparse.Namespace) -> int:
     try:
         parts = []
         return_code = 0
+        if parsed.json and (
+            parsed.rule
+            or sum(
+                (
+                    parsed.api is not None,
+                    parsed.graph_stats,
+                    parsed.symbol is not None or parsed.file is not None,
+                )
+            )
+            != 1
+        ):
+            raise ValueError("--json 只接受一类查询，规则使用 rqg rule --json")
+        if parsed.graph_action and (
+            parsed.api
+            or parsed.rule
+            or (parsed.graph_stats and parsed.graph_action != "stats")
+        ):
+            raise ValueError("请勿混合不同查询")
         if parsed.rule:
             _ensure_source_imports()
             from runtime.src.rule_lookup import (
@@ -2827,7 +2919,7 @@ def _execute_query(parsed: argparse.Namespace) -> int:
             )
         repo = (parsed.repo or Path.cwd()).resolve()
         if parsed.api is not None:
-            parts.append(_render_api(repo, parsed.api, 5))
+            parts.append(_render_api(repo, parsed.api, 5, parsed.output, parsed.json))
         if parsed.graph_stats:
             _ensure_source_imports()
             from runtime.src.evidence_graph import (
@@ -2838,7 +2930,7 @@ def _execute_query(parsed: argparse.Namespace) -> int:
             from runtime.src.evidence_statistics import graph_statistics
 
             graph, _, _ = load_graph(snapshot, ROOT, None)
-            parts.append(graph_statistics(graph))
+            parts.append(graph_statistics(graph, machine=parsed.json))
         if parsed.symbol is not None or parsed.file is not None:
             evidence, return_code = _render_native_evidence(parsed, repo)
             parts.append(evidence)

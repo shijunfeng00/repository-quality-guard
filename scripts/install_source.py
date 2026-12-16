@@ -41,7 +41,18 @@ def existing_graph(binary):
 
 
 def ensure_graph(rebuild, *, build_type=None):
-    """只在缺少原生 CLI 或显式要求时使用 Cargo 构建。"""
+    """Serialize explicit installation and first-use builds in the same environment."""
+    from runtime.install_dependencies import (
+        _bootstrap_single_flight,
+        load_bootstrap_settings,
+    )
+
+    with _bootstrap_single_flight(load_bootstrap_settings()):
+        _build_graph(rebuild, build_type=build_type)
+
+
+def _build_graph(rebuild, *, build_type=None):
+    """Check existing Graph after acquiring the bootstrap lock."""
     binary = (
         Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
     )
@@ -126,6 +137,10 @@ def main():
     )
     if not args.skip_graph:
         ensure_graph(args.rebuild_graph, build_type="debug" if args.debug_graph else args.build_type)
+
+    from scripts.rqg import install
+
+    install(ROOT)
 
 
 if __name__ == "__main__":

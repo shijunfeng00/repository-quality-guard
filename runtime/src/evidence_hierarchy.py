@@ -91,7 +91,18 @@ def _walk(repo, target, direction, parsed, snapshot, runs, issues):
                 )
             elif level < parsed.depth:
                 pending.append((other, path, seen + (other["declaration_id"],)))
-            frames.append((level, [row]))
+            if getattr(parsed, "json", False):
+                frames.append(
+                    dict(
+                        level=level,
+                        chain=path,
+                        source=owner,
+                        neighbor=other,
+                        cycle=loop,
+                    )
+                )
+            else:
+                frames.append((level, [row]))
     return frames, len(cache[target["declaration_id"]]), False
 
 
@@ -110,9 +121,14 @@ def hierarchy_stack(repo, target, parsed, snapshot, current):
         )
         truncated |= cut
         degrees[side] = count
+        if getattr(parsed, "json", False):
+            sections[direction] = frames
+            continue
         sections[side] = stack_section(
             side, frames, parsed.depth, inheritance=True, full=parsed.full
         )
+    if getattr(parsed, "json", False):
+        return sections, issues, runs, truncated
     output = [
         f"继承 Trace · {target['qualified_name']}  {degree_label(degrees)}",
         "基类 → 派生类 · 按直接类型去重",

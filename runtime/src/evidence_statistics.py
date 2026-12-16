@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 
 
-def graph_statistics(graph: dict) -> str:
+def graph_statistics(graph: dict, *, machine=False) -> str:
     """Summarize source-bound connectivity without inventing missing calls.
 
     Args:
@@ -90,6 +90,26 @@ def graph_statistics(graph: dict) -> str:
         "PROVEN" if item.get("proof_status") == "PROVEN" else "UNKNOWN"
         for item in effects
     )
+    if machine:
+        import json
+
+        return (
+            json.dumps(
+                dict(
+                    callables=len(callables),
+                    relations=relations,
+                    components=len(components),
+                    largest=largest,
+                    unlinked=len(callables - linked),
+                    augmented_components=len(augmented_components),
+                    augmented_largest=augmented_largest,
+                    effects=effect_contracts,
+                    open_world=True,
+                ),
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
     return (
         "\n".join(
             [

@@ -643,7 +643,7 @@ def prepare_graph_runtime() -> None:
     root = Path(__file__).resolve().parents[1]
     if not (root / "runtime/rqggraph/crates/restore.py").is_file():
         raise RuntimeError("部署目录缺少 Graph，请激活安装环境或指定 RQG_GRAPH_CLI。")
-    from scripts.install_source import ensure_graph
+    from scripts.install_source import _build_graph
 
     settings = load_bootstrap_settings()
     binary = Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
@@ -655,9 +655,11 @@ def prepare_graph_runtime() -> None:
                 raise RuntimeError("自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。")
             _log("未找到 rqg-graph，正在下载源码并编译安装 Graph，首次构建可能需要数十分钟。")
             try:
-                ensure_graph(True)
+                _build_graph(True)
             except subprocess.CalledProcessError as error:
-                raise RuntimeError(f"Graph 构建失败，请检查上方构建日志并重试：{error}") from error
+                raise RuntimeError(
+                    f"Graph 构建失败，请检查上方构建日志并重试：{error}"
+                ) from error
             _log(f"Graph 安装完成，继续执行原命令。路径 {binary}")
     os.environ["RQG_GRAPH_CLI"] = str(binary)
 

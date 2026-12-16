@@ -1,5 +1,5 @@
 schema=repository-quality-guard/release-v1
 version=0.22.7
 distribution=skill
-manifest_sha256=e03579d72fd1f86f56654c9834e17d86ec39cf0d7aea535beef7d166ea9c2c71
+manifest_sha256=6402e3f4f6219bbfb1f816d3d16b97f0d2aacac2084fd389b8d1f61921980c0c
 protected_file_count=729

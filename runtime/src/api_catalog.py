@@ -680,7 +680,14 @@ def _extract_api_records(
     with WorktreeReader(root) as reader:
 
         def source_for(relative: str) -> bytes:
-            """Supply captured bytes only while the catalog input digest still matches."""
+            """Supply captured bytes while the catalog input digest still matches.
+
+            Args:
+                relative: Repository path selected by the native declaration inventory.
+
+            Returns:
+                Verified source bytes for the requested file.
+            """
             status = reader.inspect(relative)
             if status is None or not status.regular:
                 raise ValueError(f"API Catalog 源码已删除: {relative}")
@@ -1035,7 +1042,17 @@ class _ApiBm25Index:
 
     @classmethod
     def for_catalog(cls, root, output, records, refresh):
-        """Apply incremental posting updates and publish a queryable snapshot."""
+        """Apply the posting delta and publish the new query snapshot.
+
+        Args:
+            root: Checkout owning the declarations.
+            output: Export directory used to scope private storage.
+            records: Current records in deterministic catalog order.
+            refresh: Input identity and native coverage from the catalog pass.
+
+        Returns:
+            Updated search index ready for immediate ranking.
+        """
         path = storage.index_path(root, output)
         try:
             payload = storage.prior_index(path, _FIELD_WEIGHTS, _ApiRecord)
@@ -1057,7 +1074,15 @@ class _ApiBm25Index:
 
     @classmethod
     def snapshot(cls, db, metadata):
-        """Use the identical ranking code with lazy posting and row access."""
+        """Prepare a lazy read view for the existing BM25 scorer.
+
+        Args:
+            db: Transaction held open throughout ranking.
+            metadata: Validated catalog order and normalization statistics.
+
+        Returns:
+            Search view whose posting and declaration readers share a snapshot.
+        """
         index = cls([])
         index.order = {i: n for n, i in enumerate(metadata["order"])}
         index.records = storage.SnapshotRecords(db, len(index.order), _ApiRecord)
@@ -1129,7 +1154,14 @@ class _ApiBm25Index:
         ranked = {}
 
         def specificity(idx):
-            """Prefer rare, independent character pairs over frequent UI terms."""
+            """Prefer rare independent character pairs over frequent UI terms.
+
+            Args:
+                idx: Declaration containing at least one query pair.
+
+            Returns:
+                Sum of reciprocal frequencies across comment fields.
+            """
             return sum(
                 1 / sum(len(self.postings[f].get(t, ())) for f in fields)
                 for t in sorted(anchors[idx])
@@ -1190,7 +1222,16 @@ class _ApiBm25Index:
     def search(
         self, query: str, limit: int = 10, *, terms: str = ""
     ) -> list[_ApiSearchHit]:
-        """Fuse independent ranked routes by declaration, retaining match provenance."""
+        """Fuse independent retrieval routes while preserving match provenance.
+
+        Args:
+            query: Original nonempty query used for exact-name priority.
+            limit: Maximum number of declarations to return.
+            terms: Optional manual hints in place of automatic expansion.
+
+        Returns:
+            Ranked declarations with matched fields and evidence locations.
+        """
         if not query.strip() or limit <= 0:
             raise ValueError("API 检索 query 不能为空且 limit 必须为正")
         original = Counter(_tokenize(query))
@@ -1198,7 +1239,14 @@ class _ApiBm25Index:
         direct = self._rank(original)
 
         def exact_match(i):
-            """Prefer an exact identifier before the per-route cutoff."""
+            """Identify exact declarations before the route cutoff.
+
+            Args:
+                i: Candidate ID from the original query.
+
+            Returns:
+                Whether the display name, qualified name or leaf matches exactly.
+            """
             record = self.records[i]
             name = _qualified(record)
             return query.strip() in (record.symbol, name, name.rsplit(".", 1)[-1])
@@ -1227,7 +1275,14 @@ class _ApiBm25Index:
                 scores[idx] += 1 / (60 + rank)
 
         def priority(i):
-            """Break fusion ties in catalog order for cold and incremental builds."""
+            """Order equal-scoring candidates deterministically across refreshes.
+
+            Args:
+                i: Document ID participating in the fused ranking.
+
+            Returns:
+                Exact-match priority, negative score, bridge priority and catalog order.
+            """
             return (not exact_match(i), -scores[i], i not in related, self.order[i])
 
         hits = []
@@ -1598,7 +1653,15 @@ def build_api_catalog(
 
 
 def search_output(root: Path, output: str | None) -> Path:
-    """Scope reusable query data to a canonical project without writing into it."""
+    """Resolve the export shared by API build and search.
+
+    Args:
+        root: Source checkout whose contents must stay clean.
+        output: Optional explicit export directory.
+
+    Returns:
+        An absolute export path scoped to the checkout by default.
+    """
     if output is not None:
         return Path(output).expanduser().resolve()
     parent = private_cache_directory("api-search")

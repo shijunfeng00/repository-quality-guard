@@ -4,10 +4,9 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
-import inspect
 from pathlib import Path
 import sys
-from ..core.case import TestCase, StatefulTestCase
+from ..core.case import TestCase, StatefulTestCase, collect_case_types
 
 _ROOTS = (TestCase, StatefulTestCase)
 _ALLOWED = {"get_enterpoint", "get_input_data", "get_output_data", "equals", "__init__"}
@@ -207,16 +206,12 @@ def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
             raise ImportError(f"Cannot load test source {path}")
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-        # Only resolve declared leaves. The metaclass checks their actual bases.
+        with collect_case_types(spec.name) as registered:
+            spec.loader.exec_module(module)
+        if names != registered.keys():
+            raise ValueError(f"Case declarations differ from registered leaves: {path}")
         for name in sorted(names):
-            cls = getattr(module, name)
-            if not (
-                inspect.isclass(cls)
-                and cls.__module__ == spec.name
-                and issubclass(cls, _ROOTS)
-            ):
-                raise ValueError(f"Invalid Case declaration: {name}")
+            cls = registered[name]
             case = cls()
             cases.append((f"{path.relative_to(root)}::{cls.__name__}", case))
     if not cases:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, ABCMeta, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Literal
@@ -30,6 +32,27 @@ class CaseConfig:
             raise ValueError("CaseConfig.process must be 'pool' or 'main'")
 
 
+_REGISTRATION = ContextVar("case_registration", default=None)
+
+
+@contextmanager
+def collect_case_types(module_name: str):
+    """Register concrete leaves during one test module import.
+
+    Args:
+        module_name: Import identity assigned by discovery. Nested imports are excluded.
+
+    Yields:
+        Local classes keyed by declaration name. The prior registry is restored on failure.
+    """
+    classes = {}
+    token = _REGISTRATION.set((module_name, classes))
+    try:
+        yield classes
+    finally:
+        _REGISTRATION.reset(token)
+
+
 class _DirectLeafMeta(ABCMeta):
     """Only the two public Case roots may directly implement ITestCase.
 
@@ -54,6 +77,9 @@ class _DirectLeafMeta(ABCMeta):
             )
         if result.__abstractmethods__:
             raise TypeError("Case must implement all four abstract methods")
+        registration = _REGISTRATION.get()
+        if registration is not None and registration[0] == result.__module__:
+            registration[1][name] = result
         return result
 
 

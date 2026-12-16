@@ -14,9 +14,23 @@ _MISSING = object()
 
 
 class PartialCaseError(RuntimeError):
-    """Retain already observed samples if an input/oracle iterator breaks."""
+    """Retain already observed samples if an input/oracle iterator breaks.
+
+    The runner reports them before recording the iterator failure.
+    """
 
     def __init__(self, label, source, cause, samples):
+        """Snapshot finished samples together with the failing iterator identity.
+
+        Args:
+            label: Public case label.
+            source: Input or oracle iterator.
+            cause: Exception raised while advancing the iterator.
+            samples: Earlier observations in execution order.
+
+        Returns:
+            None. The immutable sample sequence stays attached to this error.
+        """
         self.samples = tuple(samples)
         super().__init__(f"{label}: {source} iterator {type(cause).__name__}: {cause}")
 

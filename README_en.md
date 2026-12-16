@@ -67,15 +67,23 @@ RQG is also not a fixed rule set that every project must use unchanged. You can 
 
 # Language support
 
-RQG currently supports **Python, JavaScript, TypeScript, CSS, HTML, and C/C++**. Analysis depth varies by language, with Python receiving the deepest coverage.
+RQG audits **Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, CSS, and HTML**. Python has the broadest rule coverage. A single audit can cover a mixed repository, with different evidence available for each language.
 
-| Language | What RQG can currently check |
+| Language | Main checks |
 | --- | --- |
-| **Python** | Deepest support: functions, classes, inheritance, interface changes, call relationships, affected tests, and project-specific extensions |
-| **JavaScript / TypeScript** | Code structure, complexity, duplicate definitions, and parts of call/ownership analysis |
+| **Python** | Functions, classes, inheritance, interface changes, call relationships, and affected tests |
+| **JavaScript / TypeScript** | Complexity, duplicate implementations in the same scope, call relationships, and some cross-file parameter bindings |
+| **Java** | Method length, control-flow nesting, and branch count. Syntax alone cannot resolve an overloaded call |
+| **Go** | Function and method length, control-flow nesting, and branch count |
+| **Rust** | Length, control-flow nesting, and branch count for free functions and methods with bodies in `trait` and `impl` blocks |
+| **C** | Function length, control-flow nesting, and branch count |
+| **C++** | Changes in complexity and Bifrost checks for simple call chains. Compiler coverage is reported separately |
 | **CSS** | Syntax and structural issues such as duplicate declaration blocks |
-| **HTML** | Basic structural problems such as duplicate `id` values |
-| **C / C++** | Compares complexity with Tree-sitter and checks simple C++ call chains with Bifrost. Ordinary audits require no Clang installation. Compiler coverage is reported separately. |
+| **HTML** | Structural issues such as duplicate `id` values |
+
+Java, Go, Rust, and C share structural rules [QG014, QG016, and QG017](references/RULES.md). For example, excessive nesting in a Rust method can trigger QG016. To determine which implementation a call reaches, check the binding evidence and coverage returned by the query.
+
+The **API catalog** currently indexes Python, JavaScript, TypeScript, C++, and HTML. Java, Go, Rust, and C files still receive structural checks even when `doc-search` cannot find their functions.
 
 Even in mixed-language repositories, RQG can still manage the overall change scope, `修改说明.md`, project policy, and the final Git delivery gate. If a required parser is missing, RQG does not silently degrade and pretend the change passed.
 

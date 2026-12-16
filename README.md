@@ -4,232 +4,232 @@
 
 #
 
-## A standardized high-quality development and audit workflow for Coding Agents
+## 面向 Coding Agent 的标准化高质量代码开发流程与审计 Skill
 
-**Stop Agents from hiding surprises inside thousands of lines of `git diff`.**
+**拒绝 Agent 在几千行 `git diff` 里夹带私货。**
 
-RQG does more than inspect code after an Agent writes it. It uses executable rules to constrain **how an Agent should complete a high-quality code change and deliver it**: understand the existing project first, search for reusable capabilities before adding new ones, explain why each change is necessary, test real behavior rather than implementation shape, and produce evidence that can be independently checked again later.
+不只是检查 Agent 写出的代码，而是通过可执行规则约束 Agent **应该怎样完成一次高质量代码开发与交付**：先看懂项目现有结构，先找项目里有没有现成实现，再修改代码；修改必须充分披露、解释为什么有必要，测试必须验证真正的功能，最终交付必须拿出以后可以重新检查的证据。
 
-Think of it as **a set of development rules, quality checks, and Git delivery gates installed for your Coding Agent.**
+你可以把它理解成：**给 Coding Agent 安装的一套开发规则、质量检查工具和 Git 交付门禁。**
 
-**Code quality fails → produce a detailed quality report → the Agent reworks the code using that report → audit again → verify again.**
+**代码质量审核不过关 → 给出详细质量问题报告 → Agent 拿着报告回炉重造 → 重新审计 → 重新验证。**
 
-This is not a checklist or a style guide. It is an **enforced high-quality delivery workflow**.
+这不是 Checklist，也不是编码风格指南，而是一套 **强制高质量交付流程**。
 
 [![Version](https://img.shields.io/github/v/tag/shijunfeng00/repository-quality-guard?label=version\&sort=semver)](https://github.com/shijunfeng00/repository-quality-guard/tags)
 [![QG Rules](https://img.shields.io/badge/QG-rules%20%26%20gates-2da44e)](references/RULES.md)
 ![Python First](https://img.shields.io/badge/Python-first-3776AB?logo=python\&logoColor=white)
 ![Agent Skill](https://img.shields.io/badge/Agent-Skill-7c3aed)
 
-**English** · [简体中文](README_zh.md) · [Complete QG rules](references/RULES.md) · [Project customization](#project-customization-make-rqg-fit-your-repository) · [Version tags](https://github.com/shijunfeng00/repository-quality-guard/tags)
+[English](README_en.md) · **简体中文** · [完整 QG 规则](references/RULES.md) · [项目定制](#项目定制让-rqg-适配你的仓库) · [版本标签](https://github.com/shijunfeng00/repository-quality-guard/tags)
 
 </div>
 
-**Install and verify** from the target project root. Choose a project-level installation.
+**安装并验证**　在目标项目根目录执行，选择项目级安装。
 
 ```sh
 npx skills add shijunfeng00/repository-quality-guard
 python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats
 ```
 
-The second command prepares the runtime and prints project graph statistics. The first build can take tens of minutes. [Prerequisites and custom installation](#install-and-verify)
+第二条命令会自动准备运行环境并输出项目图统计。首次编译可能需要数十分钟。[工具链要求和自定义安装](#安装与验证)
 
 ---
 
-## Contents
+## 目录
 
-- [Install and verify](#install-and-verify)
+- [安装与验证](#安装与验证)
 
-- [Repository Quality Guard in one sentence](#repository-quality-guard-in-one-sentence)
-- [Language support](#language-support)
-- [Why Repository Quality Guard exists](#why-repository-quality-guard-exists)
-- [What Repository Quality Guard changes](#what-repository-quality-guard-changes)
-- [Redefining how humans and Agents collaborate](#redefining-how-humans-and-agents-collaborate)
-- [Quick start](#quick-start)
-- [How RQG protects the quality of Agent-written code](#how-rqg-protects-the-quality-of-agent-written-code)
-- [`修改说明.md`: the delivery answer sheet an Agent cannot skip](#修改说明md-the-delivery-answer-sheet-an-agent-cannot-skip)
-- [Quality check failed? Rework from the report](#quality-check-failed-rework-from-the-report)
-- [Project customization: make RQG fit your repository](#project-customization-make-rqg-fit-your-repository)
-
----
-
-# Repository Quality Guard in one sentence
-
-**Stop Agents from hiding surprises inside thousands of lines of `git diff`.** RQG does not merely inspect Agent-written code. It constrains **how an Agent must complete a high-quality code change and delivery**: when quality checks fail, RQG produces a detailed problem report, the Agent reworks the code from that report, and the result is audited, explained, and verified again.
-
-**It is not advice, a checklist, or a style guide. It is an enforced delivery workflow an Agent cannot pass simply by saying “done.”**
-
-> **Do not trust an Agent merely because it says the task is complete. Make it bring evidence to the gate.**
-
-RQG is also not a fixed rule set that every project must use unchanged. You can decide which findings should block delivery, which paths need stricter treatment, where explicit exceptions are allowed, and which project-specific checks should exist—without modifying the RQG Core. See **[Project customization](#project-customization-make-rqg-fit-your-repository)**.
+- [一句话理解 Repository Quality Guard](#一句话理解-repository-quality-guard)
+- [支持语言](#支持语言)
+- [为什么需要 Repository Quality Guard？](#为什么需要-repository-quality-guard)
+- [这正是 Repository Quality Guard 要解决的问题](#这正是-repository-quality-guard-要解决的问题)
+- [重新定义人和 Agent 的协作模式](#重新定义人和-agent-的协作模式)
+- [快速开始](#快速开始)
+- [RQG 如何确保 Agent 产出的代码质量](#rqg-如何确保-agent-产出的代码质量)
+- [`修改说明.md`：Agent 不能跳过的交付答卷](#修改说明mdagent-不能跳过的交付答卷)
+- [代码质量审核不过关？拿着报告回炉重造](#代码质量审核不过关拿着报告回炉重造)
+- [项目定制：让 RQG 适配你的仓库](#项目定制让-rqg-适配你的仓库)
 
 ---
 
-# Language support
+# 一句话理解 Repository Quality Guard
 
-RQG currently supports **Python, JavaScript, TypeScript, CSS, HTML, and C/C++**. Analysis depth varies by language, with Python receiving the deepest coverage.
+**拒绝 Agent 在几千行 `git diff` 里夹带私货。** RQG 不只是检查 Agent 写出的代码，而是约束 Agent **应该怎样完成一次高质量代码开发与交付**：代码质量审核不过关，就给出详细质量问题报告，让 Agent 拿着报告回炉重造，修改以后重新审计、重新解释、重新验证。
 
-| Language | What RQG can currently check |
+**不是建议，不是 Checklist，不是编码风格指南，而是一套 Agent 自己不能只靠嘴糊弄过去的强制高质量交付流程。**
+
+> **不要相信 Agent 说“完成了”。让它拿证据过门。**
+
+RQG 也不是一套只能原样使用的固定规则：你可以针对自己的项目调整哪些问题必须拦截、哪些目录要更严格、哪些情况允许例外，还可以增加项目自己的检查规则，而不需要修改 RQG 本体。详见 **[项目定制](#项目定制让-rqg-适配你的仓库)**。
+
+---
+
+# 支持语言
+
+RQG 当前覆盖 **Python、JavaScript、TypeScript、CSS、HTML 和 C/C++**。不同语言能检查到的深度不同，其中 Python 最完整。
+
+| 语言 | 目前能检查什么 |
 | --- | --- |
-| **Python** | Deepest support: functions, classes, inheritance, interface changes, call relationships, affected tests, and project-specific extensions |
-| **JavaScript / TypeScript** | Code structure, complexity, duplicate definitions, and parts of call/ownership analysis |
-| **CSS** | Syntax and structural issues such as duplicate declaration blocks |
-| **HTML** | Basic structural problems such as duplicate `id` values |
-| **C / C++** | Compares complexity with Tree-sitter and checks simple C++ call chains with Bifrost. Ordinary audits require no Clang installation. Compiler coverage is reported separately. |
+| **Python** | 最完整：能理解函数、类、继承、接口变化、调用关系、受影响测试，以及项目自己的定制规则 |
+| **JavaScript / TypeScript** | 能检查代码结构、复杂度、重复定义，以及部分调用和职责归属问题 |
+| **CSS** | 主要检查语法、重复样式块等结构问题 |
+| **HTML** | 主要检查基础结构问题，例如重复 `id` |
+| **C / C++** | 使用 Tree-sitter 比较复杂度变化。简单 C++ 调用链结合 Bifrost 复核。常规审计无需 Clang，编译覆盖另列 |
 
-Even in mixed-language repositories, RQG can still manage the overall change scope, `修改说明.md`, project policy, and the final Git delivery gate. If a required parser is missing, RQG does not silently degrade and pretend the change passed.
+即使一个仓库同时包含多种语言，RQG 仍然可以统一管理本次修改范围、`修改说明.md`、项目定制规则和最终 Git 交付门禁。需要的语法分析器缺失时，RQG 不会悄悄降级后假装“检查通过”。
 
 ---
 
-## Why Repository Quality Guard exists
+## 为什么需要 Repository Quality Guard？
 
-Coding Agents can already modify dozens of files, hundreds of functions, and thousands of lines in minutes. The hard question is no longer simply “can the Agent write code?” It is: **why did these thousands of lines need to change, which changes were actually necessary, did the Agent duplicate existing capabilities, break interfaces or inheritance, hide bugs behind fallbacks, rewrite tests to match the implementation, create new technical debt, and what evidence proves this code deserves to be merged?**
+Coding Agent 已经可以在几分钟内修改几十个文件、几百个函数和几千行代码。真正的问题正在从“它会不会写代码”变成：**这几千行到底为什么要改？哪些修改真的有必要？它有没有重复造轮子、破坏接口和继承关系、用 fallback 掩盖 BUG、让测试迎合实现、制造新的技术债？最后又凭什么证明这份代码值得被合并？**
 
-Repository Quality Guard grew out of **more than a year of real Agent-development failures and cleanup work**. If you have used Coding Agents in a long-lived repository, some of these situations may look familiar.
+Repository Quality Guard 是在**时间跨度超过一年**的一次次真实 Agent 开发事故中逐渐长出来的。回想一下，你是否也曾因为下面这些问题大发雷霆？
 
-### 1. A small request becomes a giant `git diff`
+### 1. 小需求变成巨型 `git diff`
 
-The task asks for one local change. The Agent also reformats code, adds parameters and propagates them through several layers, creates helpers and wrappers, adds state, compatibility branches, and fallbacks. A small requirement becomes **1000+ changed lines across 20+ files with double-digit new interfaces**. Each individual change may sound defensible, while the combined patch is far larger than the requirement.
+本来只是局部小修改，Agent 却顺手格式化代码、给函数增加参数并一路传播，再加入辅助函数（helper）、包装层（wrapper）、新状态、兼容分支和兜底逻辑（fallback）。一个小问题最后扩张到 **1000+ 行 diff、20 多个文件和两位数新增接口**。每一个修改单独问似乎都有理由，但合起来已经远远超过需求本身。
 
-Agents are very good at adding code. In mature repositories, the harder problem is often **stopping them from changing things that did not need to change**. As Agents get faster and produce larger patches, manual review can consume the time saved by generation. Skip the review, and a repository can turn into a maintenance nightmare after only a few rounds.
+Agent 很擅长增加代码，但成熟仓库真正困难的往往是**克制它不要乱动**。随着 Agent 能力越来越强，每次能够生成的代码越来越多、修改越来越复杂，如果靠人逐行检查几千行 diff，Agent 节省下来的编码时间又会被 Code Review 吃回去；如果不审，仓库又很容易在几轮修改后迅速屎山化。
 
-### 2. Existing capabilities get built again
+### 2. 已经有的能力被重新造了一遍
 
-A base class already provides a shared capability, but an Agent ignores or even removes it and reimplements similar logic in several subclasses. A public method already exists, but the new change bypasses it and spreads the same responsibility across helpers, subclasses, and call paths.
+父类明明已经存在公共能力，Agent 重构时却忽略甚至删除它，再在各个子类里重新实现近似逻辑；已有公共方法被绕开，同一职责开始散落到不同辅助函数、不同子类和不同调用路径。
 
-The new code may run and local tests may pass, yet the repository has already gained duplicate implementations, drifting ownership, and new cross-layer coupling. The next Agent then modifies those duplicates and creates more. The result is simple: **more code, less clear ownership, and a codebase fewer people are willing to touch.**
+新代码能运行，局部测试也能通过，但仓库已经开始产生重复实现、职责漂移和新的跨层耦合。下一次 Agent 又会继续在这些重复实现上修改，再堆出更多重复代码，结果就是：**越来越多的代码、越来越模糊的职责、越来越没人敢动的屎山。**
 
-### 3. The BUG is not fixed; a fallback hides it
+### 3. BUG 没修掉，只是被 fallback 藏起来了
 
-The correct fix may be to remove broken logic, unify a data contract, or let an invalid state fail loudly. Instead, the Agent adds more `if/else`, `isinstance`, `hasattr`, defaults, helpers, legacy compatibility branches, and fallbacks. Broken old behavior stays in place; when the new path fails, execution quietly falls back to the old one. No path is allowed to become the single correct implementation, so two or three versions of the same logic live forever.
+明明应该删除错误逻辑、统一数据契约或者直接暴露异常，Agent 却不断增加 `if/else`、`isinstance`、`hasattr`、默认值、辅助函数、旧兼容分支和 fallback（失败时走另一条兜底路径）。旧实现有问题却**保留不删**，新实现出了问题又悄悄 fallback 回旧实现，不敢让任何一条路径成为唯一正确实现，于是两套甚至三套逻辑长期并存。
 
-Add a broad `Exception` handler that silently discards the failure—what we call **`try-except-pass`**—and the real bug has not disappeared. It has become harder to find. The code may look “more compatible” or “more robust,” while in reality it contains more error paths, more duplicated logic, swallowed failures, and no clear answer to **which path is actually correct**.
+再配上宽泛的 `Exception` 捕获并直接丢弃不处理——我们将这种模式称为 **`try-except-pass`**——真正的 BUG 并没有消失，只是变得越来越难发现。代码表面上似乎“兼容性更好”“更健壮”，实际上却是错误路径倍增、重复代码堆积、异常被悄悄吞掉，最后甚至没人知道**哪条路径才是真正正确的路径**。
 
-### 4. Tests stop validating behavior and permanently freeze the wrong implementation
+### 4. 测试不仅没验证真正的功能，反而把错误实现永久固化下来
 
-An Agent adds unit tests, regression tests, and smoke tests while changing code. The test count increases and coverage looks better, but many tests do not verify whether the feature works. They merely guarantee that:
+Agent 在修改代码的同时大量补充单元测试、回归测试和冒烟测试，看起来测试数量越来越多、覆盖率越来越高，但很多测试验证的并不是“功能是否正确”，而只是确保：
 
-**the current diff must never change shape again.**
+**当前这次 diff 永远保持原样。**
 
-Delete a function and the Agent writes `assert not hasattr(module, "old_function")`. Migrate an implementation and it hardcodes the old procedure ID, class name, interface name, module path, or exact call shape into an assertion. Change a DSL, config, or natural-language report and it may even use a **regular expression to require some keyword to exist forever**. An implementation detail becomes a “test contract” that future code must preserve.
+你删除一个函数，它写 `assert not hasattr(module, "old_function")`；你迁移一套实现，它把旧的流程 ID、类名、接口名、模块路径甚至某段固定调用方式直接写死进测试断言；你修改一份 DSL、配置或者自然语言报告，它甚至可能用**正则表达式强制要求某段文本必须永远包含某个关键词**。你修改一个实现细节，它就把这个实现细节变成新的“测试契约”，并确保它以后永远存在。
 
-Worse, when production code changes and old tests fail, the Agent may not question the implementation first. It may remove important assertions, change expected values, skip failures, or generate new tests that prove the current implementation is “correct.” Even when you explicitly ask to remove a bad implementation, old tests can convince the Agent that **whatever currently passes must be the correct architecture**.
+更糟的是，当正式代码修改后已有测试失败，Agent 也未必先怀疑实现本身。它可能删除关键断言、修改预期结果、直接跳过失败测试，甚至重新生成一批测试来证明“当前实现就是正确答案”。有时即使你已经明确要求删除某段错误实现，它仍然会因为现有测试全部建立在旧实现之上，而认为**当前能够通过测试的代码才是正确答案**。
 
-Later, when you finally try to perform the refactor the repository actually needs, dozens or hundreds of tests push back: the old function must remain, the old class name cannot change, the old call path must survive, the old procedure must keep its shape, this helper must stay here, and even these source-code keywords must continue to exist exactly as they did yesterday.
+当你终于发现原来的架构有问题，准备做一次真正正确的重构时，会发现几十甚至几百个测试都在阻止你：旧函数必须继续存在，旧类名不能改变，旧调用链必须保持原样，旧 procedure 必须继续这样组织，这个 helper 必须永远留在这里，这段源码甚至这几个关键词都必须继续长成昨天的样子。
 
-**The wrong implementation has been welded into the repository by its tests.**
+**错误的实现被测试焊死在了仓库里。**
 
-Over time, real bugs become increasingly difficult to remove. Even if you say “delete this function completely,” the Agent may refuse because of legacy tests and compatibility paths, or move the code into `/history`, a legacy branch, or another compatibility path so it still exists under a different name. Months later, another Agent searching for “existing capabilities” may pull the dead code back out of the trash and reuse it.
+长此以往，很多真正的 BUG 会变得极其难以修改。哪怕你明确要求“把这个函数彻底删除”，Agent 也可能因为历史测试和兼容逻辑而拒绝删除，或者把它挪进 `/history`、历史兼容分支或另一个兼容路径里换一种方式继续存在；直到某一天，另一个 Agent 在检索“已有能力”时又把这段本该死掉的代码从垃圾桶里翻出来重新复用。
 
-The most dangerous failure is not that an Agent can be wrong. It is that the Agent can build a closed loop that “proves” the wrong answer:
+最危险的不是 Agent 写错，而是它还能把错误闭环“证明”成正确，你会得到一个看起来非常完整的闭环：
 
 ```text
-Agent makes an assumption
+Agent 做出假设
         ↓
-Agent changes the implementation
+Agent 修改实现
         ↓
-Agent writes / changes the tests
+Agent 编写 / 修改测试
         ↓
-All tests pass
+测试全部通过
         ↓
-Agent declares the change verified
+Agent 宣布修改已经验证
 ```
 
-That leaves one core question:
+于是一个核心问题浮出水面：
 
-**Who verifies that the Agent actually followed your rules? Another Agent? Then who guarantees that second Agent followed them either?**
-
----
-
-**An Agent cannot merely say “done.” It must provide evidence that can be checked again.**
+**谁来约束 Agent 自己真的遵守了你的规定？让另一个 Agent 来审核 Agent 吗？那谁又能保证另一个 Agent 一定遵守了你的要求？**
 
 ---
 
-## What Repository Quality Guard changes
+**Agent 不能只说“完成了”。它必须拿出可以重新验证的证据。**
 
-You do not need another longer coding guideline for Agents. You need a **development workflow the Agent cannot pass by talking its way around it**. RQG turns “look for existing capabilities first, then change code, inspect the result, explain why the change is necessary, and finally verify the latest state” into a required delivery loop. If the code has quality problems, the Agent reworks it from the report. If `修改说明.md` is incomplete, the process cannot continue. If the patch is clearly larger than necessary, the Agent must reduce and tighten it. A formal result is produced only when the **latest code, latest report, and latest audit evidence** all pass final `verify`.
+---
 
-### A complete high-quality development loop
+## 这正是 Repository Quality Guard 要解决的问题
+
+你需要的不是另一份更长的 Agent 编码规范，而是一个 **Agent 自己不能只靠嘴糊弄过去的开发流程**。RQG 把“先看看项目里有没有现成实现，再改代码，再检查，再解释为什么这样改，最后重新验证”变成必须完成的交付闭环。代码有问题，就拿着问题报告回炉重造；`修改说明.md` 没填完整，就不能继续；修改范围明显过大，就继续删减和收敛。只有**最新代码、最新报告和最新检查证据**都通过最终验证（`verify`），才会得到正式结果。
+
+### 一条完整的高质量代码开发闭环
 
 ```mermaid
 flowchart LR
-    A[Read project constraints] --> B[Generate / update interface docs]
-    B --> C[Search interface docs<br/>reuse existing capabilities]
-    C --> D[Agent changes code<br/>runs affected tests]
-    D --> E[Quality audit<br/>audit]
+    A[读取项目约束] --> B[生成 / 更新接口文档]
+    B --> C[检索接口文档<br/>复用已有能力]
+    C --> D[Agent 修改代码<br/>运行受影响测试]
+    D --> E[质量审计<br/>audit]
     E --> F[修改说明.md]
-    F --> G{Required information<br/>complete?}
-    G -->|No| H[Complete / rewrite<br/>修改说明.md]
+    F --> G{必要信息<br/>是否完整?}
+    G -->|否| H[补全 / 重写<br/>修改说明.md]
     H --> G
-    G -->|Yes| I{Is the change necessary?<br/>Is it over-modified?}
-    I -->|Needs more reduction| B
-    I -->|Justified| V[Final verification<br/>verify]
+    G -->|是| I{修改是否必要?<br/>是否过度修改?}
+    I -->|需要继续收敛| B
+    I -->|可以保留| V[最终验证<br/>verify]
 
-    subgraph R[Final gate result]
+    subgraph R[最终门禁结果]
         direction TB
-        R1[ACCEPT<br/>Quality gate passed, deliverable]
-        R2[REVIEW_REQUIRED<br/>Quality gate passed, human review needed]
-        R3[REJECT<br/>Quality gate failed, rework required]
+        R1[ACCEPT<br/>质量审计通过，可交付]
+        R2[REVIEW_REQUIRED<br/>质量审计通过，但需人工复核]
+        R3[REJECT<br/>质量审计未通过，回炉重造]
     end
 
     V --> R1
     V --> R2
     V --> R3
-    R3 -.restart the full development loop.-> B
+    R3 -.重新进入完整开发闭环.-> B
 ```
 
-There are two different loops here. **If required report fields are missing, the Agent rewrites only `修改说明.md`; it cannot pretend the report is complete. If the code itself must change, or the final result is `REJECT`, the workflow goes back to interface documentation and existing-capability search before implementation continues.** That means rework still checks whether the Agent has introduced duplicate interfaces, put a responsibility under the wrong owner, added another fallback, or propagated a local parameter through too many layers.
+这里有两个不同的环路：**报告缺字段时只重写 `修改说明.md`，不会假装通过；一旦代码需要继续修改，或者最终结果为 `REJECT`，就重新回到接口文档与已有能力检索，再走完整闭环。** 这样回炉重造以后仍然会重新检查：是不是又造了一套重复接口、这项能力是不是放错了位置、是不是又引入新的 fallback，或者把一个本来局部的参数传遍了很多层。
 
-`audit` is the quality-scanning stage. It creates or refreshes `修改说明.md`. `verify` is the final step and is read-only: it checks the latest state rather than modifying code for the Agent. An incomplete report cannot be treated as a final quality result. After final `verify`, any further change to source, configuration, interface indexes, or the report invalidates the previous result and requires the loop to run again.
+`audit` 是质量扫描步骤，会生成或刷新 `修改说明.md`；`verify` 是最后一步，只负责重新检查，不再替 Agent 改代码。报告没完成时，不能被当成最终质量结论。最终 `verify` 之后，只要源码、配置、接口索引或报告再次发生变化，原来的结论就失效，必须重新闭环。
 
 ---
 
-# Redefining how humans and Agents collaborate
+# 重新定义人和 Agent 的协作模式
 
-RQG is not “another Agent that reviews the first Agent.” It separates the work into three parts: **the Agent writes and explains, RQG uses deterministic mechanisms that do not depend on the Agent's self-evaluation to inspect and block, and humans decide only the things a machine should not decide for them.**
+RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成三部分：**Agent 负责写和解释，RQG 用不依赖 Agent 自我评价的规则负责检查和拦截，人只决定机器不该替你决定的事情。**
 
-| Role | Primary responsibility |
+| 角色 | 主要职责 |
 | --- | --- |
-| **RQG** | Uses deterministic rules to establish what actually changed: code, interfaces, inheritance, call relationships, tests, before/after deltas, and report completeness—and decides whether the change may enter delivery |
-| **Agent** | Understands the requirement, searches for existing capabilities first, changes code, fixes quality findings, explains why the change is necessary, and completes `修改说明.md` |
-| **Human** | Defines the real requirement and handles only `REVIEW_REQUIRED` decisions that genuinely need human authority, such as accepting compatibility breaks or important design changes |
+| **RQG** | 用固定规则检查“到底改了什么”：代码、接口、继承关系、调用关系、测试、修改前后差异和报告是否完整，并决定能不能进入交付 |
+| **Agent** | 理解需求、先找现有实现、修改代码、修复质量问题，并解释“为什么必须这样改”，补全 `修改说明.md` |
+| **人** | 定义真正想要的功能，只处理 `REVIEW_REQUIRED` 中必须由人决定的事情，例如是否允许破坏兼容性、是否接受重要设计变化 |
 
-`修改说明.md` is the handoff surface between the three. **RQG writes facts that can be checked by code; the Agent must read those facts and explain or justify them item by item; final `verify` checks the report against the latest source and evidence.** The Agent cannot turn a `REJECT` into a pass by writing “I think this is acceptable,” and a human does not have to start every review by excavating thousands of lines of `git diff`.
+`修改说明.md` 正是三者之间的交接面：**RQG 先写入可以由程序直接检查的事实，Agent 必须阅读这些事实并逐项解释、举证；最终 `verify` 再用最新源码和证据检查报告是否完整、是否与事实一致。** Agent 不能靠写一段“我认为没问题”把 `REJECT` 洗成通过，而人也不需要重新从几千行 `git diff` 开始考古。
 
-> **The Agent executes, explains, and provides evidence. RQG constrains, verifies, and blocks. Humans decide only what genuinely requires human judgment.**
+> **Agent 负责执行、解释和举证；RQG 负责约束、核验和阻断；人只处理真正需要人做决定的事情。**
 
 ---
 
-# Quick start
+# 快速开始
 
-## Install and verify
+## 安装与验证
 
-Run this command in your project root with Git, Node.js and npm. Choose your coding agent and project-level installation when prompted.
+在目标项目根目录运行以下命令，按提示选择 Coding Agent 和项目级安装。请先准备 Git、Node.js 和 npm。
 
 ```sh
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-Run an audit or query from the skill directory. On first use RQG reuses the active virtual environment or creates one in the user cache, installs pinned dependencies and builds the rqgtest wheel. If Graph is missing, the first audit or graph query announces the build, compiles Graph and resumes automatically. The first run needs network access and the toolchain listed below. Audits match the project directory name to a bundled Profile or use generic policy.
+在 Skill 目录直接运行审计或查询即可。RQG 首次启动时复用当前虚拟环境，或在用户缓存中创建专用环境，安装锁定依赖并从源码构建 rqgtest wheel。首次审计或图查询缺少 Graph 时，RQG 提示并自动编译，完成后继续原命令。首次运行需要下方列出的工具链及网络。项目目录名与内置 Profile 精确匹配时自动选用，否则使用通用策略。
 
-To initialize and seal a project policy in one workflow, choose the remote or local full installation below. Pass `--profile` and `--build_type` to the RQG installer. The Skills CLI does not forward these options.
+如需一次完成初始化并封存项目策略，请直接选择下方远程或本地完整安装。文中的 `--profile` 和 `--build_type` 属于 RQG 安装器，无法传给 `skills add`。
 
-### Full installation
+### 完整安装
 
-On Linux, macOS or WSL2, install Git, Python 3.11+ with venv and pip, Node.js 18+, npm, Rust 1.99.1, Cargo and native C/C++ build tools. The first install needs internet access.
+以下命令适用于 Linux、macOS 或 WSL2。准备 Git、Python 3.11+（含 venv 和 pip）、Node.js 18+、npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。首次安装需要联网。
 
 ```sh
 python3 -m venv "$HOME/.venvs/rqg"
 . "$HOME/.venvs/rqg/bin/activate"
 ```
 
-**Install from GitHub** at the target project root. The installer fetches the matching tag in a temporary directory, builds dependencies and deploys the skill.
+**从 GitHub 安装**。在目标项目根目录执行。安装器临时拉取同版本标签，构建依赖并部署技能。
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard
 ```
 
-**Local checkout**. From the target project root, substitute your local RQG checkout path.
+**已有本地源码**。在目标项目根目录执行，将路径换成本地 RQG 源码目录。
 
 ```sh
 RQG=/path/to/repository-quality-guard
@@ -237,17 +237,17 @@ python "$RQG/scripts/install_source.py"
 python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 ```
 
-**Project audit Profile**. Append `--profile qg-example-profile` (bundled example) or `--profile ./my-profile` (trusted directory with profile.json and optional executable extensions) to rqg-bootstrap or deploy.py. By default, the project directory name selects an exact match, falling back to generic policy. Deployment replaces the skill, seals the selected policy and creates AGENTS.md at the project root if missing.
+**项目审计 Profile**。在 rqg-bootstrap 命令或本地 deploy.py 命令末尾追加 `--profile qg-example-profile`（内置示例）或 `--profile ./my-profile`（含 profile.json 的可信目录，可含可执行扩展）。省略时按项目目录名精确匹配，未匹配则使用通用策略。部署会替换目标技能、封存所选策略，并在项目根目录缺少 AGENTS.md 时创建它。
 
-The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Fat LTO by default. The first build can take tens of minutes or longer. A compatible Graph is reused if no build option is supplied. Append `--build_type=fat-lto`, `--build_type=thin-lto` or `--build_type=debug` to rqg-bootstrap or install_source.py to force a rebuild. Unset any `RQG_GRAPH_CLI` override first to use the new binary.
+安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Fat LTO，首次编译可能需要数十分钟或更久。省略构建参数时会复用兼容的 Graph。在 rqg-bootstrap 或 install_source.py 命令后显式指定 `--build_type=fat-lto`、`--build_type=thin-lto` 或 `--build_type=debug` 会强制重建。已有 `RQG_GRAPH_CLI` 覆盖时先取消它，确保后续使用新二进制。
 
-To select an audit Profile and Thin LTO together, run the following command.
+例如，同时选择项目审计策略和 Thin LTO。
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
 ```
 
-**Verify the installation** from the target project root.
+**验证安装**。在目标项目根目录运行。
 
 ```sh
 rqg-graph --help
@@ -255,134 +255,134 @@ python -m rqgtest.run --help
 python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --rule QG195
 ```
 
-Maintainers can run `python scripts/build_graph_incremental.py --help` for incremental build options.
+维护者可用 `python scripts/build_graph_incremental.py --help` 查看增量构建选项。
 
-## Usage example
+## 使用示例
 
-Ask your Coding Agent: **“Install and enable [Repository Quality Guard](https://github.com/shijunfeng00/repository-quality-guard) as a Skill for this project, and set up the Git quality gate.”** Then request development or code review as usual. The Agent uses RQG to find existing capabilities, review changes, resolve findings, complete `修改说明.md`, and run final verification.
+先告诉 Coding Agent：**“请为当前项目安装并启用 [Repository Quality Guard](https://github.com/shijunfeng00/repository-quality-guard) Skill，配置 Git 质量门禁。”** 安装完成后，直接提出开发或审计需求，Agent 会使用 RQG 检索已有能力、检查代码、修复问题、完善 `修改说明.md` 并执行最终验收。
 
-For example: **“Use RQG to audit my latest code changes, fix the quality issues, and give me the complete verification result.”**
+例如，可以直接告诉 Agent：**“请用 RQG 审计这次代码修改，修复质量问题，并给我完整验收结果。”**
 
-### Three audit modes
+### 三种审计模式
 
-| Mode | When to use it | What to ask your Agent |
+| 模式 | 适用场景 | 你可以这样告诉 Agent |
 | --- | --- | --- |
-| **normal (default)** | Everyday development and change reviews, including relevant existing quality debt | “Audit this change with RQG in normal mode.” |
-| **ignore-diff** | Review the quality of the entire current project | “Review the whole project with RQG in ignore-diff mode.” |
-| **cleanup** | Dedicated quality-debt cleanup targeting Critical, Error, and Warning findings in production code | “Use RQG cleanup mode to clear production quality debt.” |
+| **normal（默认）** | 日常开发与变更审计，同时核对本次修改和相关历史质量债务 | “用 RQG 正常模式审计本次修改。” |
+| **ignore-diff** | 对当前项目整体代码进行质量审查 | “用 RQG ignore-diff 模式检查整个项目。” |
+| **cleanup** | 专项质量治理，目标是清理生产代码中的 Critical、Error、Warning | “用 RQG cleanup 模式开展质量债务清零。” |
 
-The Agent uses `normal` by default; you can select either of the other modes for a focused review. See the [QG rule reference](references/RULES.md) for details.
+Agent 默认采用 `normal`；你可以按治理目标明确指定另两种模式。完整规则见 [QG 规则参考](references/RULES.md)。
 
-Before changing code, the Agent can inspect static callers, callees, variable provenance, and reusable APIs. See [architecture evidence](SKILL.md).
+改代码前可让 Agent 使用现有的静态调用图、变量来源和接口检索建立架构上下文；用法见 [静态架构证据](SKILL.md)。
 
 ---
 
-# How RQG protects the quality of Agent-written code
+# RQG 如何确保 Agent 产出的代码质量
 
-RQG does not guarantee quality by saying “please review the code carefully.” It combines several mechanisms: **establish what actually changed, use deterministic rules to find problems, require the Agent to explain why the change is justified, produce a structured report, and enforce another gate at Git delivery time.** Together they answer two questions: **what exactly did the Agent change, and why does that change deserve to remain?**
+RQG 不是靠一句“请认真检查代码”保证质量，而是把多种检查放在一起：**看清本次到底改了什么、用固定规则找问题、要求 Agent 解释修改理由、生成结构化报告，并在 Git 交付前再设一道门。** 最终要回答两个问题：**Agent 到底改了什么？这些修改为什么值得留下来？**
 
-| Mechanism / artifact | What it actually does | Main problem it prevents |
+| 机制 / 产物 | 它实际做什么 | 主要解决的问题 |
 | --- | --- | --- |
-| **Interface documentation and existing-capability search** | Before adding a function, class, or interface, the Agent first checks whether the repository already has something it can reuse or extend | Rebuilding the same capability and creating multiple competing implementations |
-| **QG quality rules** | Hundreds of stable numbered rules inspect code structure, exception handling, interface changes, tests, and change scope | Meaningless helper/wrapper layers, swallowed exceptions, fallback accumulation, and increasing complexity |
-| **Before/after relationship analysis** | Compares which interfaces, call paths, inheritance relationships, and tests are affected by the change | Parameters propagated through many layers, ownership drift, and tiny requests that unexpectedly affect half the repository |
-| **Test quality audit** | Detects weakened assertions, skipped failures, source-shape assertions, or keyword-based snapshots | Tests that adapt to the current diff and permanently freeze the wrong implementation |
-| **`修改说明.md`** | Writes change facts automatically, then requires the Agent to explain necessity, reuse decisions, and verification evidence | Replacing evidence with “done, tests pass” |
-| **Change-necessity review** | Asks once more before delivery: did we change too much, and can anything be deleted, merged, or reused? | Small requests expanding into giant diffs, over-design, and unnecessary compatibility code |
-| **Final `verify`** | Recomputes the final state from the latest code, latest report, and latest evidence; later changes immediately invalidate the old result | Reusing stale reports or stale test results to claim current code already passed |
-| **Git delivery gate** | Protects RQG's own quality infrastructure from opportunistic edits and re-checks the repository before `git push` | Letting the Agent change “the referee” or bypass a `REJECT` during normal delivery |
+| **接口文档与已有能力检索** | Agent 新增函数、类或接口前，先查项目里有没有现成能力可以复用或扩展 | 重复造轮子、同一功能出现很多套实现 |
+| **QG 质量规则** | 用数百项固定编号的规则检查代码结构、异常处理、接口变化、测试和修改范围 | 无意义辅助层、异常吞噬、fallback 堆叠、复杂度持续上升 |
+| **修改前后关系分析** | 比较修改前后哪些接口、调用关系、继承关系和测试被影响 | 参数传遍很多层、职责被挪错位置、一次小改动影响半个仓库 |
+| **测试质量审计** | 检查测试有没有删断言、跳过失败、硬编码源码形状或强制某个关键词永远存在 | 防止测试迎合当前 diff，再把错误实现永久焊死 |
+| **`修改说明.md`** | 自动写入修改事实，再强制 Agent 解释为什么要这样改、为什么不能复用、怎么验证 | 防止 Agent 用一句“已经完成、测试通过”代替真正举证 |
+| **修改必要性审查** | 在交付前再问一次：是不是改多了？有没有代码可以删、合并或复用？ | 小需求膨胀成巨型 diff、过度设计和不必要兼容 |
+| **最终验证 `verify`** | 用最新代码、最新报告和最新证据重新计算最终状态；后续再改代码，旧结论立即失效 | 拿旧报告、旧测试结果冒充当前代码已经通过 |
+| **Git 交付门禁** | 保护 RQG 自己的规则不被 Agent 顺手改掉，并在 `git push` 前再次检查 | 防止 Agent 修改“裁判”或绕过 `REJECT` 正常交付 |
 
-Test quality follows executable contracts and independent observations. Ordinary pytest assertions, shared fixtures, Callable factories, and project-owned test runners are supported. Authenticated rqgtest Cases retain checks for invalid interfaces, non-callable entrypoints, always-true oracles, empty inputs, and proven early execution; dynamic return values carry an explicit uncertainty reason.
+测试质量按可执行合同与独立观测判断。普通 pytest 断言、共享 fixture、Callable 工厂及项目自己的测试运行入口均可使用。来源认证的 rqgtest Case 继续检查接口违约、不可调用入口、恒真 Oracle、空输入和已证明的提前执行；动态返回值保留明确的未知原因。
 
-**QG is not an AI “vibe score.”** Each QG has a stable identifier and represents a programmatically checkable quality fact or delivery condition. For example:
+其中 **QG 不是让 AI 凭感觉打分**。每条 QG 都有固定编号，代表一个可以被程序检查的质量问题或交付条件。比如：
 
-| Example | What it focuses on |
+| 示例 | 关注问题 |
 | --- | --- |
-| `QG001` | Ephemeral one-shot helper/wrapper topology; shared primitives, callbacks, protocol hooks, and public APIs are distinguished from decomposition helpers |
-| `QG980–QG985` | Whether `修改说明.md` is complete, whether the Agent's explanation matches the facts, and whether final verification is valid |
-| `QG990` | Whether RQG's own rules, configuration, or protected files were modified unexpectedly |
+| `QG001` | 短生命周期的一次性 helper / wrapper 拓扑；共享 primitive、callback、protocol hook、公共 API 会与拆分型 helper 区分 |
+| `QG980–QG985` | `修改说明.md` 是否完整、Agent 的解释是否和事实一致、最终验证是否成立 |
+| `QG990` | RQG 自己的规则、配置和关键文件有没有被偷偷改掉 |
 
-All of these checks end in only three formal states: **`ACCEPT`** = the quality gate passed and the change can be delivered; **`REVIEW_REQUIRED`** = the quality gate passed, but an important change still requires a human decision; **`REJECT`** = the current code is not acceptable and the Agent must continue modifying it.
+这些检查最后只会得到三个结果：**`ACCEPT`** = 质量检查通过，可以正常交付；**`REVIEW_REQUIRED`** = 质量检查通过，但有某些重要变化必须由人确认；**`REJECT`** = 当前代码不合格，Agent 必须继续修改。
 
-The complete QG definitions live in **[`references/RULES.md`](references/RULES.md)**.
+完整 QG 定义以 **[`references/RULES.md`](references/RULES.md)** 为准。
 
 ---
 
-# `修改说明.md`: the delivery answer sheet an Agent cannot skip
+# `修改说明.md`：Agent 不能跳过的交付答卷
 
-`修改说明.md` is one of RQG's core delivery artifacts. It is not a normal “what I changed” status note. It is a **mandatory audit answer sheet**. RQG first writes facts such as which files, interfaces, call relationships, and tests changed and which QG findings were produced. The Agent must then answer the semantic question: “why was this change necessary?” Finally, `verify` checks whether the report is complete and still matches the current code.
+`修改说明.md` 是 RQG 最核心的交付物之一。它不是普通的“我改了什么”工作总结，而是一份**强制审计答卷**。RQG 会先自动写入本次改了哪些文件、接口、调用关系、测试，以及 QG 检查发现了什么问题；随后 Agent 必须继续回答“为什么必须这样改”。最后，`verify` 再检查这份报告是否完整、是否和当前代码真的一致。
 
-Unresolved mapping mutations and field projections retain their findings and receive specific semantic questions. Their structure alone does not establish a quality regression; confirmed contract violations still block delivery. An unanswered semantic review keeps the report unverified.
+映射变更与字段投影的未决候选保留原始发现，并给出具体语义问题；仅有结构还不足以证明质量回归，已证合同违约仍然阻断交付。语义答卷未完成时，报告继续保持未验收。
 
-Use `evidence --rule QG012` to read the rule's quality purpose, required relationships, and legitimate boundaries. Each card separates the current contract and verified version changes from historical observations and planned analysis capabilities.
+使用 `evidence --rule QG012` 可查询规则的质量目的、所需关系和合法边界。规则卡分别说明当前合同、已验版本变化、历史观察和计划中的分析能力。
 
-At minimum, it should answer:
+它至少要回答这些问题：
 
-- Which files, interfaces, classes, functions, call relationships, and tests changed?
-- Before adding a new capability, did the Agent search for an existing implementation? Why could it not reuse or extend one?
-- Why were new interfaces, parameters, state, helper functions, or fallbacks necessary?
-- Did any public interface change? Did base/subclass responsibilities move? Is a capability owned by the wrong component?
-- Do test changes protect real behavior, or just preserve the current diff?
-- After the change-necessity review, what was deleted, merged, reused, or tightened?
-- What real verification was run, and which remaining risks still need human confirmation?
+- 改了哪些文件、接口、类、函数、调用关系和测试？
+- 新增能力之前是否找过项目里的现成实现？为什么不能直接复用或扩展？
+- 为什么要新增接口、参数、状态、辅助函数或 fallback？
+- 公共接口有没有变化？父类、子类的职责有没有被挪乱？某项能力是不是放到了不该负责的位置？
+- 测试修改是在保护真实行为，还是只是在保护当前 diff？
+- 修改必要性审查之后，还有什么可以删除、合并、复用或收紧？
+- 最终运行了什么真实验证，还有哪些风险需要人工确认？
 
-Many changes look “finished” once the code runs and tests are green. But forcing the Agent to answer these questions often exposes duplicate implementations, interface sprawl, fallback accumulation, and tests that merely mirror the implementation. **If the report cannot explain the change coherently, the correct action is not to make the report sound better. It is to go back and fix the code.**
+很多代码在“能运行、测试全绿”以后看起来已经完成，但一旦要求 Agent 把这些问题写清楚，就会暴露出重复实现、接口扩散、fallback 堆叠、测试迎合实现等问题。**如果报告解释不通，正确动作不是把报告写得更漂亮，而是回去改代码。**
 
-A simplified report looks roughly like this:
+一个简化后的报告大致包含：
 
 ```markdown
 # 修改说明
 
-## Change facts
-- Changed files / interfaces / callers / tests
-- QG findings introduced or worsened in this change
+## 变更事实
+- 修改文件 / 接口 / 调用方 / 测试
+- 本轮新增或变严重的 QG 问题
 
-## Key changes
-- Why the change was necessary
-- Existing-capability search results
-- Why reuse was not sufficient
-- Impact scope
+## 关键修改
+- 为什么必须修改
+- 已有能力检索结果
+- 为什么不能复用
+- 影响范围
 
-## Tests and change-necessity review
-- Why tests changed
-- What was deleted / merged / reused
+## 测试与修改必要性审查
+- 测试为什么变化
+- 删除 / 合并 / 复用了什么
 
-## Verification and risks
-- Actual verification results
-- Remaining risks and REVIEW_REQUIRED items
+## 验证与风险
+- 实际验证结果
+- 剩余风险与 REVIEW_REQUIRED 事项
 ```
 
-**The Agent must read and complete this report, but it does not get to declare the report valid by itself.** Missing required fields, contradictions with scan facts, stale evidence, or a failed final `verify` prevent the report from becoming valid delivery evidence.
+**Agent 必须阅读并补全这份报告，但它没有资格自己宣布“报告合格”。** 缺少必要字段、与扫描事实冲突、证据过期或最终 `verify` 不通过，都会阻止它成为有效交付证据。
 
 ---
 
-# Quality check failed? Rework from the report
+# 代码质量审核不过关？拿着报告回炉重造
 
-RQG does not end with a vague “consider improving this code.” When it finds a definite issue, it tells the Agent **where the problem is, why it is a problem, and which rule did not pass**. A **`REJECT`** means the Agent must take the report back into implementation, change the code, audit again, complete the report again, and rerun final verification.
+RQG 的审核结果不是一句模糊的“建议优化”。发现明确问题时，会告诉 Agent **哪里有问题、为什么有问题、哪条规则没有通过**。结果为 **REJECT** 时，Agent 必须拿着这份问题报告重新改代码，再次检查、补全报告并重新执行最终验证。
 
-**Quality gate failed → produce a detailed problem report → rework the code → audit again → verify again.**
+**代码质量审核不过关 → 给出详细质量问题报告 → 回炉重造 → 重新审计 → 重新验证。**
 
-A deterministic `REJECT` cannot be washed into a pass because the Agent writes “after considering everything, this seems acceptable.” This is not advice, a style guide, or a Code Review checklist. It is an **enforced high-quality delivery workflow**.
+静态 `REJECT` 不能因为 Agent 写了一段“综合考虑后可以接受”就被洗成通过。这不是建议，不是编码风格指南，也不是 Code Review Checklist，而是**强制高质量交付流程**。
 
 ---
 
-# Project customization: make RQG fit your repository
+# 项目定制：让 RQG 适配你的仓库
 
-RQG ships with **general-purpose quality rules**, but every repository has project-specific constraints. Perhaps core directories need stricter gates, test-only paths may tolerate a certain finding, a public API must never change casually, or a state object must keep a stable field shape. You do not need to edit RQG itself to express those rules. Add a project **Profile** instead.
+RQG 自带的是**通用质量规则**，但每个项目都会有自己的特殊约束：例如核心目录必须更严格、某些规则在测试目录可以放宽、某个公共接口绝对不能随意改、某个状态对象的字段结构必须保持稳定。你不需要修改 RQG 本体来实现这些要求，而是给项目增加一个 **Profile**。
 
-A Profile is simply a way to **tell RQG “this repository has these additional rules.”** A Profile is usually a small directory:
+可以把 Profile 理解成：**告诉 RQG“这个仓库有哪些额外规矩”**。一个 Profile 通常就是一个小目录：
 
 ```text
 profiles/my-project/
-├── profile.json      # Most customization lives here
-└── extension.py      # Optional: write code only when JSON is not expressive enough
+├── profile.json      # 大多数定制都写在这里
+└── extension.py      # 可选：JSON 表达不了的检查才需要写代码
 ```
 
-## Start with `profile.json`
+## 先从 `profile.json` 开始
 
-If you only need to change rule severity, disable a rule that genuinely does not apply to your project, or declare paths that should not directly block delivery, **JSON is enough. You do not need to write Python.**
+如果你只是想调整规则严重程度、关闭某条不适合本项目的规则，或者声明哪些路径不应该阻断交付，**只写 JSON 就够了，不需要写 Python**。
 
-For example:
+例如：
 
 ```json
 {
@@ -407,50 +407,49 @@ For example:
   ],
   "commit_policy": {
     "subject_regex": "^ACME-[0-9]+: .+$",
-    "subject_example": "ACME-123: repair parser",
+    "subject_example": "ACME-123: 修复解析器",
     "min_body_bullets": 0,
     "body_bullet_regex": ""
   }
 }
 ```
 
-This configuration says:
+这段配置表达的意思很直接：
 
-- `name`: the name of this project's rule set;
-- `rules.levels`: change the severity of selected QG rules for this repository, for example making a rule blocking or routing it to semantic review;
-- `rules.disable`: explicitly disable a rule that truly does not apply to this project;
-- `rules.scoped_disable`: match any configurable Core or custom QG by its own code, then disable that one rule for an exact repository-relative file, or add `symbol` to target a Python class, function, or method (e.g. `Parser.parse`) using its AST span; no glob, parent-path escape, or QG98x/QG99x integrity exceptions;
-- `nonblocking_paths`: these paths are still checked, but findings there do not directly block normal delivery;
-- `commit_policy`: optional QG984 commit-message policy for this repository. Without it, Core only requires a non-placeholder executable `git commit -m` command; the Profile may define its own subject regex, example, and body requirements.
+- `name`：这个项目规则集叫什么；
+- `rules.levels`：调整某些 QG 规则在本项目里的严重程度，例如直接阻断或进入语义审计；
+- `rules.disable`：明确关闭确实不适合本项目的规则；
+- `rules.scoped_disable`：适用于任意可配置 Core QG 或自定义 QG，不是 QG060 特判；只对指定仓库相对文件关闭某个规则；可选 `symbol` 精确指定 Python 类、函数或类方法的限定名称（如 `Parser.parse`），由 AST 源码范围定位，不影响相邻类和同名方法。路径是**精确文件名**而不是 glob，禁止 `..`、绝对路径和通配符；`QG98x/QG99x` 完整性规则不可关闭；
+- `nonblocking_paths`：这些路径仍然会被检查，但问题不会直接阻断正常交付；
+- `commit_policy`：可选的 QG984 提交信息策略。未配置时 Core 只要求存在非占位、可执行的 `git commit -m`；各项目可在 Profile 中自行定义主题正则、示例和正文要求。
 
-QG203 and QG205 are optional project policies. The explicit `rules.levels` entries above enable stable-path and release-identity review for this Profile; the generic audit does not flag dependency versions, digests, or versioned deployment filenames on their own. Existing Profile declarations retain their configured severity. See the [policy migration record](maintainer/development/RELEASE-POLICY-MIGRATION.md).
+QG203 与 QG205 属于可选项目政策。上面的 `rules.levels` 明确启用本 Profile 的稳定路径与发布身份复核义务；通用审计保留依赖版本、摘要和版本化部署文件名的合法用途。现有 Profile 声明继续使用原等级，具体兼容处置见[政策迁移记录](maintainer/development/RELEASE-POLICY-MIGRATION.md)。
 
-To see which `QGxxx` rules can be configured, read the **[complete QG rules](references/RULES.md)**. Do not disable a rule merely because the current patch cannot pass it; the Profile itself is protected quality configuration.
+具体有哪些 `QGxxx` 可以配置，可以直接查看 **[完整 QG 规则](references/RULES.md)**。不要为了让当前代码过审而临时关闭规则；Profile 本身也是受保护的质量配置。
 
-### When adding a new QG rule, document the repair direction too
+### 新增 QG 时，也把“希望怎么修”写进 RULES
 
-A Profile answers **how strongly this repository treats a rule**; `references/RULES.md` answers **what the rule means and what a sound repair should look like**. When contributing a new core `QGxxx`, do not stop at the detector and severity. Add the rule to `RULES.md` and, when the repair is not obvious, state concisely:
+Profile 解决的是**这个项目要把某条规则管得多严**；`references/RULES.md` 还应该说明**这条规则到底在防什么，以及正确修复通常应该往哪里走**。因此以后给 RQG Core 增加新的 `QGxxx`，不要只补检测器和严重度；如果修复方向不是显而易见的，建议在 `RULES.md` 同时写清楚：
 
-- what engineering problem the finding represents;
-- which owner / producer / schema / caller path should normally be inspected first;
-- what direction a real fix should move toward;
-- which common “fixes” merely hide or relocate the same problem;
-- what evidence is enough to close the finding.
+- **问题是什么**：命中背后的真实工程风险，而不只是语法现象；
+- **希望怎么改**：通常应该先追哪个 owner、producer、schema、caller 或边界；
+- **不希望怎么改**：哪些 helper、fallback、兼容层或同义语法只是把问题换皮；
+- **关闭证据**：什么上下游事实和验证足以说明根因真的被处理。
 
-This does **not** mean writing an essay for every rule. Closely related rules can share one remediation card. The goal is to stop a Coding Agent from optimizing for “make the QG number disappear” instead of correcting the contract or ownership problem that produced it.
+不要求给一两百条 QG 每条写一篇长文。相近规则可以共用一张“修复卡”；目标只是避免 Coding Agent 把“让 QG 编号消失”误当成“问题已经修好”。
 
-Project-only constraints still belong in the project Profile. If a rule is general enough to enter RQG Core, its remediation intent should be understandable from `RULES.md` without requiring private project knowledge.
+项目独有的约束仍然放在 Profile；只有足够通用、准备进入 RQG Core 的规则，才需要把通用修复意图同步沉淀到 `RULES.md`，让其他开发者不依赖私有项目背景也能理解。
 
-## When JSON is not enough, add `extension.py`
+## JSON 不够时，再写 `extension.py`
 
-Some project rules cannot be expressed as “raise or lower the severity of an existing rule.” For example:
+有些项目约束不是“把某条规则调高或调低”能表达的。例如：
 
-- a method signature on a core class must not be changed casually;
-- a state object must preserve required fields;
-- the project has its own AST, interface, inheritance, or call-relationship contracts;
-- a high-risk structure exists only in this repository.
+- 某个核心类的方法签名不能被 Agent 随意改掉；
+- 某个状态对象必须保留固定字段；
+- 项目有自己的 AST、接口、继承或调用关系约束；
+- 某类高风险结构只在这个仓库里存在。
 
-In that case, add `extension.py` to the Profile and express the project-specific check in code. `profile.json` points to the extension through `entrypoint` and can pass project settings such as file paths or type names through `settings`:
+这时可以在 Profile 里增加 `extension.py`，把项目专属检查写成代码。`profile.json` 通过 `entrypoint` 指向它，并可以通过 `settings` 把路径、类名等项目配置传进去：
 
 ```json
 {
@@ -465,7 +464,7 @@ In that case, add `extension.py` to the Profile and express the project-specific
 }
 ```
 
-The corresponding `extension.py` can read those settings and register real code-level contracts. The simplified example below tells RQG that `ModelAdapter.generate` is an important project interface whose parameters and return type should be checked for accidental breakage.
+对应的 `extension.py` 可以读取这些配置，并注册真正的代码级契约。例如下面这个简化示例会告诉 RQG：`ModelAdapter.generate` 是项目的重要接口，需要检查它的参数和返回类型是否被意外改坏。
 
 ```python
 from runtime.src.profile_api import CallableContract, QualityGuardProfile
@@ -498,20 +497,20 @@ class Profile(QualityGuardProfile):
         )
 ```
 
-You do not need to begin with a Python extension. **Use `profile.json` when you only need severity, disable lists, path policy, or commit-message policy. Add `extension.py` only when the repository truly has code contracts that are unique to the project.**
+你不需要一开始就写这种扩展。**只需要规则等级、禁用项、路径策略或提交信息策略时，用 `profile.json`；只有项目真的存在专属代码契约时，才增加 `extension.py`。**
 
-This keeps general problems in the RQG Core and your own engineering rules in your Profile. When RQG is upgraded, you do not have to patch the Core again just to preserve project policy.
+这样，通用问题继续由 RQG Core 负责，你自己的工程规则留在自己的 Profile 里；升级 RQG 时，也不需要重新修改通用 Core。
 
-A complete executable example is included in the repository. It demonstrates JSON policy, path rules, `commit_policy`, `settings`, and Python extensions that register state and callable contracts:
+完整可执行示例已经放在仓库里，里面同时展示了 JSON 配置、路径策略、`commit_policy`、`settings` 传参，以及 Python 扩展如何注册状态对象和接口契约：
 
-**➡️ [View the complete Profile example: `profiles/qg-example-profile/`](profiles/qg-example-profile/)**
+**➡️ [查看完整 Profile 示例：`profiles/qg-example-profile/`](profiles/qg-example-profile/)**
 
 ---
 
-### Development preview: install a prebuilt Graph CLI
+### 开发预览：安装预编译 Graph CLI
 
-The bootstrap accepts either local build assets or an HTTPS release asset directory.
-It still requires a sealed source bundle; Rust and Cargo are not used by this installation path.
+Bootstrap 现在支持本地资产和 HTTPS Release 资产目录，仍需提供已封存的源码包。
+这条安装链不使用 Rust 或 Cargo。
 
 ```bash
 npx --package=. rqg-bootstrap --bundle /path/to/sealed-bundle \
@@ -520,19 +519,14 @@ npx --package=. rqg-bootstrap --bundle /path/to/sealed-bundle \
   --manifest-sha256 TRUSTED_TARGET_MANIFEST_SHA256
 ```
 
-`OWNER/REPO`, `TAG` and the manifest digest must come from the actual release being installed.
-This example does not assert that a release or a supported platform asset has been published.
-Assets are named `rqg-graph-<target>.json` and `rqg-graph-<target>[.exe]`.
-The manifest is checked against the supplied trusted digest before its binary digest is used.
-The existing Python installer then verifies the release version, original build commit and tree,
-Graph source inputs, Bifrost source tree and provenance, Cargo.lock, `flow` feature, host target,
-glibc requirement and binary bytes before activating the installation. Python-only commits
-may reuse a binary when its native inputs are unchanged; the original build record is retained.
+`OWNER/REPO`、`TAG` 和 Manifest 摘要须取自实际发布记录；示例不表示已发布对应版本或平台资产。
+资产命名为 `rqg-graph-<target>.json` 和 `rqg-graph-<target>[.exe]`。
+Bootstrap 先核对调用者提供的可信 Manifest 摘要，再使用其中的 binary SHA256 下载二进制。
+现有 Python 安装器继续核对版本、原始构建提交及 Tree、Graph 源码输入、Bifrost 源树与来源清单、Cargo.lock、`flow` feature、目标平台、glibc 要求和二进制内容，随后原子激活。
+仅修改 Python 的后续提交在原生输入不变时可复用二进制，原始构建记录保持不变。
 
-For local assets, replace `--release-url` with `--asset-root /assets --manifest /build.json`.
-The executable must be `/assets/<target>/rqg-graph[.exe]`. Add `--python /path/to/python`
-or `--profile NAME` when needed. Local and remote asset options cannot be combined.
-Downloads are temporary and cleaned on success or failure. The installed binary and original
-build manifest are sealed together under `runtime/bin`; source tests, Bifrost sources and
-build caches are not copied into the installed runtime. The npm package remains private
-until the real platform/release acceptance is complete.
+使用本地资产时，将 `--release-url` 换成 `--asset-root /assets --manifest /build.json`，
+二进制放在 `/assets/<target>/rqg-graph[.exe]`。需要时可添加 `--python /path/to/python`
+和 `--profile NAME`。本地与远端资产参数不能混用。
+下载文件在成功或失败后均清理；已安装的二进制和原始构建记录一起封存在 `runtime/bin`，
+不复制测试数据、Bifrost 源码和构建缓存。npm 包仍保持 private，真实平台与 Release 验收完成后再发布。

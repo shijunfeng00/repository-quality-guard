@@ -195,7 +195,17 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 
 ## 安装与验证
 
-以下命令适用于 Linux、macOS 或 WSL2。准备 Git、Python 3.11+（含 venv 和 pip）、Node.js 18+、npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。首次安装需要联网。已有完整源码时，直接进入仓库根目录，从创建虚拟环境开始。
+在目标项目根目录运行以下命令，按提示选择 Coding Agent 和项目级安装。请先准备 Git、Node.js 和 npm。
+
+```sh
+npx skills add shijunfeng00/repository-quality-guard
+```
+
+这条命令安装 Skill 文件。需要编译 Graph、安装锁定依赖或绑定项目 Profile 时，可直接选择下面的完整安装，两种入口任选其一。
+
+### 完整安装
+
+以下命令适用于 Linux、macOS 或 WSL2。准备 Git、Python 3.11+（含 venv 和 pip）、Node.js 18+、npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。首次安装需要联网。
 
 ```sh
 python3 -m venv "$HOME/.venvs/rqg"

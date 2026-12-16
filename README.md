@@ -195,7 +195,17 @@ RQG is not “another Agent that reviews the first Agent.” It separates the wo
 
 ## Install and verify
 
-On Linux, macOS or WSL2, install Git, Python 3.11+ with venv and pip, Node.js 18+, npm, Rust 1.99.1, Cargo and native C/C++ build tools. The first install needs internet access. If you already have a checkout, start at the virtual environment step in the repository root.
+Run this command in your project root with Git, Node.js and npm. Choose your coding agent and project-level installation when prompted.
+
+```sh
+npx skills add shijunfeng00/repository-quality-guard
+```
+
+This installs the skill files. To build Graph, install pinned dependencies or bind a project Profile, use the full installer below directly. Choose one installation path.
+
+### Full installation
+
+On Linux, macOS or WSL2, install Git, Python 3.11+ with venv and pip, Node.js 18+, npm, Rust 1.99.1, Cargo and native C/C++ build tools. The first install needs internet access.
 
 ```sh
 python3 -m venv "$HOME/.venvs/rqg"

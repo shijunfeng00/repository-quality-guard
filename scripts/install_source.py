@@ -40,12 +40,12 @@ def existing_graph(binary):
     return None
 
 
-def ensure_graph(rebuild):
+def ensure_graph(rebuild, *, debug=False):
     """只在缺少原生 CLI 或显式要求时使用 Cargo 构建。"""
     binary = (
         Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
     )
-    if not rebuild:
+    if not (rebuild or debug):
         existing = existing_graph(binary)
         if existing:
             print(f"复用 Graph {existing}")
@@ -67,7 +67,8 @@ def ensure_graph(rebuild):
                 "cargo",
                 "install",
                 "--locked",
-                "--debug",
+                "--profile",
+                "dev" if debug else "release",
                 "--features",
                 "flow",
                 "--path",
@@ -100,6 +101,9 @@ def main():
     group.add_argument(
         "--rebuild-graph", action="store_true", help="强制重建当前源码的 Graph"
     )
+    group.add_argument(
+        "--debug-graph", action="store_true", help="用开发配置强制重建 Graph，默认构建使用 Release + Thin LTO"
+    )
     args = parser.parse_args()
     if sys.prefix == sys.base_prefix:
         parser.error("请在虚拟环境中运行")
@@ -112,7 +116,7 @@ def main():
         check=True,
     )
     if not args.skip_graph:
-        ensure_graph(args.rebuild_graph)
+        ensure_graph(args.rebuild_graph, debug=args.debug_graph)
 
 
 if __name__ == "__main__":

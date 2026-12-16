@@ -476,7 +476,7 @@ python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --d
 python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
 ```
 
-脚本从 `runtime/rqgtest` 现场构建 wheel，从 `runtime/rqggraph` 构建 Graph。已安装且兼容的工具会被复用。升级原生源码后可用 `python scripts/install_source.py --rebuild-graph` 重建。也可以从本仓库根目录运行以下命令。
+脚本从 `runtime/rqgtest` 现场构建 wheel，从 `runtime/rqggraph` 构建 Graph。源码安装和本地 npx 安装新编译 Graph 时默认使用 Release + Thin LTO。已有兼容工具会被复用。替换旧 Debug 二进制时，先取消 `RQG_GRAPH_CLI` 覆盖，再执行 `python scripts/install_source.py --rebuild-graph`。开发时可执行 `python scripts/install_source.py --debug-graph` 强制快速重建。也可以从本仓库根目录运行以下命令。
 
 ```sh
 npx --yes --package=. rqg-bootstrap --source .

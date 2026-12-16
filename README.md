@@ -482,7 +482,7 @@ python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --d
 python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
 ```
 
-The installer builds the wheel from `runtime/rqgtest` and Graph from `runtime/rqggraph`. Compatible tools are reused. Run `python scripts/install_source.py --rebuild-graph` after native changes. To use npx from the repository root, run the following command.
+The installer builds the wheel from `runtime/rqgtest` and Graph from `runtime/rqggraph`. New Graph builds use the release profile with Thin LTO by default, including local npx installs. Compatible tools are reused. To replace a previous Debug binary, unset `RQG_GRAPH_CLI` and run `python scripts/install_source.py --rebuild-graph`. For a quick development rebuild use `python scripts/install_source.py --debug-graph`. To use npx from the repository root, run the following command.
 
 ```sh
 npx --yes --package=. rqg-bootstrap --source .

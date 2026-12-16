@@ -694,7 +694,8 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
 
         document["trace_depth"] = parsed.depth
         document["parameter_trace"] = parameter_trace(
-            repository, target, document, parsed, snapshot, result
+            repository, target, document, parsed, snapshot, result,
+            parameter_ports=declarations.coverage.get("workspace", {}).get("parameter_ports") is True,
         )
     from .evidence_lookup import confirm_graph_snapshot
 

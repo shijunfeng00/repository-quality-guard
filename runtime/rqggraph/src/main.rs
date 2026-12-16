@@ -116,11 +116,12 @@ struct Arguments {
     max_sites: usize,
     contracts_json: Option<PathBuf>,
     local_origins: bool,
+    parameter_ports: bool,
     python_only: bool,
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins]] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
+    "Usage:\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins] | --parameter-ports] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
 }
 
 fn next_value(
@@ -190,6 +191,7 @@ fn parse_arguments_from(
     let mut direction_seen = false;
     let mut contracts_json = None;
     let mut local_origins = false;
+    let mut parameter_ports = false;
     let mut python_only = false;
     let mut query_options_seen = false;
 
@@ -210,6 +212,7 @@ fn parse_arguments_from(
                     ));
                 }
             }
+            Some("--parameter-ports") if !parameter_ports => parameter_ports = true,
             Some("--local-origins") if !local_origins => local_origins = true,
             Some("--pretty") => pretty = true,
             Some("--language") => {
@@ -316,6 +319,9 @@ fn parse_arguments_from(
     let repository = repository.ok_or_else(|| format!("--repo is required\n{}", usage()))?;
     if command != Command::ContractEvidence && contracts_json.is_some() {
         return Err("--contracts-json is valid only for contract-evidence".to_owned());
+    }
+    if parameter_ports && (command != Command::FlowState || python_only || local_origins) {
+        return Err("--parameter-ports requires flow-state without a language filter".into());
     }
     if local_origins && (command != Command::FlowState || !python_only) {
         return Err("--local-origins requires flow-state --language python".into());
@@ -481,6 +487,7 @@ fn parse_arguments_from(
         max_sites,
         contracts_json,
         local_origins,
+        parameter_ports,
         python_only,
     }))
 }
@@ -509,6 +516,10 @@ pub(crate) fn declaration_record(unit: &CodeUnit, workspace: &dyn CodeUnitIndex)
     let mut ranges = workspace.ranges_of(unit);
     ranges.sort();
     ranges.dedup();
+    declaration_with_ranges(unit, &ranges)
+}
+
+fn declaration_with_ranges(unit: &CodeUnit, ranges: &[Range]) -> Value {
     let primary_range = ranges.first().map(source_range);
     json!({
         "declaration_id": unit.declaration_id().to_string(),
@@ -739,8 +750,10 @@ fn declarations_document(
         .filter(|file| analyzer.is_analyzed(file))
         .flat_map(|file| adapter.declarations(file))
         .map(|unit| {
-            let first_range = analyzer.ranges_of(&unit).into_iter().min();
-            (unit, first_range)
+            let mut ranges = analyzer.ranges_of(&unit);
+            ranges.sort();
+            ranges.dedup();
+            (unit, ranges)
         })
         .collect::<Vec<_>>();
     phase("declaration_collect");
@@ -749,7 +762,7 @@ fn declarations_document(
         left.source()
             .rel_path()
             .cmp(right.source().rel_path())
-            .then_with(|| left_range.cmp(right_range))
+            .then_with(|| left_range.first().cmp(&right_range.first()))
             .then_with(|| {
                 left.kind()
                     .identity_label()
@@ -762,10 +775,10 @@ fn declarations_document(
 
     let declaration_rows = declarations
         .iter()
-        .map(|(unit, _)| {
+        .map(|(unit, ranges)| {
             let path = unit.source().rel_path().to_string_lossy().into_owned();
             *file_declaration_counts.entry(path).or_default() += 1;
-            declaration_record(unit, analyzer)
+            declaration_with_ranges(unit, ranges)
         })
         .collect::<Vec<_>>();
     phase("declaration_rows");
@@ -895,6 +908,7 @@ fn declarations_document(
         "status": status,
         "workspace": {
             "session_snapshot_check": true,
+            "parameter_ports": true,
             "files_total": files.len(),
             "files_analyzed": analyzed_files,
             "files_partial": partial_files,
@@ -1012,7 +1026,7 @@ fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
             repository: arguments.repository,
             file: arguments.file.expect("flow-state file validated"),
             python_only: arguments.python_only,
-        }, arguments.local_origins)?,
+        }, arguments.local_origins, arguments.parameter_ports)?,
         #[cfg(not(feature = "flow"))]
         Command::FlowState => return Err("flow-state requires the Graph 'flow' feature".into()),
         #[cfg(feature = "flow")]

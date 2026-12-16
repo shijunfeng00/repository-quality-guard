@@ -588,6 +588,13 @@ fn procedure_record(
     record
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Projection {
+    Full,
+    LocalOrigins,
+    ParameterPorts,
+}
+
 pub(crate) fn inventory(
     workspace: &WorkspaceAnalyzer,
     artifact: Option<&Arc<SemanticArtifact>>,
@@ -595,10 +602,10 @@ pub(crate) fn inventory(
     flow: &FileFlowState,
     hashes: &BTreeMap<String, String>,
     cancellation: &CancellationToken,
-    identities_only: bool,
+    projection: Projection,
 ) -> Value {
     inventory_selected(
-        workspace, artifact, materialization, Some(flow), None, hashes, cancellation, identities_only,
+        workspace, artifact, materialization, Some(flow), None, hashes, cancellation, projection,
         &mut SemanticBudget::default(),
     )
 }
@@ -642,7 +649,7 @@ pub(crate) fn query_projection(
             (row.path.clone(), row.sha256.clone())
         }).collect();
         inventory_selected(
-            workspace, Some(artifact), outcome.label(), None, caller, &hashes, &cancellation, false,
+            workspace, Some(artifact), outcome.label(), None, caller, &hashes, &cancellation, Projection::Full,
             &mut budget,
         )
     })).unwrap_or_else(|_| {
@@ -981,7 +988,7 @@ fn inventory_selected(
     caller: Option<(ProcedureId, usize)>,
     hashes: &BTreeMap<String, String>,
     cancellation: &CancellationToken,
-    identities_only: bool,
+    projection: Projection,
     budget: &mut SemanticBudget,
 ) -> Value {
     let Some(artifact) = artifact else { return json!({"outcome": materialization, "procedures": []}); };
@@ -1000,7 +1007,19 @@ fn inventory_selected(
             "source_sha256":source_sha256, "procedures":[]});
     }
     // 局部标量只消费同一快照的过程身份，不能把未查询的调用分派标成空集。
-    if identities_only {
+    if projection == Projection::ParameterPorts {
+        // Keep the same handles and source evidence without resolving unrelated callees.
+        let procedures = artifact.procedures().iter()
+            .filter_map(|row| artifact.procedure_handle(row.id()))
+            .map(|handle| json!({
+                "identity": procedure_identity(&handle, &snapshots),
+                "kind": handle.semantics().kind().label(),
+            }))
+            .collect::<Vec<_>>();
+        return json!({"outcome": materialization, "source_sha256": source_sha256,
+            "coverage_scope": "parameter_ports", "procedures": procedures});
+    }
+    if projection == Projection::LocalOrigins {
         let procedures = artifact.procedures().iter()
             .filter_map(|row| artifact.procedure_handle(row.id()))
             .map(|handle| json!({"identity": procedure_identity(&handle, &snapshots)}))

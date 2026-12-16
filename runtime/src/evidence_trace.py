@@ -47,7 +47,7 @@ def _ports(result, owner):
     return reads, {p["name"] for p in params.values()}
 
 
-def parameter_trace(repository, root, document, parsed, snapshot, initial):
+def parameter_trace(repository, root, document, parsed, snapshot, initial, *, parameter_ports=False):
     """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。"""
     from .evidence_lookup import query_graph
     from .evidence_summary import argument_text
@@ -74,7 +74,8 @@ def parameter_trace(repository, root, document, parsed, snapshot, initial):
         if key not in ports:
             path = owner["source_path"]
             if path not in files:
-                files[path] = checked("flow-state", file=path)
+                options = {"parameter_ports": True} if parameter_ports else {}
+                files[path] = checked("flow-state", file=path, **options)
             ports[key] = _ports(files[path], owner)
         return ports[key]
 

@@ -586,7 +586,7 @@ fn procedure_record(
     record
 }
 
-pub(crate) fn document(arguments: Arguments, local_origins: bool) -> Result<Value, Box<dyn Error>> {
+pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool) -> Result<Value, Box<dyn Error>> {
     validate_relative_path(&arguments.file)?;
     let project = FilesystemProject::new(arguments.repository.clone())?;
     let (files, omissions) = project.all_files_with_omissions()?;
@@ -670,9 +670,17 @@ pub(crate) fn document(arguments: Arguments, local_origins: bool) -> Result<Valu
         Ok(Ok((flow_state, artifact, materialization))) => {
             execution_failure = crate::native_semantics_cli::flow_query_termination(&flow_state, &cancellation);
             native_semantics = catch_unwind(AssertUnwindSafe(|| {
+                use crate::native_semantics_cli::Projection;
+                let projection = if parameter_ports {
+                    Projection::ParameterPorts
+                } else if local_origins {
+                    Projection::LocalOrigins
+                } else {
+                    Projection::Full
+                };
                 crate::native_semantics_cli::inventory(
                     &workspace, artifact.as_ref(), materialization, &flow_state,
-                    &source_hashes, &cancellation, local_origins,
+                    &source_hashes, &cancellation, projection,
                 )
             })).unwrap_or_else(|_| json!({"outcome": "error", "diagnostic": "native semantic provider panicked"}));
             if artifact.is_none() {
@@ -770,7 +778,9 @@ pub(crate) fn document(arguments: Arguments, local_origins: bool) -> Result<Valu
         QueryTermination::Partial(_) | QueryTermination::Complete => status,
     };
     let file_path = arguments.file.to_string_lossy();
-    let query_scope = if local_origins {
+    let query_scope = if parameter_ports {
+        format!("flow-state:parameter-ports:file:{file_path}")
+    } else if local_origins {
         format!("flow-state:local-origins:file:{file_path}:language:python")
     } else if arguments.python_only {
         format!("flow-state:file:{file_path}:language:python")

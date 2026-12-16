@@ -987,6 +987,7 @@ def query_graph(
     max_sites: int | None = None,
     contract_input: ContractEvidenceInput | None = None,
     local_origins: bool = False,
+    parameter_ports: bool = False,
     language: str | None = None,
     timeout_seconds: float | None = None,
 ) -> GraphQueryResult:
@@ -1005,6 +1006,7 @@ def query_graph(
         max_sites: Maximum call/reference sites returned by the native query.
         contract_input: Source-bound TypedDict domain DTO required by
             ``contract-evidence``; it contains no Python-derived graph/guard/effect proof.
+        parameter_ports: Preserve full flow and only project native parameter identities.
         local_origins: Request local scalar provenance without cross-call pruning or field analysis.
         language: Optional Python analyzer scope. Older CLIs that reject the
             scope option retain their original full-workspace query behavior.
@@ -1070,6 +1072,10 @@ def query_graph(
     ):
         raise ValueError("当前操作不支持指定的 Graph 语言范围")
     arguments = [operation]
+    if parameter_ports:
+        if operation != "flow-state" or language is not None or local_origins:
+            raise ValueError("形参追踪仅适用于无语言过滤的 flow-state")
+        arguments.append("--parameter-ports")
     if local_origins:
         if operation != "flow-state" or language != "python":
             raise ValueError("局部控制流仅适用于 Python flow-state")
@@ -1190,6 +1196,8 @@ def query_graph(
         or any(character not in "0123456789abcdef" for character in model_digest)
     ):
         raise ValueError("Graph semantic_model_sha256 必须是原生 SHA256 摘要")
+    if parameter_ports and provider.get("query_scope") != f"flow-state:parameter-ports:file:{file}":
+        raise ValueError("Graph 形参追踪范围回执不符")
     if language == "python" and operation == "imports":
         expected_scope = (
             f"imports:language:python:file:{file}"

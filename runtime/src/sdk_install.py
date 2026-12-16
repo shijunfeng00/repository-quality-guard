@@ -74,5 +74,6 @@ def ensure_sdk(root, source_override=None, no_build_isolation=False):
                 *options,
                 str(work),
             ],
+            stdout=sys.stderr,
             check=True,
         )

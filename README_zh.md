@@ -201,7 +201,7 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-Skills CLI 负责复制技能。首次使用时，Agent 按 [SKILL.md](SKILL.md) 在虚拟环境中执行 `python scripts/install_source.py`。审计时按项目目录名匹配内置 Profile，未命中则使用通用策略。可告诉 Agent 使用哪种编译方式和哪个可信 Profile 目录。
+在 Skill 目录直接运行审计或查询即可。RQG 首次启动时复用当前虚拟环境，或在用户缓存中创建专用环境，安装锁定依赖并从源码构建 rqgtest wheel。首次审计或图查询缺少 Graph 时，RQG 提示并自动编译，完成后继续原命令。首次运行需要下方列出的工具链及网络。项目目录名与内置 Profile 精确匹配时自动选用，否则使用通用策略。
 
 如需一次完成初始化并封存项目策略，请直接选择下方远程或本地完整安装。文中的 `--profile` 和 `--build_type` 属于 RQG 安装器，无法传给 `skills add`。
 

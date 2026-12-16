@@ -721,6 +721,13 @@ def main(argv: list[str] | None = None) -> int:
             integrity = legacy_cli.integrity_gate()
         if integrity is not None:
             return integrity
+        if options.command != "evidence" or (
+            options.graph_stats or options.symbol is not None
+            or options.file is not None or options.api is not None
+        ):
+            from runtime.install_dependencies import prepare_graph_runtime
+
+            prepare_graph_runtime()
         if options.command == "doc-generate":
             return _run_doc_generate(options)
         if options.command == "evidence":

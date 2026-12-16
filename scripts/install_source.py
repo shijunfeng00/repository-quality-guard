@@ -59,6 +59,7 @@ def ensure_graph(rebuild, *, build_type=None):
                 str(ROOT / "runtime/rqggraph/crates/restore.py"),
                 str(graph),
             ],
+            stdout=sys.stderr,
             check=True,
         )
         env = dict(os.environ)
@@ -81,11 +82,12 @@ def ensure_graph(rebuild, *, build_type=None):
                 "--force",
             ],
             env=env,
+            stdout=sys.stderr,
             check=True,
             cwd=graph,
         )
-    subprocess.run([str(binary), "--help"], check=True)
-    print(f"RQG_GRAPH_CLI={binary}")
+    subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
+    print(f"RQG_GRAPH_CLI={binary}", file=sys.stderr)
 
 
 def main():

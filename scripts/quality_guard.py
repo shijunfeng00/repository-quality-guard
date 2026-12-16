@@ -7,6 +7,7 @@ import importlib.util
 import os
 import sys
 import signal
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,8 @@ def _prepare_dependencies() -> None:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
+        if sys.prefix == sys.base_prefix and (ROOT / "runtime/rqgtest").is_dir():
+            module.enter_skill_environment()
         node_modules = module.prepare_runtime_dependencies(ROOT)
     finally:
         del sys.modules[spec.name]
@@ -44,11 +47,11 @@ def main(argv: list[str] | None = None) -> int:
     """
     try:
         _prepare_dependencies()
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "603efb6f8c8af1ce2bdbe8da459ee175f2d3da271a4cb228e0dfb650b06ef8f0"
+    seal = "a43fb8467bec84b1efc914fafe2b1e3968dcd9cbdcb27c06e9880367b7eb9622"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     from runtime.src import workflow

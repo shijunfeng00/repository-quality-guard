@@ -201,7 +201,7 @@ Run this command in your project root with Git, Node.js and npm. Choose your cod
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-The Skills CLI copies the skill. On first use, the agent follows [SKILL.md](SKILL.md) to run `python scripts/install_source.py` in a virtual environment. Audits select a bundled Profile by matching the project directory name, falling back to generic policy. You can tell the agent which build type and trusted Profile directory to use.
+Run an audit or query from the skill directory. On first use RQG reuses the active virtual environment or creates one in the user cache, installs pinned dependencies and builds the rqgtest wheel. If Graph is missing, the first audit or graph query announces the build, compiles Graph and resumes automatically. The first run needs network access and the toolchain listed below. Audits match the project directory name to a bundled Profile or use generic policy.
 
 To initialize and seal a project policy in one workflow, choose the remote or local full installation below. Pass `--profile` and `--build_type` to the RQG installer. The Skills CLI does not forward these options.
 

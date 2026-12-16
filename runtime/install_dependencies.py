@@ -274,6 +274,7 @@ def _run(
         process = subprocess.Popen(
             command,
             env=dict(environment),
+            stdout=sys.stderr,
             start_new_session=os.name != "nt",
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
@@ -617,6 +618,50 @@ def _maybe_install_system(settings: BootstrapSettings) -> None:
         raise RuntimeError("系统 Node/Clang 自动安装失败。")
 
 
+def enter_skill_environment() -> None:
+    """用项目外的专用虚拟环境重启源码入口，避免修改系统 Python。"""
+    settings = load_bootstrap_settings()
+    home = settings.cache_root / "venvs" / sys.implementation.cache_tag
+    scripts = home / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    with _bootstrap_single_flight(settings):
+        if not python.is_file() or not (home / "pyvenv.cfg").is_file():
+            _log(f"首次运行，正在创建 Python 虚拟环境 {home}")
+            subprocess.run([sys.executable, "-m", "venv", str(home)], check=True)
+    env = dict(os.environ, VIRTUAL_ENV=str(home))
+    env["PATH"] = str(scripts) + os.pathsep + os.environ.get("PATH", "")
+    _log(f"使用专用 Python 环境 {python}")
+    os.execve(python, [str(python), *sys.argv], env)
+
+
+def prepare_graph_runtime() -> None:
+    """在已验证的源码发行树中按需构建 Graph，复用并发安装结果。"""
+    from runtime.src.config import get_graph_cli_executable
+
+    if "RQG_GRAPH_CLI" in os.environ or shutil.which(get_graph_cli_executable()):
+        return
+    root = Path(__file__).resolve().parents[1]
+    if not (root / "runtime/rqggraph/crates/restore.py").is_file():
+        raise RuntimeError("部署目录缺少 Graph，请激活安装环境或指定 RQG_GRAPH_CLI。")
+    from scripts.install_source import ensure_graph
+
+    settings = load_bootstrap_settings()
+    binary = Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
+    with _bootstrap_single_flight(settings):
+        if not binary.is_file():
+            if settings.offline_only:
+                raise RuntimeError("离线模式缺少 Graph，请先安装 rqg-graph。")
+            if not shutil.which("cargo") or not shutil.which("git"):
+                raise RuntimeError("自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。")
+            _log("未找到 rqg-graph，正在下载源码并编译安装 Graph，首次构建可能需要数十分钟。")
+            try:
+                ensure_graph(True)
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(f"Graph 构建失败，请检查上方构建日志并重试：{error}") from error
+            _log(f"Graph 安装完成，继续执行原命令。路径 {binary}")
+    os.environ["RQG_GRAPH_CLI"] = str(binary)
+
+
 def prepare_runtime_dependencies(
     bundle: Path,
     settings: BootstrapSettings | None = None,
@@ -645,6 +690,7 @@ def prepare_runtime_dependencies(
         if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
             if resolved.offline_only:
                 raise RuntimeError("离线运行前请先安装锁定版本的 rqgtest。")
+            _log("正在从锁定源码构建并安装 rqgtest wheel。")
             ensure_sdk(bundle)
             if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
                 raise RuntimeError("rqgtest 安装后版本或协议不匹配。")

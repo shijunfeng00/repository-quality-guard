@@ -214,6 +214,7 @@ def _python_ready(lock: dict[str, object]) -> bool:
 
 
 _REQUIRED_TREE_SITTER_GRAMMARS = (
+    "css",
     "javascript",
     "typescript",
     "tsx",

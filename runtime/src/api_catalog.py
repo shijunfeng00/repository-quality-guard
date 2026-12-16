@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import ast
+import bisect
 import hashlib
 import json
 import math
 import re
 import shutil
+import sqlite3
+from contextlib import closing
 import sys
 import time
 from collections import Counter, defaultdict, deque
@@ -23,6 +26,7 @@ from .analysis_snapshot import (
     python_units,
     store_content_bytes,
 )
+from . import catalog_storage as storage
 from .config import (
     GuardConfig,
     graph_cache_key,
@@ -55,6 +59,8 @@ _FIELD_WEIGHTS = {
     "docstring": 2.0,
     "path": 1.2,
     "types": 2.5,
+    "comments": 2.0,
+    "aliases": 2.0,
 }
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _CJK_WHOLE_TOKEN_MAX = 4
@@ -64,7 +70,7 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*|\d+(?:\.\d+)?|[\u4e00-\u9fff]+")
 
 @dataclass(slots=True, frozen=True)
 class _ApiRecord:
-    """保存一个可复用 Python 接口的静态检索事实。"""
+    """保存声明或样式资源的静态检索事实。"""
 
     symbol: str
     kind: str
@@ -89,6 +95,11 @@ class _ApiRecord:
     source_end_line: int = 0
     declaration_provider: str = "bifrost-native"
     declaration_invocation_digest: str = ""
+    provider_language: str = ""
+    declaration_role: str = ""
+    comments: str = ""
+    aliases: str = ""
+    alias_sources: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -97,6 +108,8 @@ class _ApiSearchHit:
 
     record: _ApiRecord
     score: float
+    matched_fields: tuple[str, ...] = ()
+    evidence: tuple[str, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -235,12 +248,73 @@ def _record(
     )
 
 
-_CATALOG_LANGUAGES = {"python", "javascript", "typescript", "cpp", "html"}
+_CATALOG_LANGUAGES = {
+    "python",
+    "javascript",
+    "typescript",
+    "cpp",
+    "html",
+    "java",
+    "go",
+    "rust",
+    "c",
+    "css",
+    "header",
+}
+
+
+def _catalog_language(path: str, config: GuardConfig) -> str:
+    """Keep the provider label separate from the source language."""
+    language = source_language(path, config) or unsupported_source_language(
+        path, config
+    )
+    return "header" if language == "cpp" and path.endswith(".h") else language
+
+
+def _qualified(record: _ApiRecord) -> str:
+    """Remove display provenance without losing receiver names."""
+    return record.symbol.split("::")[-1].split("@")[0]
+
+
+def _attach_aliases(root, documents, records):
+    """Join exact inline code citations to declarations on each bilingual line."""
+    aliases = defaultdict(list)
+    with WorktreeReader(root) as reader:
+        for path, expected in documents.items():
+            status = reader.inspect(path)
+            if status is None or not status.regular:
+                raise ValueError(f"目录说明已删除: {path}")
+            digest, data = reader.read(path, status, include_body=True)
+            if digest != expected or data is None:
+                raise ValueError(f"目录说明已变化: {path}")
+            for number, line in enumerate(
+                data.decode("utf-8", "replace").splitlines(), 1
+            ):
+                if "`" not in line or not re.search(r"[一-鿿]", line):
+                    continue
+                for name in re.findall(r"`([A-Za-z_$][.\w$]*)(?:\(\))?`", line):
+                    aliases[name].append((line, f"{path}:{number}"))
+    for index, record in enumerate(records):
+        refs = [
+            ref
+            for key in dict.fromkeys(
+                [_qualified(record), _qualified(record).rsplit(".", 1)[-1]]
+            )
+            for ref in aliases.get(key, ())
+        ]
+        if refs:
+            records[index] = replace(
+                record,
+                aliases="\n".join(line for line, _ in refs),
+                alias_sources="\n".join(source for _, source in refs),
+            )
 
 
 def _catalog_input_state(
-    root: Path, config: GuardConfig
-) -> tuple[tuple[Path, ...], dict[str, _FileState], str, WorktreeReadStats]:
+    root: Path, config: GuardConfig, output: Path
+) -> tuple[
+    tuple[Path, ...], dict[str, _FileState], str, WorktreeReadStats, dict[str, str]
+]:
     """Capture catalog sources and their declaration dependencies."""
     try:
         paths, _ = git_worktree_paths(root)
@@ -253,12 +327,19 @@ def _catalog_input_state(
     signatures = hashlib.sha256(
         json.dumps(asdict(config), sort_keys=True).encode("utf-8")
     )
+    signatures.update(json.dumps([_FIELD_WEIGHTS, sorted(_CATALOG_LANGUAGES)]).encode())
+    documents = {}
     files = {}
     with WorktreeReader(root) as reader:
         for relative in paths:
             if is_tool_generated_path(relative):
                 continue
-            language = source_language(relative, config)
+            language = _catalog_language(relative, config)
+            documentation = (
+                relative.lower().endswith(".md")
+                and not (root / relative).is_relative_to(output)
+                and not is_test_path(relative, config.project_name)
+            )
             selected = language in _CATALOG_LANGUAGES and not is_test_path(
                 relative, config.project_name
             )
@@ -266,7 +347,7 @@ def _catalog_input_state(
             # not report records for it, such as build config or a test module.
             if not (
                 language
-                or unsupported_source_language(relative, config)
+                or documentation
                 or audit_project_config(relative)
                 or native_project_config(relative, config)
                 or script_project_config(relative, config)
@@ -280,6 +361,8 @@ def _catalog_input_state(
             signatures.update(relative.encode("utf-8", errors="surrogateescape"))
             signatures.update(b"\0")
             signatures.update(digest.encode("ascii"))
+            if documentation:
+                documents[relative] = digest
             if selected:
                 files[relative] = _FileState(
                     digest, status.target.st_size, status.target.st_mtime_ns
@@ -289,6 +372,7 @@ def _catalog_input_state(
         files,
         signatures.hexdigest(),
         reader.stats,
+        documents,
     )
 
 
@@ -344,9 +428,8 @@ def _extract_path_records(relative: str, tree: ast.Module | None) -> list[_ApiRe
     return records
 
 
-def _preceding_docstring(source: str, line: int) -> str:
+def _preceding_docstring(lines: list[str], line: int) -> str:
     """读取紧邻声明的 Doxygen 或 JSDoc 注释。"""
-    lines = source.splitlines()
     cursor = line - 2
     if cursor < 0 or cursor >= len(lines):
         return ""
@@ -385,7 +468,9 @@ def _preceding_docstring(source: str, line: int) -> str:
     return "\n".join(reversed(collected)).strip()
 
 
-def _native_header(node: Node, data: bytes, start: int, end: int) -> str:
+def _native_header(
+    node: Node, data: bytes, start: int, end: int
+) -> tuple[str, str, str]:
     """仅从原生声明字节范围提取语法头，不枚举额外符号。"""
     declaration = node.descendant_for_byte_range(start, end - 1)
     while declaration.parent is not None and (
@@ -393,17 +478,91 @@ def _native_header(node: Node, data: bytes, start: int, end: int) -> str:
     ):
         declaration = declaration.parent
     if declaration.start_byte != start or declaration.end_byte != end:
-        return ""
+        return "", "", "unknown"
     inner = declaration.child_by_field_name("declaration")
     if inner is not None:
         declaration = inner
+    if declaration.type in {"lexical_declaration", "variable_declaration"}:
+        declarators = [
+            n for n in declaration.named_children if n.type == "variable_declarator"
+        ]
+        if len(declarators) == 1:
+            declaration = declarators[0]
     body = declaration.child_by_field_name("body")
     if body is None:
         value = declaration.child_by_field_name("value")
         if value is not None:
             body = value.child_by_field_name("body")
     stop = body.start_byte if body is not None else end
-    return " ".join(data[start:stop].decode("utf-8").strip().rstrip(";").split())
+    comments = ""
+    if body is not None:
+        comments = "\n".join(
+            data[n.start_byte : n.end_byte].decode("utf-8")
+            for n in body.named_children
+            if n.type in {"comment", "line_comment", "block_comment"}
+        )
+    role = (
+        "prototype"
+        if declaration.type
+        in {"declaration", "function_signature", "function_signature_item"}
+        and body is None
+        else "definition"
+    )
+    return (
+        " ".join(data[start:stop].decode("utf-8").strip().rstrip(";").split()),
+        comments,
+        role,
+    )
+
+
+def _css_records(path: str, data: bytes, tree: Tree, digest: str):
+    """Project stylesheet resources only, without creating graph edges."""
+    stack = [tree.root_node]
+    breaks = [m.end() for m in re.finditer(b"\n", data)]
+    while stack:
+        node = stack.pop()
+        if node.type == "selectors":
+            nodes = [n for n in node.named_children if n.type != "comment"]
+            kind = "selector"
+        elif node.type == "declaration":
+            nodes = [
+                n
+                for n in node.named_children
+                if n.type == "property_name"
+                and data[n.start_byte : n.end_byte].startswith(b"--")
+            ]
+            kind = "custom-property"
+        else:
+            stack.extend(reversed(node.named_children))
+            continue
+        for part in nodes:
+            if part.has_error:
+                continue
+            text = data[part.start_byte : part.end_byte].decode("utf-8")
+            key = json.dumps(
+                [path, kind, part.start_byte, part.end_byte, text]
+            ).encode()
+            yield _ApiRecord(
+                text,
+                kind,
+                path,
+                bisect.bisect_right(breaks, part.start_byte) + 1,
+                text,
+                "",
+                "",
+                "unknown",
+                language="css",
+                provider_language="css",
+                declaration_role="resource",
+                provider="tree-sitter",
+                declaration_provider="tree-sitter",
+                binding="SYNTAX_ONLY",
+                symbol_id="css:" + hashlib.sha256(key).hexdigest(),
+                source_sha256=digest,
+                source_start_byte=part.start_byte,
+                source_end_byte=part.end_byte,
+                source_end_line=bisect.bisect_right(breaks, part.end_byte) + 1,
+            )
 
 
 def _enrich_cpp_records(
@@ -545,7 +704,7 @@ def _extract_api_records(
     panics = bool(result.coverage["provider_panics"])
     file_coverage = {}
     for relative in selected:
-        language = source_language(relative, config)
+        language = _catalog_language(relative, config)
         status = (
             native_files[relative]["status"] if relative in native_files else "omitted"
         )
@@ -562,6 +721,20 @@ def _extract_api_records(
     trees: dict[str, Tree] = {}
     syntax: dict[str, list] = {}
     records = []
+    offsets = {}
+    lines = {}
+    for path in sorted(sources):
+        if file_coverage[path]["language"] == "css":
+            if "css" not in parsers:
+                parsers["css"] = get_parser("css")
+            trees[path] = parsers["css"].parse(sources[path])
+            records.extend(
+                _css_records(path, sources[path], trees[path], states[path].digest)
+            )
+            file_coverage[path]["resource_status"] = (
+                "partial" if trees[path].root_node.has_error else "complete"
+            )
+            file_coverage[path]["resource_provider"] = "tree-sitter"
     for row in result.records:
         relative = row["source_path"]
         if (
@@ -578,10 +751,15 @@ def _extract_api_records(
         span = row["source_range"]
         start, end = span["start_byte"], span["end_byte"]
         line = span["start_line"]
-        if not (0 <= start < end <= len(data)) or data[:start].count(b"\n") + 1 != line:
+        if relative not in offsets:
+            offsets[relative] = [m.end() for m in re.finditer(b"\n", data)]
+        if (
+            not (0 <= start < end <= len(data))
+            or bisect.bisect_right(offsets[relative], start) + 1 != line
+        ):
             raise ValueError(f"Graph 声明源码范围无效: {relative}:{line}")
         name = row["qualified_name"]
-        language = row["language"]
+        language = file_coverage[relative]["language"]
         kind = row["kind"]
         syntax_key = json.dumps(
             [
@@ -598,7 +776,7 @@ def _extract_api_records(
             separators=(",", ":"),
         )
         metadata = prior_syntax.get(syntax_key)
-        if metadata is not None:
+        if metadata is not None and len(metadata) == 8:
             work["enrichment_records_reused"] += 1
         else:
             work["enrichment_records_updated"] += 1
@@ -607,6 +785,7 @@ def _extract_api_records(
             types = row["signature"] or ""
             visibility = "unknown"
             missing_header = False
+            comments, role = "", "definition"
             if language == "python":
                 if relative not in python_metadata:
                     try:
@@ -633,9 +812,15 @@ def _extract_api_records(
                         old.kind,
                     )
             else:
-                docstring = _preceding_docstring(data.decode("utf-8"), line)
+                if relative not in lines:
+                    lines[relative] = data.decode("utf-8").splitlines()
+                docstring = _preceding_docstring(lines[relative], line)
                 if relative not in trees:
-                    grammar = "tsx" if relative.endswith(".tsx") else language
+                    grammar = (
+                        "tsx"
+                        if relative.endswith(".tsx")
+                        else ("cpp" if language == "header" else language)
+                    )
                     if grammar not in parsers:
                         suffix = (
                             ".dll"
@@ -648,7 +833,9 @@ def _extract_api_records(
                             raise RuntimeError(f"缺少离线 Grammar: {grammar}")
                         parsers[grammar] = get_parser(grammar)
                     trees[relative] = parsers[grammar].parse(data)
-                header = _native_header(trees[relative].root_node, data, start, end)
+                header, comments, role = _native_header(
+                    trees[relative].root_node, data, start, end
+                )
                 if header:
                     signature = header
                     types = types or header
@@ -658,9 +845,27 @@ def _extract_api_records(
                         visibility = "public"
                 else:
                     missing_header = row["signature"] is None
-            metadata = [signature, docstring, types, visibility, kind, missing_header]
+            metadata = [
+                signature,
+                docstring,
+                types,
+                visibility,
+                kind,
+                missing_header,
+                comments,
+                role,
+            ]
         syntax[syntax_key] = metadata
-        signature, docstring, types, visibility, kind, missing_header = metadata
+        (
+            signature,
+            docstring,
+            types,
+            visibility,
+            kind,
+            missing_header,
+            comments,
+            role,
+        ) = metadata
         if missing_header:
             file_coverage[relative]["status"] = "partial"
             file_coverage[relative]["reason"] = "native_signature_unavailable"
@@ -686,6 +891,9 @@ def _extract_api_records(
                 invocation_digest=result.provider_run["sha256"],
                 declaration_invocation_digest=result.provider_run["sha256"],
                 symbol_id=row["declaration_id"],
+                provider_language=row["language"],
+                declaration_role=role,
+                comments=comments,
                 source_sha256=states[relative].digest,
                 source_snapshot_sha256=result.snapshot["sha256"],
                 source_start_byte=start,
@@ -777,6 +985,8 @@ class _ApiBm25Index:
                 record.docstring,
                 record.path,
                 record.types,
+                record.comments,
+                record.aliases,
             )
             reusable = previous.get(values)
             if reusable:
@@ -791,8 +1001,14 @@ class _ApiBm25Index:
         self.added = len(additions)
         self.removed = len(removed)
         self.order = {key: position for position, key in enumerate(self.records)}
+        # Resource-only rows have no prose. They must not dilute code documentation.
+        code_count = sum(record.declaration_role != "resource" for record in records)
+        self.populations = {
+            field: code_count if field in {"comments", "docstring"} else len(records)
+            for field in _FIELD_WEIGHTS
+        }
         self.averages = {
-            field: sum(lengths.values()) / len(lengths) if lengths else 1.0
+            field: sum(lengths.values()) / max(1, self.populations[field])
             for field, lengths in self.lengths.items()
         }
 
@@ -818,40 +1034,38 @@ class _ApiBm25Index:
                         del self.postings[field][term]
 
     @classmethod
-    def for_catalog(
-        cls, root: Path, output: Path, records: list[_ApiRecord]
-    ) -> _ApiBm25Index:
-        """Load prior postings and publish changed index partitions atomically.
-
-        Args:
-            root: Repository that owns the catalog.
-            output: Catalog publication directory.
-            records: Current catalog declarations in stable order.
-
-        Returns:
-            A searchable index with the actual posting work for this refresh.
-        """
-        identity = json.dumps([str(root.resolve()), str(output.resolve())]).encode()
-        name = hashlib.sha256(identity).hexdigest() + ".json"
-        path = private_cache_directory("api-bm25-v1") / name
+    def for_catalog(cls, root, output, records, refresh):
+        """Apply incremental posting updates and publish a queryable snapshot."""
+        path = storage.index_path(root, output)
         try:
-            payload = json.loads(path.read_bytes())
+            payload = storage.prior_index(path, _FIELD_WEIGHTS, _ApiRecord)
             index = cls(records, payload)
-        except (OSError, KeyError, TypeError, ValueError, IndexError):
+        except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, IndexError):
             index = cls(records)
-            payload = None
-        if payload is None or index.added or index.removed:
-            store_content_bytes(
-                path,
-                json.dumps(
-                    {
-                        "documents": index.documents,
-                        "postings": index.postings,
-                        "lengths": index.lengths,
-                    },
-                    separators=(",", ":"),
-                ).encode("utf-8"),
-            )
+        storage.publish(
+            path,
+            index,
+            dict(
+                order=list(index.records),
+                averages=index.averages,
+                populations=index.populations,
+                identity=refresh["index_identity"],
+                file_coverage=refresh["file_coverage"],
+            ),
+        )
+        return index
+
+    @classmethod
+    def snapshot(cls, db, metadata):
+        """Use the identical ranking code with lazy posting and row access."""
+        index = cls([])
+        index.order = {i: n for n, i in enumerate(metadata["order"])}
+        index.records = storage.SnapshotRecords(db, len(index.order), _ApiRecord)
+        index.averages = metadata["averages"]
+        index.populations = metadata["populations"]
+        index.postings = {
+            f: storage.SnapshotTerms(db, f, index.lengths[f]) for f in _FIELD_WEIGHTS
+        }
         return index
 
     def work(self) -> dict[str, int]:
@@ -866,24 +1080,11 @@ class _ApiBm25Index:
             "index_removed_records": self.removed,
         }
 
-    def search(self, query: str, limit: int = 10) -> list[_ApiSearchHit]:
-        """按自然语言、符号名和类型词混合查询已有能力。
-
-        Args:
-            query: 描述待复用能力的自然语言、符号名或类型词查询。
-            limit: 最多返回的候选接口数量。
-
-        Returns:
-            按 BM25 相关度降序排列的候选接口。
-        """
-        if not query.strip():
-            raise ValueError("API 检索 query 不能为空")
-        if limit <= 0:
-            raise ValueError("检索结果数量必须大于 0")
-        query_terms = Counter(_tokenize(query))
+    def _rank(self, query_terms):
+        """Score one posting route independently."""
         scores: dict[int, float] = defaultdict(float)
-        total = len(self.records)
         for field, weight in _FIELD_WEIGHTS.items():
+            total = self.populations[field]
             average = self.averages[field] or 1.0
             postings = self.postings[field]
             lengths = self.lengths[field]
@@ -910,13 +1111,156 @@ class _ApiBm25Index:
         for record_id in tuple(scores):
             if self.records[record_id].visibility == "public":
                 scores[record_id] *= 1.08
-        ranked = sorted(
-            scores.items(), key=lambda item: (-item[1], self.records[item[0]].symbol)
-        )[:limit]
-        return [
-            _ApiSearchHit(record=self.records[record_id], score=score)
-            for record_id, score in ranked
-        ]
+        return sorted(
+            scores, key=lambda i: (-scores[i], self.records[i].symbol, self.order[i])
+        )
+
+    def _related(self, terms):
+        """Follow bilingual comment -> identifier -> corroborating comment."""
+        if sum(1 for word in terms if not word.isascii() and len(word) == 2) < 3:
+            return {}
+        fields = ("docstring", "comments")
+        anchors = defaultdict(set)
+        for field in fields:
+            for token in terms:
+                if len(token) == 2 and not token.isascii():
+                    for idx in self.postings[field].get(token, ()):
+                        anchors[idx].add(token)
+        ranked = {}
+
+        def specificity(idx):
+            """Prefer rare, independent character pairs over frequent UI terms."""
+            return sum(
+                1 / sum(len(self.postings[f].get(t, ())) for f in fields)
+                for t in sorted(anchors[idx])
+            )
+
+        for idx in sorted(anchors, key=lambda i: (-specificity(i), self.order[i]))[:12]:
+            if not any(
+                set(a).isdisjoint(b) for a in anchors[idx] for b in anchors[idx]
+            ):
+                continue
+            r = self.records[idx]
+            words = set(_tokenize(_qualified(r).split(".")[-1]))
+            chars = set(_tokenize(r.docstring + " " + r.comments))
+            peers = defaultdict(set)
+            # An English bridge needs an explicit mention in the source prose.
+            for word in sorted(words & chars):
+                if not word.isascii() or len(word) < 3:
+                    continue
+                for other in self.postings["symbol"].get(word, ()):
+                    if self.records[other].path == r.path:
+                        continue
+                    if word in _tokenize(
+                        _qualified(self.records[other]).split(".")[-1]
+                    ):
+                        peers[other].add(word)
+            if not peers:
+                continue
+            overlap = defaultdict(dict)
+            for token in sorted(chars):
+                if token.isascii() or len(token) != 2 or token in terms:
+                    continue
+                for field in fields:
+                    posting = self.postings[field].get(token, {})
+                    for other in peers.keys() & posting.keys():
+                        overlap[other][token] = math.log1p(
+                            len(self.records) / len(posting)
+                        )
+            for other, shared in overlap.items():
+                if len(shared) < 2:
+                    continue
+                peer = self.records[other]
+                normalization = math.sqrt(
+                    (1 + len(r.docstring) + len(r.comments))
+                    * (1 + len(peer.docstring) + len(peer.comments))
+                )
+                score = (
+                    specificity(idx)
+                    * sum(sorted(shared.values(), reverse=True)[:3])
+                    / normalization
+                )
+                evidence = f"{r.path}:{r.line} {' '.join(sorted(anchors[idx]))} -> {' '.join(sorted(peers[other]))} + {' '.join(sorted(shared))}"
+                if other not in ranked or score > ranked[other][0]:
+                    ranked[other] = (score, evidence)
+        return dict(
+            sorted(ranked.items(), key=lambda item: (-item[1][0], self.order[item[0]]))
+        )
+
+    def search(
+        self, query: str, limit: int = 10, *, terms: str = ""
+    ) -> list[_ApiSearchHit]:
+        """Fuse independent ranked routes by declaration, retaining match provenance."""
+        if not query.strip() or limit <= 0:
+            raise ValueError("API 检索 query 不能为空且 limit 必须为正")
+        original = Counter(_tokenize(query))
+        supplied = dict.fromkeys(_tokenize(terms), 1)
+        direct = self._rank(original)
+
+        def exact_match(i):
+            """Prefer an exact identifier before the per-route cutoff."""
+            record = self.records[i]
+            name = _qualified(record)
+            return query.strip() in (record.symbol, name, name.rsplit(".", 1)[-1])
+
+        direct.sort(key=lambda i: not exact_match(i))
+        routes = [("query", direct, original)]
+        if supplied and supplied.keys() != original.keys():
+            routes.append(("terms", self._rank(supplied), supplied))
+        related = {} if supplied else self._related(original)
+        if related:
+            expanded = dict.fromkeys(
+                (
+                    word
+                    for i in list(related)[:3]
+                    for word in _tokenize(_qualified(self.records[i]).split(".")[-1])[
+                        -1:
+                    ]
+                ),
+                1,
+            )
+            routes.append(("cooccurrence", list(related)[:3], {}))
+            routes.append(("expansion", self._rank(expanded), expanded))
+        scores = defaultdict(float)
+        for _, ids, _ in routes:
+            for rank, idx in enumerate(ids[: max(limit, 10)], 1):
+                scores[idx] += 1 / (60 + rank)
+
+        def priority(i):
+            """Break fusion ties in catalog order for cold and incremental builds."""
+            return (not exact_match(i), -scores[i], i not in related, self.order[i])
+
+        hits = []
+        for idx in sorted(scores, key=priority)[:limit]:
+            record = self.records[idx]
+            fields = {}
+            evidence = []
+            for route, ids, tokens in routes:
+                if idx not in ids[: max(limit, 10)]:
+                    continue
+                if route == "cooccurrence":
+                    evidence.append(route + ": " + related[idx][1])
+                    fields["symbol"] = None
+                    fields.update(
+                        dict.fromkeys(
+                            f for f in ("comments", "docstring") if getattr(record, f)
+                        )
+                    )
+                else:
+                    evidence.append(f"{route}: {record.path}:{record.line}")
+                    fields.update(
+                        dict.fromkeys(
+                            f
+                            for f in _FIELD_WEIGHTS
+                            if any(idx in self.postings[f].get(t, ()) for t in tokens)
+                        )
+                    )
+            if "aliases" in fields:
+                evidence.extend(record.alias_sources.splitlines())
+            hits.append(
+                _ApiSearchHit(record, scores[idx], tuple(fields), tuple(evidence))
+            )
+        return hits
 
 
 def _record_group(record: _ApiRecord) -> str:
@@ -1057,11 +1401,14 @@ def _refresh_catalog(
     config: GuardConfig,
     changed_paths: tuple[str, ...] | None = None,
     force_full: bool = False,
+    captured=None,
 ) -> tuple[list[_ApiRecord], dict[str, _FileState], dict[str, Any]]:
     """按全量、显式范围或自动变化检测刷新接口目录。"""
     started = time.perf_counter()
     root = root.resolve(strict=True)
-    paths, states, input_digest, observed = _catalog_input_state(root, config)
+    paths, states, input_digest, observed, documents = captured or _catalog_input_state(
+        root, config, output
+    )
     discovered = time.perf_counter()
     catalog_path = output / "catalog.json"
     cached_records: list[_ApiRecord] = []
@@ -1118,7 +1465,11 @@ def _refresh_catalog(
         records, file_coverage, syntax, enrichment_work = _extract_api_records(
             root, paths, config, states, prior_syntax
         )
-        _, _, final_input_digest, verified = _catalog_input_state(root, config)
+        if documents:
+            _attach_aliases(root, documents, records)
+        _, _, final_input_digest, verified, _ = _catalog_input_state(
+            root, config, output
+        )
         if final_input_digest != input_digest or any(
             row["source_sha256"] and row["source_sha256"] != states[path].digest
             for path, row in file_coverage.items()
@@ -1174,6 +1525,11 @@ def _refresh_catalog(
             "write_seconds": written - extracted,
             "total_seconds": written - started,
             "source_digest": _catalog_digest(states),
+            "index_identity": [
+                input_digest,
+                runtime_key,
+                storage.catalog_stamp(output),
+            ],
             "file_coverage": file_coverage,
         },
     )
@@ -1203,10 +1559,11 @@ def build_api_catalog(
         changed_paths=changed_paths,
     )
     index_started = time.perf_counter()
-    index = _ApiBm25Index.for_catalog(root, output, records)
+    index = _ApiBm25Index.for_catalog(root, output, records, metrics)
+    del metrics["index_identity"]
     indexed = time.perf_counter()
     index_seconds = indexed - index_started
-    language_files = Counter(source_language(path, config) for path in states)
+    language_files = Counter(_catalog_language(path, config) for path in states)
     language_symbols = Counter(record.language for record in records)
     partial_languages = dict(
         Counter(
@@ -1259,6 +1616,8 @@ def search_api_catalog(
     query: str,
     limit: int = 10,
     changed_paths: tuple[str, ...] | None = None,
+    *,
+    terms: str = "",
 ) -> tuple[list[_ApiSearchHit], dict[str, float | bool | int | str]]:
     """使用自动保持新鲜的接口目录执行 BM25 候选召回。
 
@@ -1268,22 +1627,59 @@ def search_api_catalog(
         config: 已应用项目 profile 的质量守卫配置。
         query: 描述待复用能力的自然语言、符号名或类型词查询。
         limit: 最多返回的候选接口数量。
+        terms: 可选的独立检索附词。
         changed_paths: 可选仓库相对受支持语言文件；提供时刷新这些文件后再检索。
 
     Returns:
         候选接口及目录刷新、建索引和检索阶段耗时。
     """
     started = time.perf_counter()
-    records, _states, refresh = _refresh_catalog(
-        root,
-        output,
-        config,
-        changed_paths=changed_paths,
-    )
+    root = root.resolve(strict=True)
+    captured = _catalog_input_state(root, config, output)
+    _, states, digest, observed, _ = captured
     prepared = time.perf_counter()
-    index = _ApiBm25Index.for_catalog(root, output, records)
-    indexed = time.perf_counter()
-    hits = index.search(query, limit=limit)
+    result = None
+    if not changed_paths:
+        try:
+            with closing(storage.open_index(storage.index_path(root, output))) as db:
+                metadata = json.loads(db.execute("SELECT body FROM meta").fetchone()[0])
+                if metadata["identity"] == [
+                    digest,
+                    graph_cache_key(),
+                    storage.catalog_stamp(output),
+                ]:
+                    index = _ApiBm25Index.snapshot(db, metadata)
+                    indexed = time.perf_counter()
+                    result = index.search(query, limit=limit, terms=terms)
+        except (
+            OSError,
+            sqlite3.Error,
+            KeyError,
+            TypeError,
+            IndexError,
+            json.JSONDecodeError,
+        ):
+            result = None
+    if result is not None:
+        hits = result
+        refresh = dict(
+            mode="noop",
+            changed_files=0,
+            hashed_files=observed.content_files,
+            metadata_paths=observed.metadata_paths,
+            source_read_bytes=observed.content_bytes,
+            source_digest=_catalog_digest(states),
+            file_coverage=metadata["file_coverage"],
+            source_check_seconds=prepared - started,
+        )
+    else:
+        records, _states, refresh = _refresh_catalog(
+            root, output, config, changed_paths=changed_paths, captured=captured
+        )
+        prepared = time.perf_counter()
+        index = _ApiBm25Index.for_catalog(root, output, records, refresh)
+        indexed = time.perf_counter()
+        hits = index.search(query, limit=limit, terms=terms)
     finished = time.perf_counter()
     return hits, {
         "cache_hit": refresh["mode"] == "noop",

@@ -83,7 +83,9 @@ RQG audits **Python, JavaScript, TypeScript, Java, Go, Rust, C, C++, CSS, and HT
 
 Java, Go, Rust, and C share structural rules [QG014, QG016, and QG017](references/RULES.md). For example, excessive nesting in a Rust method can trigger QG016. To determine which implementation a call reaches, check the binding evidence and coverage returned by the query.
 
-The **API catalog** currently indexes Python, JavaScript, TypeScript, C++, and HTML. Java, Go, Rust, and C files still receive structural checks even when `doc-search` cannot find their functions.
+The **API catalog** reads Python, JavaScript, TypeScript, Java, Go, Rust, C and C++ declarations from Graph. A .h header retains its ambiguous language. CSS selectors and custom properties expose syntax locations. Check HTML coverage and inspect the source when declarations are absent.
+
+Use `rqg api search "order tax" --terms "invoice VAT" --limit 5 --json` for independent query and term rankings. Without extra terms, search can expand Chinese text using local comments and identifiers. Chinese Markdown lines citing inline identifiers also provide aliases. Check `matched_fields` and `evidence` to verify the match.
 
 Even in mixed-language repositories, RQG can still manage the overall change scope, `修改说明.md`, project policy, and the final Git delivery gate. If a required parser is missing, RQG does not silently degrade and pretend the change passed.
 

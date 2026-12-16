@@ -324,7 +324,6 @@ def _run_doc_search(options: argparse.Namespace) -> int:
     """执行自动增量保鲜后的 BM25 TopK 能力检索。"""
     if not options.query.strip():
         raise ValueError("请输入非空查询")
-    options.query = (options.query + " " + options.terms).strip()
     if options.limit <= 0:
         raise ValueError("--limit 必须大于 0")
     target = _doc_target(options)
@@ -336,6 +335,7 @@ def _run_doc_search(options: argparse.Namespace) -> int:
         output,
         config,
         options.query,
+        terms=options.terms,
         limit=options.limit,
         changed_paths=_changed_paths(options.files),
     )
@@ -359,13 +359,15 @@ def _run_doc_search(options: argparse.Namespace) -> int:
         f"search={metrics['search_seconds'] * 1000:.3f}ms total={metrics['total_seconds']:.4f}s"
     )
     for rank, hit in enumerate(hits, 1):
-        summary = hit.record.docstring.splitlines()[0] if hit.record.docstring else ""
+        summary = (hit.record.docstring or hit.record.comments or " ").splitlines()[0][
+            :120
+        ]
         _write_cli_line(
             f"{rank:>2}. {hit.record.symbol} score={hit.score:.3f} "
             f"{hit.record.path}:{hit.record.line} "
             f"[{hit.record.language}/{hit.record.visibility}] "
             f"provider={hit.record.provider}@{hit.record.provider_version or 'n/a'} "
-            f"binding={hit.record.binding} {summary}"
+            f"binding={hit.record.binding} match={','.join(hit.matched_fields)} {summary}"
         )
     if not hits:
         _write_cli_line("未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。")

@@ -63,6 +63,17 @@ def project(root, plan):
     return git(root, "write-tree").decode().strip()
 
 
+def apply_overlay(root, recipe):
+    """Apply edits to upstream files and stage standalone RQG Rust modules."""
+    git(root, "apply", "--cached", "--whitespace=nowarn", str(HERE / "rqg.patch"))
+    for name in recipe:
+        if not name.endswith(".rs") or name == "workspace-hack/build.rs":
+            continue
+        blob = git(root, "hash-object", "-w", "--stdin", data=(HERE / name).read_bytes())
+        git(root, "update-index", "--add", "--cacheinfo", "100644", blob.decode().strip(), name)
+    return git(root, "write-tree").decode().strip()
+
+
 def main():
     """在新目录装配完整 Graph 工程，校验后供 Cargo 使用。"""
 
@@ -100,8 +111,7 @@ def main():
         base = project(tmp, json.loads((HERE / "select.json").read_text()))
         if base != BASE:
             raise ValueError("wrong projection")
-        git(tmp, "apply", "--cached", "--whitespace=nowarn", str(HERE / "rqg.patch"))
-        tree = git(tmp, "write-tree").decode().strip()
+        tree = apply_overlay(tmp, info["recipe"])
         if tree != EXPECTED:
             raise ValueError("wrong final tree")
         dest.mkdir()

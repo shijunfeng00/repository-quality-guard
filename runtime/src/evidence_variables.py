@@ -33,6 +33,22 @@ def _line_offsets(raw):
     return offsets
 
 
+def _matches_declaration(source, declaration):
+    """Match an exact span or the named JS/TS body inside an export declaration."""
+    span = source["source_range"]
+    if span in declaration["source_ranges"]:
+        return True
+    return (
+        declaration.get("language") in {"typescript", "javascript"}
+        and source["declaration_segments"][1:] == declaration["qualified_name_segments"]
+        and any(
+            outer["start_byte"] < span["start_byte"]
+            and outer["end_byte"] == span["end_byte"]
+            for outer in declaration["source_ranges"]
+        )
+    )
+
+
 def _procedure(procedures, indexed, symbol, line, path):
     """Select a single native procedure by declaration identity or lexical extent."""
     matches = []
@@ -43,7 +59,7 @@ def _procedure(procedures, indexed, symbol, line, path):
             continue
         source_range = source["source_range"]
         if indexed is not None and symbol:
-            if source_range in indexed["source_ranges"]:
+            if row["kind"] not in {"lambda", "initializer"} and _matches_declaration(source, indexed):
                 matches.append(row)
             continue
         if line and not source_range["start_line"] <= line <= source_range["end_line"]:
@@ -556,7 +572,7 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
                 for row in declarations.records
                 if row["source_path"] == path
                 and row["kind"] in {"function", "method"}
-                and source_range in row["source_ranges"]
+                and _matches_declaration(source, row)
             ),
             None,
         )
@@ -680,9 +696,9 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
         document["parameter_trace"] = parameter_trace(
             repository, target, document, parsed, snapshot, result
         )
-    final = query_graph(repository, "declarations")
-    if final.query_failed or final.snapshot["sha256"] != snapshot:
-        raise RuntimeError("Evidence 渲染期间源码快照发生变化，拒绝返回混合版本证据")
+    from .evidence_lookup import confirm_graph_snapshot
+
+    confirm_graph_snapshot(repository, declarations)
     document["open_reasons"] = sorted(set(reasons))
     if not parsed.full:
         from .evidence_summary import variable_summary

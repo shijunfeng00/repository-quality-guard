@@ -2,7 +2,7 @@
 
 RQG builds 24 production crates and workspace-hack from [Bifrost](https://github.com/BrokkAi/bifrost) 0.15.2. The upstream commit is `75e40e74aae46ba90cc675dd95ee46f57ffab727` and its Git tree is `8f807b01a5fb3109bec95f07721b45073c18300b`. No upstream branch tip is used.
 
-The [inventory](../../maintainer/development/BIFROST-OVERLAY.json) binds the local build inputs, the reconstructed tree and 40 reviewed file hashes. The internal snapshot `01277c6b61357f2196e1dfd4a7e36c8c4c14fbf1` identifies the historical fork before the reviewed overlay. It is not fetched. The final source tree is `140e832240a145dd8f309c21b437849fc3d67848`.
+The [inventory](../../maintainer/development/BIFROST-OVERLAY.json) binds the local build inputs, the reconstructed tree and 43 reviewed file hashes. The internal snapshot `01277c6b61357f2196e1dfd4a7e36c8c4c14fbf1` identifies the historical fork before the reviewed overlay. It is not fetched. The final source tree is `36ad54d2fa4d1e68d772402d40a79dadd7654b81`.
 
 Run `python runtime/rqggraph/crates/restore.py /absolute/new/graph` from the RQG root to prepare a standalone workspace manually. The installer does this in temporary storage. A second argument may name a local Git repository containing that exact upstream commit.
 

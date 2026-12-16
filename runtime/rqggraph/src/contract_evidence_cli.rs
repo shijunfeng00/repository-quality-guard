@@ -256,8 +256,12 @@ pub(crate) fn procedure_for_declaration(
     let mut procedures = artifact.procedures().iter().filter(|procedure| {
         let span = procedure.locator().anchor().span();
         ranges.iter().any(|range| {
-            range.start_byte == span.start_byte() as usize
-                && range.end_byte == span.end_byte() as usize
+            let start = span.start_byte() as usize;
+            let exported = matches!(target.source().declaration_language().config_label(), "typescript" | "javascript")
+                && range.start_byte < start
+                && procedure.locator().declaration().segments().iter()
+                    .filter_map(|part| part.name()).next_back() == Some(target.terminal_name());
+            (range.start_byte == start || exported) && range.end_byte == span.end_byte() as usize
         })
     });
     let (Some(procedure), None) = (procedures.next(), procedures.next()) else {
@@ -1437,7 +1441,7 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
     let mut source_text = BTreeMap::<String, (String, String)>::new();
     for file in project_files.iter() {
         let path = file.rel_path().to_string_lossy().replace('\\', "/");
-        if !referenced_paths.contains(path.as_str()) || file.language().config_label() != "python" {
+        if !referenced_paths.contains(path.as_str()) || (path != target_path && file.language().config_label() != "python") {
             continue;
         }
         let bytes = project.read_file_snapshot(file)?;
@@ -1529,10 +1533,11 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
     referenced_callables.insert(arguments.target_id.as_str());
     let mut analyzed_python_files = 0usize;
     for file in project_files.iter() {
-        if file.language().config_label() != "python" || !analyzer.is_analyzed(file) {
+        let python = file.language().config_label() == "python";
+        if (!python && file.rel_path() != arguments.file) || !analyzer.is_analyzed(file) {
             continue;
         }
-        analyzed_python_files += 1;
+        analyzed_python_files += usize::from(python);
         for unit in adapter.declarations(file) {
             let id = unit.declaration_id().to_string();
             if referenced_schemas.contains(id.as_str())
@@ -1661,6 +1666,22 @@ pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
     let validated_consumers = request.consumers.len();
     let mut coverage = evidence["coverage"].clone();
     coverage["source_contracts"] = json!("partial");
+    #[cfg(feature = "flow")]
+    if target_file.language().config_label() != "python" && !query_stopped {
+        let parameters = procedure.as_ref().map(|proc| {
+            proc.semantics().values().iter().filter_map(|value| match &value.kind {
+                SemanticValueKind::Parameter { name: Some(name), .. } => Some(name.to_string()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        });
+        coverage["native_parameters"] = json!(parameters);
+        coverage["domain_contracts"] = json!("unsupported");
+        diagnostics.as_array_mut().unwrap().push(json!({
+            "code": "PYTHON_DOMAIN_CONTRACTS_NOT_APPLICABLE",
+            "language": target_file.language().config_label(),
+            "message": "Native target evidence only. Python schema contracts do not cover this language."
+        }));
+    }
     coverage["python_domain_contracts"] = json!({
         "files": request.domain_coverage.python_file_count,
         "parsed_files": request.domain_coverage.python_parsed_file_count,

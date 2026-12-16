@@ -66,6 +66,11 @@ def path_summary(result):
         rows.append(
             f"{step['source_symbol']} → {step['target_symbol']}  {step['source_path']}:{step['source_range']['start_line']}  [{step['certainty']}]"
         )
+    for boundary in result["frontiers"]:
+        if boundary.get("termination") == "budget_exhausted":
+            rows.append(
+                f"搜索中止 · {boundary['reason']} · {boundary['file']} · 剩余 {boundary['remaining']}"
+            )
     if not result["witness"]:
         rows.append("当前没有路径见证")
     return compact(rows)

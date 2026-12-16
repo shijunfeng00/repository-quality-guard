@@ -894,6 +894,7 @@ fn declarations_document(
         "provider_commit": BIFROST_COMMIT,
         "status": status,
         "workspace": {
+            "session_snapshot_check": true,
             "files_total": files.len(),
             "files_analyzed": analyzed_files,
             "files_partial": partial_files,
@@ -1082,6 +1083,12 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             {
                 return Err("help output is unavailable in JSONL session requests".into());
             }
+            // Session-only confirmation runs the same source and model checks
+            // without projecting every declaration a second time.
+            let confirm = argv.len() == 1 && argv[0] == "verify-snapshot";
+            if confirm {
+                argv[0] = OsString::from("declarations");
+            }
             argv.push(OsString::from("--repo"));
             argv.push(repository.as_os_str().to_os_string());
             let arguments = parse_arguments_from(argv.into_iter())
@@ -1107,7 +1114,21 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             };
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
-            let document = document_for(arguments)?;
+            let document = if confirm {
+                let project = Arc::new(FilesystemProject::new(repository.clone())?);
+                let snapshot = source_snapshot_for_query(project.as_ref())?;
+                let config = AnalyzerConfig::default();
+                let workspace = open_workspace_with_progress(project.clone(), config.clone())?;
+                let run = ProviderRun::capture(
+                    project.as_ref(), &config, query_store(&repository),
+                    "verify-snapshot", QueryBudget::default(), QueryTermination::Complete,
+                    None, None,
+                ).with_semantic_models(&workspace);
+                json!({"schema":"rqg.graph.snapshot_check.v1",
+                       "sha256":snapshot.sha256, "provider_run":run})
+            } else {
+                document_for(arguments)?
+            };
             SESSION_IMAGE.with(|slot| slot.borrow().as_ref().map(SessionImage::verify).transpose())?;
             // 只读元数据不发布模型，不改变该会话的已激活身份。
             if metadata_only {

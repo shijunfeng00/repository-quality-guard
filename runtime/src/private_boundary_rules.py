@@ -640,8 +640,9 @@ def _runtime_contract_patch_findings(
                 severity="critical",
                 confidence="high",
                 suggestion=(
-                    "mock.patch/monkeypatch 仅允许 tests；生产代码必须修改权威实现、"
-                    "使用显式依赖注入或正式插件注册接口。"
+                    "若该文件是 unittest 用例，请迁移到 tests/ 下的 rqgtest.TestCase，"
+                    "由测试框架调用真实入口并独立核验预期值。"
+                    "生产代码请修改权威实现、使用显式依赖注入或正式插件注册接口。"
                 ),
                 evidence={"patch_api": call_target, "test_context": False},
             )

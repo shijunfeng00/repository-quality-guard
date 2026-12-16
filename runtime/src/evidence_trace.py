@@ -10,13 +10,16 @@ def _span(row):
 
 def _ports(result, owner):
     """按声明范围选中过程，建立实际读取位置到入口参数的映射。"""
+    from .evidence_variables import _matches_declaration
+
     native = result.coverage.get("native_semantics") or {}
     matches = [
         row["identity"]
         for row in native.get("procedures", ())
         if row["identity"]["snapshot_match"]
         and row["identity"]["source"]["source_path"] == owner["source_path"]
-        and row["identity"]["source"]["source_range"] in owner["source_ranges"]
+        and row["kind"] not in {"lambda", "initializer"}
+        and _matches_declaration(row["identity"]["source"], owner)
     ]
     if len(matches) != 1:
         return {}, set()

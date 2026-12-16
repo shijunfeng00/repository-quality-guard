@@ -646,10 +646,25 @@ index 972bef0f4132fab993347d9ed6cf511d82ba35ec..c921799dcbb872a331af3b251fa1e293
                  if native_incomplete_source_candidate && exceptional {
                      continue;
 diff --git a/bifrost-analysis/src/analyzer/tree_sitter_analyzer.rs b/bifrost-analysis/src/analyzer/tree_sitter_analyzer.rs
-index e7e3292ab1e663201963e2da341f161ca95c5cc5..298d7bfed0e22b1bbe28e0bcc18b0cb625a5b585 100644
+index e7e3292ab1e663201963e2da341f161ca95c5cc5..62cbee2370d6835b2a1b1fa954db4c6b117074c9 100644
 --- a/bifrost-analysis/src/analyzer/tree_sitter_analyzer.rs
 +++ b/bifrost-analysis/src/analyzer/tree_sitter_analyzer.rs
-@@ -22580,6 +22580,7 @@ impl<A: LanguageAdapter> TreeSitterAnalyzer<A> {
+@@ -6561,10 +6561,13 @@ where
+                                                 None => Self::analyze_source(parser, adapter, &file, source.source().to_owned()),
+                                             }
+                                         })).unwrap_or_else(|payload| {
++                                            // The panic hook records the failed provider. Leave this
++                                            // file unparsed so other languages can finish their work.
+                                             let message = payload.downcast_ref::<String>().map(String::as_str)
+                                                 .or_else(|| payload.downcast_ref::<&str>().copied())
+                                                 .unwrap_or("non-string panic payload");
+-                                            panic!("producer panicked for {file:?}, source bytes 0..{source_bytes}: {message}");
++                                            eprintln!("producer panicked for {file:?}, source bytes 0..{source_bytes}: {message}");
++                                            None
+                                         })
+                                     })
+                                     .map(|mut analyzed| {
+@@ -22580,6 +22583,7 @@ impl<A: LanguageAdapter> TreeSitterAnalyzer<A> {
  
  
  
@@ -872,6 +887,37 @@ index 97a3e4e16151237bcebf0ce8c0aa52281581e4bb..25b08176d4811c7319299a4a52244a9c
      }
      let _dispatch_scope = profiling::scope("get_definition::language_dispatch");
      let support = language_support_for_hook(language, "resolve_definition_dispatch")
+diff --git a/bifrost-core/src/analyzer/project.rs b/bifrost-core/src/analyzer/project.rs
+index 4e07fcc629318f4a880e26e6e3ae9a0a7c67e883..3cf45432ec1f590e5c98eaf31e997c3be77e35b5 100644
+--- a/bifrost-core/src/analyzer/project.rs
++++ b/bifrost-core/src/analyzer/project.rs
+@@ -2864,6 +2864,14 @@ impl AnalyzerOwnedPaths {
+         for dir in [effective_cache, default_cache] {
+             add_directory_spellings(&mut cache_dirs, &root, &canonical_root, dir);
+         }
++        // RQG installs its analyzer under a skill root. A similarly named project
++        // package or the standalone RQG checkout remains ordinary input.
++        for host in [".agents", ".claude", ".codex"] {
++            let skill = root.join(host).join("skills/repository-quality-guard");
++            if skill.join("SKILL.md").is_file() {
++                add_directory_spellings(&mut cache_dirs, &root, &canonical_root, skill);
++            }
++        }
+         cache_dirs.sort_unstable();
+         cache_dirs.dedup();
+         Self {
+diff --git a/bifrost-cpp/src/declarations.rs b/bifrost-cpp/src/declarations.rs
+index 685bbea2c8ee2a8f254e7f34f489738a7cfd312f..0d7eb600e98d2e4ca1fa688636de382577f84346 100644
+--- a/bifrost-cpp/src/declarations.rs
++++ b/bifrost-cpp/src/declarations.rs
+@@ -22584,6 +22584,7 @@ fn cpp_synthetic_name(node: Node<'_>) -> brokk_bifrost_core::analyzer::tree_walk
+         node,
+         |candidate| match candidate.kind() {
+             "compound_statement" => Some("block"),
++            "try_statement" => Some("function_try"),
+             "struct_specifier" | "union_specifier" | "class_specifier"
+                 if candidate.child_by_field_name("name").is_none() =>
+             {
 diff --git a/bifrost-cpp/src/graph_support.rs b/bifrost-cpp/src/graph_support.rs
 index f2ef2df9e89b61f869ec030e43cdca489aae6781..11801bd3d6d1d952a899a42a53d29c67093d1d31 100644
 --- a/bifrost-cpp/src/graph_support.rs

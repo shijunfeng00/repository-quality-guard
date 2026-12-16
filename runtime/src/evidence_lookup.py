@@ -1847,6 +1847,30 @@ _CALL_SEMANTIC_DIAGNOSTIC_CODES = frozenset(
 )
 
 
+def confirm_graph_snapshot(repository, declarations):
+    """Revalidate the session source and models, keeping the actual receipt."""
+    snapshot = declarations.snapshot["sha256"]
+    if (
+        _ACTIVE_GRAPH_SESSION.get() is not None
+        and declarations.coverage.get("workspace", {}).get("session_snapshot_check") is True
+    ):
+        receipt = _read_graph_document(repository, "verify-snapshot", ["verify-snapshot"], None)
+        provider = receipt.get("provider_run", {})
+        if (
+            receipt.get("schema") != "rqg.graph.snapshot_check.v1"
+            or receipt.get("sha256") != snapshot
+            or not provider.get("sha256")
+            or provider.get("termination", {}).get("status") != "complete"
+            or provider.get("semantic_model_sha256") != declarations.provider_run.get("semantic_model_sha256")
+        ):
+            raise RuntimeError("Graph 会话快照或模型核验失败")
+        return "verify-snapshot", provider, declarations.status
+    final = query_graph(repository, "declarations")
+    if final.query_failed or final.snapshot["sha256"] != snapshot:
+        raise RuntimeError("Evidence 渲染期间源码快照发生变化，拒绝返回混合版本证据")
+    return "declarations", final.provider_run, final.status
+
+
 def _query_relation_path(
     repository: Path,
     source: dict[str, object],
@@ -1906,15 +1930,12 @@ def _query_relation_path(
     witness: tuple[dict[str, object], ...] | None = None
     certainty = "UNKNOWN"
     cursor = 0
-    while cursor < len(pending):
+    while cursor < len(pending) and certainty != "MUST":
         current, steps, path_certainty = pending[cursor]
         cursor += 1
         current_id = str(current["declaration_id"])
-        if current_id == target_id and steps:
-            if path_certainty == "MUST" or witness is None:
-                witness, certainty = steps, path_certainty
-            if certainty == "MUST":
-                break
+        # A MAY prefix can never improve an existing witness to MUST.
+        if witness is not None and path_certainty == "MAY":
             continue
         if len(steps) >= depth:
             frontiers.append({"reason": "depth_budget", "declaration_id": current_id})
@@ -1931,12 +1952,26 @@ def _query_relation_path(
                 target_id=current_id,
                 file=str(current["source_path"]),
                 direction="outgoing",
-                max_sites=remaining,
+                # The provider bounds native sites independently. A function
+                # may have many unresolved sites but only a few graph edges.
             )
             if result.snapshot["sha256"] != snapshot:
                 raise RuntimeError("关系路径查询期间 SourceSnapshot 发生变化")
-            if result.query_failed or not result.provider_run["sha256"]:
+            if not result.provider_run.get("sha256"):
                 raise RuntimeError("关系路径查询缺少有效 ProviderRun")
+            if result.query_failed:
+                termination = result.provider_run.get("termination", {})
+                status = termination.get("status", result.status)
+                reason = termination.get("reason", "unknown")
+                if status != "budget_exhausted" or result.coverage.get("provider_panics"):
+                    raise RuntimeError(f"关系路径查询中止 {current['source_path']} {status} {reason}")
+                provider_runs.append(result.provider_run)
+                frontiers.append({
+                    "reason": reason, "termination": status, "declaration_id": current_id,
+                    "file": current["source_path"], "remaining": remaining,
+                    "provider_run": result.provider_run["sha256"],
+                })
+                break
             provider_runs.append(result.provider_run)
             coverage = result.coverage
             workspace_coverage = coverage["workspace"]
@@ -1988,9 +2023,10 @@ def _query_relation_path(
                         "diagnostics": result.diagnostics,
                     }
                 )
-            if len(result.records) > remaining:
-                raise RuntimeError("Graph 返回的调用点超过请求预算")
-            remaining -= len(result.records)
+            selected = result.records[:remaining]
+            if len(selected) < len(result.records):
+                frontiers.append({"reason": "edge_budget", "declaration_id": current_id})
+            remaining -= len(selected)
             candidates: dict[tuple[object, ...], set[str]] = {}
             for record in result.records:
                 site = record["call_range"]
@@ -1999,7 +2035,7 @@ def _query_relation_path(
                     candidates[key] = set()
                 candidates[key].add(str(record["callee"]["declaration_id"]))
             edges = []
-            for record in result.records:
+            for record in selected:
                 caller, callee, site = (
                     record["caller"],
                     record["callee"],
@@ -2064,26 +2100,47 @@ def _query_relation_path(
                 "MUST" if path_certainty == step["certainty"] == "MUST" else "MAY"
             )
             identity = (str(callee["declaration_id"]), next_certainty)
-            if identity[0] == target_id or identity not in seen:
+            if identity[0] == target_id:
+                if witness is None or next_certainty == "MUST":
+                    witness, certainty = (*steps, step), next_certainty
+                if certainty == "MUST":
+                    break
+                continue
+            if identity not in seen:
                 seen.add(identity)
                 pending.append((callee, (*steps, step), next_certainty))
-    final = query_graph(root, "declarations")
-    if final.query_failed or final.snapshot["sha256"] != snapshot:
-        raise RuntimeError("关系路径渲染期间源码快照发生变化")
-    provider_runs.append(final.provider_run)
-    final_coverage = final.snapshot["coverage"]
-    final_declaration_coverage_closed = (
-        final.status == "COMPLETE"
-        and final_coverage["listing_complete"] is True
-        and final_coverage["scope"]["kind"] == "whole_workspace"
-        and final_coverage["omitted_files"] == 0
-        and not final_coverage["omissions"]
-        and final.provider_run["termination"]["status"] == "complete"
-    )
+    # Positive paths need source continuity. A negative proof additionally
+    # requires a fresh complete declaration inventory at the end of the search.
+    declaration_runs = [str(declarations.provider_run["sha256"])]
+    if witness is not None:
+        operation, final_run, status = confirm_graph_snapshot(root, declarations)
+        if operation == "declarations":
+            declaration_runs.append(str(final_run["sha256"]))
+        final_declaration_coverage_closed = (
+            initial_declaration_coverage_closed and status == "COMPLETE"
+        )
+    else:
+        final = query_graph(root, "declarations")
+        if final.query_failed or final.snapshot["sha256"] != snapshot:
+            raise RuntimeError("关系路径渲染期间源码快照发生变化")
+        final_run = final.provider_run
+        declaration_runs.append(str(final_run["sha256"]))
+        final_coverage = final.snapshot["coverage"]
+        final_declaration_coverage_closed = (
+            final.status == "COMPLETE"
+            and final_coverage["listing_complete"] is True
+            and final_coverage["scope"]["kind"] == "whole_workspace"
+            and final_coverage["omitted_files"] == 0
+            and not final_coverage["omissions"]
+            and final_run["termination"]["status"] == "complete"
+        )
+    provider_runs.append(final_run)
     if not final_declaration_coverage_closed:
         frontiers.append({"reason": "final_declaration_coverage_open"})
 
-    search_exhausted = cursor >= len(pending)
+    search_exhausted = cursor >= len(pending) and witness is None and not any(
+        item.get("termination") == "budget_exhausted" for item in frontiers
+    )
     provider_runs_terminated = all(
         item["termination"]["status"] == "complete" for item in provider_runs
     )
@@ -2126,10 +2183,8 @@ def _query_relation_path(
         ),
         "all_call_queries_closed": all_call_queries_closed,
         "query_count": len(queries),
-        "declaration_provider_runs": [
-            str(declarations.provider_run["sha256"]),
-            str(final.provider_run["sha256"]),
-        ],
+        "declaration_provider_runs": declaration_runs,
+        "snapshot_confirmation": str(final_run["sha256"]),
         "queried_declarations": sorted(
             {str(item["declaration_id"]) for item in queries}
         ),
@@ -2372,11 +2427,15 @@ def _render_native_evidence(
                 parsed.depth,
                 parsed.max_edges,
             )
+            interrupted = any(
+                item.get("termination") == "budget_exhausted" for item in result["frontiers"]
+            )
+            code = 2 if interrupted else 0
             if not parsed.full:
                 from .evidence_summary import path_summary
 
-                return path_summary(result), 0
-            return json.dumps(result, ensure_ascii=False, indent=2) + "\n", 0
+                return path_summary(result), code
+            return json.dumps(result, ensure_ascii=False, indent=2) + "\n", code
         source_range = target["source_range"]
         target_line = int(source_range["start_line"])
         target_name = str(target["qualified_name"])
@@ -2479,25 +2538,18 @@ def _render_native_evidence(
             diagnostics.extend(found_diagnostics)
             provider_runs.extend(found_provider_runs)
             overall_status = status
-        final_snapshot = query_graph(repository, "declarations")
-        if (
-            final_snapshot.query_failed
-            or final_snapshot.snapshot.get("sha256") != snapshot_sha256
-        ):
-            raise RuntimeError(
-                "Evidence 渲染期间源码快照发生变化，拒绝返回混合版本证据"
-            )
+        operation, receipt, status = confirm_graph_snapshot(repository, declarations)
         provider_runs.append(
             {
-                "operation": "declarations",
+                "operation": operation,
                 "direction": "final-snapshot-check",
                 "target": "workspace",
-                "sha256": final_snapshot.provider_run.get("sha256"),
-                "bifrost_version": final_snapshot.provider_run.get("bifrost_version"),
-                "status": final_snapshot.status,
+                "sha256": receipt.get("sha256"),
+                "bifrost_version": receipt.get("bifrost_version"),
+                "status": status,
             }
         )
-        if final_snapshot.status != "COMPLETE" and overall_status == "COMPLETE":
+        if status != "COMPLETE" and overall_status == "COMPLETE":
             overall_status = "PARTIAL"
         if truncated:
             output.extend(

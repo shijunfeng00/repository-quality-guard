@@ -52,25 +52,52 @@ async function downloadAsset(url, destination, expectedSha256, maximumBytes) {
 }
 
 function installSource(argv) {
-  if (argv.length !== 2 && !(argv.length === 4 && argv[2] === '--python' && argv[3])) {
-    throw new Error('expected --source <trusted-checkout> [--python <venv-python>]');
+  const [mode, directory, ...options] = argv;
+  if (!directory || directory.startsWith('--')) throw new Error('missing source directory');
+  const { values } = require('node:util').parseArgs({
+    args: options,
+    options: { destination: { type: 'string', multiple: true }, python: { type: 'string', multiple: true }, profile: { type: 'string', multiple: true } },
+  });
+  for (const [name, items] of Object.entries(values)) {
+    if (items.length !== 1 || !items[0]) throw new Error('expected one value for --' + name);
   }
-  if (!argv[1] || argv[1].startsWith('--')) throw new Error('missing source directory');
-  const root = fs.realpathSync(argv[1]);
-  const installer = path.join(root, 'scripts', 'install_source.py');
-  if (!fs.statSync(installer).isFile()) throw new Error('missing source installer');
-  const python = argv[3] || (process.platform === 'win32' ? 'python' : 'python3');
-  const result = spawnSync(python, [installer], { stdio: 'inherit' });
-  if (result.error) throw result.error;
-  return result.status ?? 1;
+  const profile = values.profile?.[0];
+  const python = values.python?.[0] || (process.platform === 'win32' ? 'python' : 'python3');
+  const destination = mode === '--github' ? directory : values.destination?.[0];
+  if (mode === '--github' && values.destination) throw new Error('duplicate destination');
+  if (profile && !destination) throw new Error('--source with --profile requires --destination');
+  const temporary = mode === '--github' ? fs.mkdtempSync(path.join(os.tmpdir(), 'rqg-source-')) : null;
+  try {
+    const root = temporary || fs.realpathSync(directory);
+    if (temporary) {
+      const tag = 'v' + require('../package.json').version;
+      const clone = spawnSync('git', [
+        'clone', '--depth', '1', '--branch', tag, '--',
+        'https://github.com/shijunfeng00/repository-quality-guard.git', root,
+      ], { stdio: 'inherit' });
+      if (clone.error) throw clone.error;
+      if (clone.status !== 0) return clone.status ?? 1;
+    }
+    const installer = path.join(root, 'scripts', 'install_source.py');
+    const result = spawnSync(python, [installer], { stdio: 'inherit' });
+    if (result.error) throw result.error;
+    if (result.status !== 0 || !destination) return result.status ?? 1;
+    const command = [path.join(root, 'runtime', 'deploy.py'), root, destination];
+    if (profile) command.push('--profile', profile);
+    const deployed = spawnSync(python, command, { stdio: 'inherit' });
+    if (deployed.error) throw deployed.error;
+    return deployed.status ?? 1;
+  } finally {
+    if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
+  }
 }
 
 async function main(argv) {
-  if (argv[0] === '--source') return installSource(argv);
+  if (argv[0] === '--source' || argv[0] === '--github') return installSource(argv);
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('rqg-bootstrap --source <trusted-checkout> [--python <venv-python>]\n' +
+    console.log('rqg-bootstrap (--github <destination> | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--profile NAME_OR_DIR]\n' +
       'rqg-bootstrap --bundle DIR --destination DIR --manifest-sha256 HEX ' +
-      '(--release-url URL | --asset-root DIR --manifest FILE) [--profile FILE] [--python PATH]');
+      '(--release-url URL | --asset-root DIR --manifest FILE) [--profile NAME_OR_DIR] [--python PATH]');
     return 0;
   }
   const names = new Set(['--bundle', '--destination', '--asset-root', '--manifest', '--manifest-sha256', '--release-url', '--python', '--profile']);

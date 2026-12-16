@@ -198,48 +198,41 @@ RQG is not “another Agent that reviews the first Agent.” It separates the wo
 On Linux, macOS or WSL2, install Git, Python 3.11+ with venv and pip, Node.js 18+, npm, Rust 1.99.1, Cargo and native C/C++ build tools. The first install needs internet access. If you already have a checkout, start at the virtual environment step in the repository root.
 
 ```sh
-git clone https://github.com/shijunfeng00/repository-quality-guard.git
-cd repository-quality-guard
 python3 -m venv "$HOME/.venvs/rqg"
 . "$HOME/.venvs/rqg/bin/activate"
 ```
 
-Choose one installation method. Both use this checkout. The npx command runs the local package.
-
-**npx**
+**Install from GitHub** at the target project root. The installer fetches the matching tag in a temporary directory, builds dependencies and deploys the skill.
 
 ```sh
-npx --yes --package=. rqg-bootstrap --source .
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard
 ```
 
-**Python**
+**Local checkout**. From the target project root, substitute your local RQG checkout path.
 
 ```sh
-python scripts/install_source.py
+RQG=/path/to/repository-quality-guard
+python "$RQG/scripts/install_source.py"
+python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 ```
 
-Verify Graph, the test framework and rule lookup. To enable the Agent workflow, register this checkout’s [SKILL.md](SKILL.md) in your client’s skills directory.
+**Project audit Profile**. Append `--profile qg-example-profile` (bundled example) or `--profile ./my-profile` (trusted directory with profile.json and optional executable extensions) to npx or deploy.py. By default, the project directory name selects an exact match, falling back to generic policy. Deployment replaces the skill, seals the selected policy and creates AGENTS.md at the project root if missing.
+
+The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Thin LTO. Compatible Graph binaries are reused. The first build can take tens of minutes. Prefix npx with `CARGO_PROFILE_RELEASE_LTO=fat` for a fresh Fat LTO build. For an existing Graph, unset any `RQG_GRAPH_CLI` override and rebuild from local source.
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=fat python "$RQG/scripts/install_source.py" --rebuild-graph
+```
+
+**Verify the installation** from the target project root.
 
 ```sh
 rqg-graph --help
 python -m rqgtest.run --help
-python scripts/quality_guard.py evidence --rule QG195
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --rule QG195
 ```
 
-The installer builds the rqgtest wheel, fetches the pinned Bifrost commit, selects and patches the required sources, verifies them, and builds Graph with Release + Thin LTO. Compatible tools are reused. A first build can take tens of minutes. For a faster development rebuild, run `python scripts/install_source.py --debug-graph`.
-
-Optional Fat LTO needs more memory. Use the first command for a fresh install. For an existing Graph, use the second block to clear the old override and force a rebuild.
-
-```sh
-CARGO_PROFILE_RELEASE_LTO=fat npx --yes --package=. rqg-bootstrap --source .
-```
-
-```sh
-unset RQG_GRAPH_CLI
-CARGO_PROFILE_RELEASE_LTO=fat python scripts/install_source.py --rebuild-graph
-```
-
-Run `python scripts/install_source.py --rebuild-graph` to restore the default profile. Maintainers can inspect incremental builds with `python scripts/build_graph_incremental.py --help` and follow the [Graph workflow](.github/workflows/graph-runtime.yml).
+Maintainers can run `python scripts/build_graph_incremental.py --help` for incremental build options.
 
 ## Usage example
 

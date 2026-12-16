@@ -198,48 +198,41 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 以下命令适用于 Linux、macOS 或 WSL2。准备 Git、Python 3.11+（含 venv 和 pip）、Node.js 18+、npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。首次安装需要联网。已有完整源码时，直接进入仓库根目录，从创建虚拟环境开始。
 
 ```sh
-git clone https://github.com/shijunfeng00/repository-quality-guard.git
-cd repository-quality-guard
 python3 -m venv "$HOME/.venvs/rqg"
 . "$HOME/.venvs/rqg/bin/activate"
 ```
 
-选择一种安装方式。两者都使用当前仓库的源码，npx 通过本地包启动安装器。
-
-**npx**
+**从 GitHub 安装**。在目标项目根目录执行。安装器临时拉取同版本标签，构建依赖并部署技能。
 
 ```sh
-npx --yes --package=. rqg-bootstrap --source .
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard
 ```
 
-**Python**
+**已有本地源码**。在目标项目根目录执行，将路径换成本地 RQG 源码目录。
 
 ```sh
-python scripts/install_source.py
+RQG=/path/to/repository-quality-guard
+python "$RQG/scripts/install_source.py"
+python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 ```
 
-验证 Graph、测试框架和规则查询。启用 Agent 时，将本仓库的 [SKILL.md](SKILL.md) 注册到客户端支持的技能目录。
+**项目审计 Profile**。在 npx 命令或本地 deploy.py 命令末尾追加 `--profile qg-example-profile`（内置示例）或 `--profile ./my-profile`（含 profile.json 的可信目录，可含可执行扩展）。省略时按项目目录名精确匹配，未匹配则使用通用策略。部署会替换目标技能、封存所选策略，并在项目根目录缺少 AGENTS.md 时创建它。
+
+安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Thin LTO，兼容的 Graph 会复用。首次编译可能需要数十分钟。首次安装可在 npx 命令前加 `CARGO_PROFILE_RELEASE_LTO=fat`。已有 Graph 时先取消 `RQG_GRAPH_CLI` 覆盖，再用本地源码强制重建。
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=fat python "$RQG/scripts/install_source.py" --rebuild-graph
+```
+
+**验证安装**。在目标项目根目录运行。
 
 ```sh
 rqg-graph --help
 python -m rqgtest.run --help
-python scripts/quality_guard.py evidence --rule QG195
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --rule QG195
 ```
 
-安装器现场构建 rqgtest wheel，拉取固定的 Bifrost 提交，裁剪、应用补丁并校验源码后编译 Graph。默认使用 Release + Thin LTO。兼容的已有工具会被复用。首次编译可能需要数十分钟。开发时用 `python scripts/install_source.py --debug-graph` 快速重建。
-
-可选 Fat LTO 需要更多内存。首次安装可用下方第一条命令。已有 Graph 时改用第二种方式，先取消旧路径覆盖再强制重建。
-
-```sh
-CARGO_PROFILE_RELEASE_LTO=fat npx --yes --package=. rqg-bootstrap --source .
-```
-
-```sh
-unset RQG_GRAPH_CLI
-CARGO_PROFILE_RELEASE_LTO=fat python scripts/install_source.py --rebuild-graph
-```
-
-恢复默认配置时执行 `python scripts/install_source.py --rebuild-graph`。维护者可用 `python scripts/build_graph_incremental.py --help` 查看增量构建选项，发布流程见 [Graph 工作流](.github/workflows/graph-runtime.yml)。
+维护者可用 `python scripts/build_graph_incremental.py --help` 查看增量构建选项。
 
 ## 使用示例
 

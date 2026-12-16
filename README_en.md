@@ -210,6 +210,12 @@ Run this command in your project root with Git, Node.js and npm. Choose your cod
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
+For Codex without an interactive terminal, use the project-level command below. Wait for Graph initialization to finish before starting more queries to avoid duplicate builds.
+
+```sh
+npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
+```
+
 Run an audit or query from the skill directory. On first use RQG reuses the active virtual environment or creates one in the user cache, installs pinned dependencies and builds the rqgtest wheel. If Graph is missing, the first audit or graph query announces the build, compiles Graph and resumes automatically. The first run needs network access and the toolchain listed below. Audits match the project directory name to a bundled Profile or use generic policy.
 
 To initialize and seal a project policy in one workflow, choose the remote or local full installation below. Pass `--profile` and `--build_type` to the RQG installer. The Skills CLI does not forward these options.
@@ -224,6 +230,8 @@ python3 -m venv "$HOME/.venvs/rqg"
 ```
 
 **Install from GitHub** at the target project root. The installer fetches the matching tag in a temporary directory, builds dependencies and deploys the skill.
+
+On machines with limited memory, append `--build_type=thin-lto` to the GitHub installation command below. This also works for retrying after an out-of-memory failure. No profile is required.
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard

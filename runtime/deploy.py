@@ -366,7 +366,6 @@ def _git_persistence_preflight(repo: Path, destination: Path) -> None:
             str(repo),
             "check-ignore",
             "--no-index",
-            "-v",
             "--",
             *(path.as_posix() for path in required),
         ],

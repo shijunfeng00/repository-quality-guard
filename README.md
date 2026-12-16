@@ -210,6 +210,12 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
+Codex 无交互终端可使用下列项目级命令。等待 Graph 初始化完成后再启动其他查询，避免并行触发重复构建。
+
+```sh
+npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
+```
+
 在 Skill 目录直接运行审计或查询即可。RQG 首次启动时复用当前虚拟环境，或在用户缓存中创建专用环境，安装锁定依赖并从源码构建 rqgtest wheel。首次审计或图查询缺少 Graph 时，RQG 提示并自动编译，完成后继续原命令。首次运行需要下方列出的工具链及网络。项目目录名与内置 Profile 精确匹配时自动选用，否则使用通用策略。
 
 如需一次完成初始化并封存项目策略，请直接选择下方远程或本地完整安装。文中的 `--profile` 和 `--build_type` 属于 RQG 安装器，无法传给 `skills add`。
@@ -224,6 +230,8 @@ python3 -m venv "$HOME/.venvs/rqg"
 ```
 
 **从 GitHub 安装**。在目标项目根目录执行。安装器临时拉取同版本标签，构建依赖并部署技能。
+
+内存受限的机器可以在下面的 GitHub 安装命令末尾加 `--build_type=thin-lto`，无需指定 Profile。若默认构建因内存耗尽而中止，也可用此参数重试。
 
 ```sh
 npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard

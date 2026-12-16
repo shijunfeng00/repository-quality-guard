@@ -25,7 +25,7 @@ HELP = {
     "audit": "audit [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--json-output FILE] [--mode MODE] [--targets-manifest FILE]\n例如 rqg audit --staged。3 表示报告待补全，按报告填写后执行相同范围的 verify。",
     "verify": "verify [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--mode MODE] [--details]\n例如 rqg verify --staged。0 通过，1 拒绝，3 报告不完整，5 需复核。用 --details 展开问题。",
     "api": "api {search,build} [--repo PATH] [--output DIR] [--json]\nsearch 在项目外检索，build 显式导出。用 rqg api search --help 查看参数。",
-    "api search": "api search QUERY [--terms TEXT] [--limit N] [--output DIR] [--profile PROFILE] [--json]\n例如 rqg api search price --terms tax。默认返回前 10 项，用 graph show 查影响。空结果不代表能力不存在。",
+    "api search": "api search QUERY [--terms TEXT] [--limit N] [--output DIR] [--profile PROFILE] [--json]\n例如 rqg api search 订单金额 --terms 'order amount'。默认返回前 10 项，用 graph show 查影响。空结果不代表能力不存在。注释可能缺失或语言不同，试用用户语言和英文关键词分别检索，已知符号时直接搜原名。",
     "api build": "api build [PATH] [--output DIR] [--profile PROFILE] [--json]\n例如 rqg api build . --output /tmp/catalog。默认导出到 docs/api-reference，6 表示覆盖不完整。search 使用同一 --output 可复用。",
     "graph": "graph {show,path,variable,contract,stats} [--repo PATH] [--json]\nshow 定义及双向栈，path 路径，variable 值来源，contract 契约，stats 静态统计。用 rqg graph show --help 查看参数。",
     "graph stats": "graph stats [--repo PATH] [--json]\n例如 rqg graph stats。仅统计静态已解析关系，再用 show 查看具体定义。",
@@ -57,7 +57,14 @@ for action, extra, example, note in [
 
 
 def project(path):
-    """Choose the nearest enclosing workspace without changing the working directory."""
+    """Choose the nearest enclosing workspace without changing the working directory.
+
+    Args:
+        path: 开始查找的目录。
+
+    Returns:
+        最近的工作区，找不到时保留输入目录。
+    """
     for parent in (path, *path.parents):
         if (parent / ".git").exists() or (
             parent / SKILL / "scripts/quality_guard.py"
@@ -67,7 +74,14 @@ def project(path):
 
 
 def install(root):
-    """Publish the dispatcher inside the active venv, retaining explicit trusted bindings."""
+    """Publish the dispatcher inside the active venv, retaining explicit trusted bindings.
+
+    Args:
+        root: 已完成依赖准备的 RQG 源码目录。
+
+    Returns:
+        无返回值。在虚拟环境内安装命令并记录绑定。
+    """
     if sys.prefix == sys.base_prefix:
         return
     folder = Path(sys.executable).parent
@@ -96,7 +110,14 @@ def install(root):
 
 
 def locate(repo):
-    """Only load explicitly installed trees. Prefer a local deployment to a source checkout."""
+    """Only load explicitly installed trees. Prefer a local deployment to a source checkout.
+
+    Args:
+        repo: 命令针对的项目目录。
+
+    Returns:
+        显式安装且可用于该项目的 RQG 根目录。
+    """
     folder = Path(__file__).parent / "rqg-roots"
     if not folder.is_dir():
         raise ValueError("请在虚拟环境内运行 python scripts/install_source.py 安装 rqg")
@@ -119,7 +140,15 @@ def locate(repo):
 
 
 def dispatch(args, root=None):
-    """Resolve help, rules and SDK requests before importing the analysis stack."""
+    """Resolve help, rules and SDK requests before importing the analysis stack.
+
+    Args:
+        args: 不含程序名的参数序列。
+        root: 可选的已绑定 RQG 根目录。
+
+    Returns:
+        所选子命令的进程退出码。
+    """
     args = list(args)
     if not args or args[0] in ("-h", "--help"):
         print(FLOW)
@@ -265,7 +294,15 @@ def dispatch(args, root=None):
 
 
 def main(args, root=None):
-    """Expose a predictable argument-error exit for a failed project selection."""
+    """Expose a predictable argument-error exit for a failed project selection.
+
+    Args:
+        args: 不含程序名的参数序列。
+        root: 可选的已绑定 RQG 根目录。
+
+    Returns:
+        所选子命令的进程退出码。
+    """
     try:
         return dispatch(args, root)
     except (OSError, ValueError, RuntimeError) as e:

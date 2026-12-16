@@ -9,7 +9,136 @@ from .config import is_test_path
 from .model import Finding
 from .syntax_projection import offline_parser
 from .topology_policy import ephemeral_helper_candidate, symbol_usage_evidence
-from .topology_facts import Visibility
+from .topology_facts import (
+    OwnerFact,
+    OwnerKind,
+    RepositoryTopology,
+    SymbolFact,
+    UsageEdge,
+    UsageKind,
+    Visibility,
+)
+
+
+def _direct_body_calls(path, bodies, symbols):
+    """Collect unambiguous direct calls in the provider's original traversal order."""
+    edges = []
+    statements = (
+        (name, statement)
+        for name, body in bodies.items()
+        for statement in body.named_children
+    )
+    for name, statement in statements:
+        pending = [statement]
+        seen_call = False
+        while pending:
+            node = pending.pop()
+            if node.type.startswith("preproc_") or node.type in {
+                "lambda_expression",
+                "qualified_identifier",
+                "field_expression",
+            }:
+                return None
+            if node.type == "identifier" and node.text.decode() in symbols:
+                parent = node.parent
+                if (
+                    seen_call
+                    or parent.type != "call_expression"
+                    or parent.child_by_field_name("function") != node
+                ):
+                    return None
+                seen_call = True
+                line, column = node.start_point
+                edges.append(
+                    UsageEdge(
+                        symbols[name].symbol_id,
+                        symbols[node.text.decode()].symbol_id,
+                        UsageKind.DIRECT_CALL,
+                        Path(path),
+                        line + 1,
+                        column=column + 1,
+                    )
+                )
+            pending.extend(node.named_children)
+    return edges
+
+
+def source_call_inventory(
+    path: str, source: bytes, root=None
+) -> RepositoryTopology | None:
+    """只枚举无预处理、无重载的独立自由函数。每条边还须通过原生绑定复核。
+
+    Args:
+        path: 相对源码路径。
+        source: C++ 文件字节。
+        root: 可复用的 Tree-sitter 根节点。
+
+    Returns:
+        简单函数调用拓扑，证据不足时为 None。
+    """
+    if root is None:
+        _, parser = offline_parser("cpp", path)
+        root = parser.parse(source).root_node
+    if root.has_error:
+        return None
+    owner = OwnerFact(path, "cpp", OwnerKind.MODULE, Path(path), 1)
+    symbols = {}
+    bodies = {}
+    for node in root.named_children:
+        if node.type == "comment":
+            continue
+        if node.type != "function_definition":
+            return None
+        decl = node.child_by_field_name("declarator")
+        body = node.child_by_field_name("body")
+        if decl is None or decl.type != "function_declarator" or body is None:
+            return None
+        identifier = decl.child_by_field_name("declarator")
+        if identifier is None or identifier.type != "identifier":
+            return None
+        name = identifier.text.decode()
+        if name in symbols:
+            return None
+        private = any(
+            child.type == "storage_class_specifier" and child.text == b"static"
+            for child in node.named_children
+        )
+        start = node.start_point[0] + 1
+        end = node.end_point[0] + 1
+        symbols[name] = SymbolFact(
+            f"{path}::{name}",
+            "cpp",
+            "function",
+            path,
+            OwnerKind.MODULE,
+            Visibility.INTERNAL if private else Visibility.PUBLIC,
+            Path(path),
+            start,
+            end,
+            end - start + 1,
+            name=name,
+            qualname=name,
+            exported=not private,
+        )
+        bodies[name] = body
+    # 参数遮蔽和默认表达式中的引用都破坏“仅由函数体调用”的前提。
+    for body in bodies.values():
+        decl = body.parent.child_by_field_name("declarator")
+        parameters = decl.child_by_field_name("parameters")
+        if parameters is None or body.type != "compound_statement":
+            return None
+        pending = [parameters]
+        while pending:
+            node = pending.pop()
+            if node.type.startswith("preproc_") or (
+                node.type == "identifier" and node.text.decode() in symbols
+            ):
+                return None
+            pending.extend(node.named_children)
+    edges = _direct_body_calls(path, bodies, symbols)
+    if edges is None:
+        return None
+    return RepositoryTopology(tuple(symbols.values()), (owner,), tuple(edges))
 
 
 def _nodes(root):
@@ -188,7 +317,6 @@ def _local_candidates(path, source, root, topology, config):
 
 def cpp_contracts(snapshot, config):
     """返回独立的源码审阅项及开放边界，不改变编译覆盖状态。"""
-    from .cpp_topology import _source_call_inventory
 
     findings, observations = [], []
     parser = None
@@ -201,7 +329,7 @@ def cpp_contracts(snapshot, config):
         root = parser.parse(source).root_node
         graph = None
         if Path(path).suffix.lower() in {".cpp", ".cc", ".cxx"}:
-            graph = _source_call_inventory(path, source, root)
+            graph = source_call_inventory(path, source, root)
         if graph is None:
             observations.extend(_observe_open(path, root))
         else:

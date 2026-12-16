@@ -13,7 +13,7 @@ from ..data.loader import DataLoader
 _MISSING = object()
 
 
-class _PartialCaseError(RuntimeError):
+class PartialCaseError(RuntimeError):
     """Retain already observed samples if an input/oracle iterator breaks."""
 
     def __init__(self, label, source, cause, samples):
@@ -21,12 +21,16 @@ class _PartialCaseError(RuntimeError):
         super().__init__(f"{label}: {source} iterator {type(cause).__name__}: {cause}")
 
 
+# Retain the original exception identity for SDK clients.
+_PartialCaseError = PartialCaseError
+
+
 def _safe_next(iterator, label, source, samples):
     """Differentiate a failed iterator from ordinary end-of-stream."""
     try:
         return next(iterator, _MISSING)
     except Exception as exc:
-        raise _PartialCaseError(label, source, exc, samples) from exc
+        raise PartialCaseError(label, source, exc, samples) from exc
 
 
 def _await_observation(value, loop=None):
@@ -121,7 +125,7 @@ class TestUnit:
                 break
             i += 1
             if i > max_samples:
-                raise _PartialCaseError(
+                raise PartialCaseError(
                     name,
                     "input",
                     ValueError(
@@ -130,7 +134,7 @@ class TestUnit:
                     results,
                 )
             if inputs_row is _MISSING or expected_row is _MISSING:
-                raise _PartialCaseError(
+                raise PartialCaseError(
                     name,
                     "paired sample",
                     ValueError(f"Input/output stream lengths differ at row {i}"),
@@ -257,11 +261,11 @@ class TestUnit:
                 break
             i += 1
             if i > max_samples:
-                raise _PartialCaseError(
+                raise PartialCaseError(
                     name, "input", ValueError("max_samples exceeded"), results
                 )
             if call is _MISSING or oracle is _MISSING:
-                raise _PartialCaseError(
+                raise PartialCaseError(
                     name,
                     "paired sample",
                     ValueError(f"Stateful input/output lengths differ at row {i}"),

@@ -239,8 +239,19 @@ def builtin_contract_accepts(actual: str, formal: str) -> bool:
     )
 
 
-def _declared_receiver_types(graph, owner, function, fields=None, call_cache=None):
-    """Bind receivers only to their authored, lexically preceding definitions."""
+def declared_receiver_types(graph, owner, function, fields=None, call_cache=None):
+    """Bind receivers only to their authored, lexically preceding definitions.
+
+    Args:
+        graph: 源代码关系图。
+        owner: 声明所属的词法节点。
+        function: 函数语法树。
+        fields: 已知字段类型。
+        call_cache: 可共享的调用和写入记录。
+
+    Returns:
+        局部调用、类型绑定及其生效行。
+    """
     if call_cache is not None and function in call_cache:
         calls, writes = call_cache[function]
     else:
@@ -279,19 +290,25 @@ def _declared_receiver_types(graph, owner, function, fields=None, call_cache=Non
                 owner.module, owner.node_id, statement.annotation
             )
         else:
-            class_id = _receiver_class(graph, owner, value, types, fields)
+            class_id = receiver_class(graph, owner, value, types, fields)
         if class_id is not None:
             types[variable] = class_id
             bound_lines[variable] = statement.end_lineno or statement.lineno
     return calls, types, bound_lines
 
 
-def _instance_receiver_name(function):
+def instance_receiver_name(function):
     """Return the declared instance receiver parameter, independent of its spelling.
 
     Python binds the instance to the first positional parameter of an instance
     method. ``self`` is a convention, not a language keyword. Static/class methods
     do not expose an instance receiver for this field-propagation analysis.
+
+    Args:
+        function: 待分析的方法声明。
+
+    Returns:
+        首个实例参数名，静态或类方法返回 None。
     """
     decorators = {
         name
@@ -316,10 +333,10 @@ def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
     if len(constructors) != 1:
         return {}
     constructor = constructors[0]
-    receiver_name = _instance_receiver_name(constructor)
+    receiver_name = instance_receiver_name(constructor)
     if receiver_name is None:
         return {}
-    _, constructor_types, _ = _declared_receiver_types(
+    _, constructor_types, _ = declared_receiver_types(
         graph, owner, constructor, call_cache=call_cache
     )
     constructor_types.update(injected or {})
@@ -332,7 +349,7 @@ def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
                 continue
             targets = item.targets if isinstance(item, ast.Assign) else [item.target]
             for target in targets:
-                member_receiver = _instance_receiver_name(member)
+                member_receiver = instance_receiver_name(member)
                 if (
                     member_receiver is not None
                     and isinstance(target, ast.Attribute)
@@ -357,7 +374,7 @@ def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
         if len(written[target.attr]) != 1:
             continue
         value = statement.value
-        resolved = _receiver_class(
+        resolved = receiver_class(
             graph, owner, value, constructor_types, {}, receiver_name
         )
         if resolved is not None:
@@ -365,8 +382,20 @@ def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
     return result
 
 
-def _receiver_class(graph, owner, func, local, fields, receiver_name=None):
-    """Resolve a local, initialized receiver field, or inline constructor."""
+def receiver_class(graph, owner, func, local, fields, receiver_name=None):
+    """Resolve a local, initialized receiver field, or inline constructor.
+
+    Args:
+        graph: 源代码关系图。
+        owner: 表达式所属节点。
+        func: 接收者表达式。
+        local: 已解析的局部变量类型。
+        fields: 实例字段类型。
+        receiver_name: 当前实例参数名。
+
+    Returns:
+        可证明的类标识，无法确定时为 None。
+    """
     if isinstance(func, ast.Name):
         return local.get(func.id)
     if isinstance(func, ast.Call):
@@ -398,7 +427,7 @@ def _constructor_injection_types(
     observed = {}
     for owner, node in methods:
         field_types = known_fields.get(f"{owner.module}.{owner.owner}", {})
-        calls, local_types, bound_lines = _declared_receiver_types(
+        calls, local_types, bound_lines = declared_receiver_types(
             graph, owner, node, field_types, call_cache
         )
         for call in calls:
@@ -460,7 +489,7 @@ def _constructor_injection_types(
                 # A constructor lacking mandatory inputs never establishes a type.
                 continue
             for parameter, expression in actual.items():
-                resolved = _receiver_class(
+                resolved = receiver_class(
                     graph, owner, expression, call_types, field_types
                 )
                 observed.setdefault((class_id, parameter), set()).add(resolved)
@@ -490,7 +519,7 @@ def _method_receiver_edges(graph, owner, node, fields, call_cache):
         Source-located possible call edges, never unverified direct calls.
     """
     edges = []
-    calls, receivers, bound_lines = _declared_receiver_types(
+    calls, receivers, bound_lines = declared_receiver_types(
         graph, owner, node, fields, call_cache
     )
     for call in calls:
@@ -502,13 +531,13 @@ def _method_receiver_edges(graph, owner, node, fields, call_cache):
             for name, identity in receivers.items()
             if bound_lines[name] < call.lineno
         }
-        class_id = _receiver_class(
+        class_id = receiver_class(
             graph,
             owner,
             func.value,
             call_receivers,
             fields,
-            _instance_receiver_name(node),
+            instance_receiver_name(node),
         )
         if class_id is None:
             continue

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from .model import Finding
 from .policy_common import all_parameters, direct_body_nodes, function_returns
 from .source_call_contracts import source_function_signature
-from .typed_receiver_graph import function_binding_writes, _instance_receiver_name
+from .typed_receiver_graph import function_binding_writes, instance_receiver_name
 from .state_boundary_rules import resolve_lexical_expression_identity
 
 if TYPE_CHECKING:
@@ -183,7 +183,7 @@ def _startup_producers(graph, methods, receiver, mode):
     """关联由均一配置字段派生、实际经正常返回公开的生产函数。"""
     for method_id, method in methods:
         if (
-            _instance_receiver_name(method) != receiver
+            instance_receiver_name(method) != receiver
             or function_binding_writes(method)[receiver]
         ):
             continue
@@ -333,7 +333,7 @@ def _guarded_mode(graph, method, receiver, mode, constructor, merge, path, metho
             for node in direct_body_nodes(member)
             if isinstance(node, ast.Attribute)
             and isinstance(node.ctx, (ast.Store, ast.Del))
-            and _member(node, _instance_receiver_name(member)) == field
+            and _member(node, instance_receiver_name(member)) == field
         )
         if writes == 1:
             fields.add(field)
@@ -415,7 +415,7 @@ def configuration_authority_findings(
             ):
                 for symbol, method in methods:
                     if (
-                        _instance_receiver_name(method) != receiver
+                        instance_receiver_name(method) != receiver
                         or function_binding_writes(method)[receiver]
                     ):
                         continue

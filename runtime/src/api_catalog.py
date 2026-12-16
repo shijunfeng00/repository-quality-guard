@@ -41,7 +41,13 @@ from .evidence_lookup import (
     native_source_bytes,
     query_graph,
 )
-from .project_profiles import ProjectProfile
+from .audit_target import AuditTarget
+from .project_profiles import (
+    ProjectProfile,
+    apply_project_profile,
+    resolve_profile_reference,
+    get_project_profile,
+)
 from .source_inputs import (
     audit_project_config,
     native_project_config,
@@ -1768,3 +1774,61 @@ def search_api_catalog(
         "search_seconds": finished - indexed,
         "total_seconds": finished - started,
     }
+
+
+def profile_selection(root: Path, explicit: str | None):
+    """解析 Profile 并展示配置来源。
+
+    Args:
+        root: 项目根目录。
+        explicit: 显式指定的策略路径或名称。
+
+    Returns:
+        当前配置引用及其选择依据。
+    """
+    selection = resolve_profile_reference(root, explicit)
+    match selection.source:
+        case "explicit-cli":
+            message = (
+                f"[QG] Profile selected: '{selection.name}' (source=explicit-cli)."
+            )
+        case "auto-directory-name":
+            message = (
+                f"[QG] Auto-selected profile '{selection.name}' because repository directory "
+                "name matches an available profile. (source=auto-directory-name)"
+            )
+        case "sealed-installed" | "sealed-installed-explicit":
+            message = (
+                f"[QG] Using sealed installed profile '{selection.name}'. "
+                f"(source={selection.source})"
+            )
+        case "sealed-installed-generic":
+            message = "[QG] Using sealed installed generic policy. (source=sealed-installed-generic)"
+        case "generic":
+            message = "[QG] No profile selected; using generic policy. (source=generic)"
+        case _:
+            raise ValueError(f"unknown Profile selection source: {selection.source}")
+    sys.stdout.write(message + "\n")
+    return selection
+
+
+def api_catalog_context(
+    target: AuditTarget, profile_name: str | None
+) -> tuple[GuardConfig, ProjectProfile | None]:
+    """Resolve the production catalog policy and its optional Profile hooks.
+
+    Args:
+        target: Resolved repository and focus selection.
+        profile_name: Explicit Profile reference, or automatic selection when absent.
+
+    Returns:
+        Production-only catalog configuration and the selected Profile instance.
+    """
+    selection = profile_selection(target.root, profile_name)
+    profile = get_project_profile(selection.reference)
+    config = apply_project_profile(
+        GuardConfig.load(target.root),
+        selection.reference,
+        selection_source=selection.source,
+    ).with_overrides(include_tests=False)
+    return config, profile

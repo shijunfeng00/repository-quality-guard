@@ -33,8 +33,16 @@ def _line_offsets(raw):
     return offsets
 
 
-def _matches_declaration(source, declaration):
-    """Match an exact span or the named JS/TS body inside an export declaration."""
+def matches_declaration(source, declaration):
+    """Match an exact span or the named JS/TS body inside an export declaration.
+
+    Args:
+        source: 变量来源记录。
+        declaration: 原生声明记录。
+
+    Returns:
+        源范围或导出声明体与目标匹配时为真。
+    """
     span = source["source_range"]
     if span in declaration["source_ranges"]:
         return True
@@ -59,7 +67,9 @@ def _procedure(procedures, indexed, symbol, line, path):
             continue
         source_range = source["source_range"]
         if indexed is not None and symbol:
-            if row["kind"] not in {"lambda", "initializer"} and _matches_declaration(source, indexed):
+            if row["kind"] not in {"lambda", "initializer"} and matches_declaration(
+                source, indexed
+            ):
                 matches.append(row)
             continue
         if line and not source_range["start_line"] <= line <= source_range["end_line"]:
@@ -572,7 +582,7 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
                 for row in declarations.records
                 if row["source_path"] == path
                 and row["kind"] in {"function", "method"}
-                and _matches_declaration(source, row)
+                and matches_declaration(source, row)
             ),
             None,
         )
@@ -694,8 +704,16 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
 
         document["trace_depth"] = parsed.depth
         document["parameter_trace"] = parameter_trace(
-            repository, target, document, parsed, snapshot, result,
-            parameter_ports=declarations.coverage.get("workspace", {}).get("parameter_ports") is True,
+            repository,
+            target,
+            document,
+            parsed,
+            snapshot,
+            result,
+            parameter_ports=declarations.coverage.get("workspace", {}).get(
+                "parameter_ports"
+            )
+            is True,
         )
     from .evidence_lookup import confirm_graph_snapshot
 

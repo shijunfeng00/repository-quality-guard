@@ -13,7 +13,7 @@ from .analysis_snapshot import PythonUnit, RepositoryAnalysisSnapshot
 from .exception_handler_flow import function_path_outcomes
 from .local_material import unpack_findings
 from .relation_partitions import RelationPartitions
-from .relation_graph import RepositoryRelationGraph, _MAX_PATH_DEPTH
+from .relation_graph import RepositoryRelationGraph, MAX_PATH_DEPTH
 from .model import Finding
 from .config import graph_cache_key
 from .policy_common import all_parameters, direct_body_nodes
@@ -125,7 +125,7 @@ class LocalReturnDomains:
         if (
             target is None
             or target in self.active
-            or len(self.active) >= _MAX_PATH_DEPTH
+            or len(self.active) >= MAX_PATH_DEPTH
         ):
             return "UNKNOWN"
         declaration = self.graph.source_callable_declaration(target)
@@ -621,11 +621,10 @@ def local_default_contract_findings(
         partitions.dependencies[module].update(targets)
     # 闭合局部引用必须同文件；仍记录 Graph 实际观测到的双向跨模块依赖，
     # 新增或撤销这些引用时相应合同也失效。
-    for target, rows in graph._source_references_by_target.items():
-        target_node = graph.nodes[target]
+    for target, target_node in graph.nodes.items():
         if not target_node.nested:
             continue
-        for caller, _, _ in rows:
+        for caller, _, _ in graph.source_callable_references(target):
             caller_module = graph.nodes[caller].module
             partitions.dependencies[target_node.module].add(caller_module)
     partitions.load()

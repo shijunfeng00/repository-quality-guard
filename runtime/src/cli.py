@@ -36,7 +36,13 @@ from .analysis_snapshot import (
     revision_analysis_snapshot,
     worktree_analysis_snapshot,
 )
-from .api_catalog import apply_search_strategy, build_api_catalog, search_api_catalog
+from .api_catalog import (
+    api_catalog_context as api_catalog_context,
+    profile_selection,
+    apply_search_strategy,
+    build_api_catalog,
+    search_api_catalog,
+)
 from .architecture_diff import compare_git_architecture
 from .call_chain_rules import single_use_chain_findings
 from .config import (
@@ -76,7 +82,7 @@ from .project_profiles import (
     RuleContext,
     apply_project_profile,
     get_project_profile,
-    resolve_profile_reference,
+    resolve_profile_reference as resolve_profile_reference,
 )
 from .report_contract import (
     code_status,
@@ -911,54 +917,6 @@ def _run_interface_diff(
     )
 
 
-def _profile_selection(root: Path, explicit: str | None):
-    """解析 Profile 并把自动/显式/通用来源明确打印给用户。"""
-    selection = resolve_profile_reference(root, explicit)
-    if selection.source == "explicit-cli":
-        print(f"[QG] Profile selected: '{selection.name}' (source=explicit-cli).")
-    elif selection.source == "auto-directory-name":
-        print(
-            f"[QG] Auto-selected profile '{selection.name}' because repository directory "
-            "name matches an available profile. (source=auto-directory-name)"
-        )
-    elif selection.source in {"sealed-installed", "sealed-installed-explicit"}:
-        print(
-            f"[QG] Using sealed installed profile '{selection.name}'. "
-            f"(source={selection.source})"
-        )
-    elif selection.source == "sealed-installed-generic":
-        print(
-            "[QG] Using sealed installed generic policy. (source=sealed-installed-generic)"
-        )
-    elif selection.source == "generic":
-        print("[QG] No profile selected; using generic policy. (source=generic)")
-    else:
-        raise ValueError(f"unknown Profile selection source: {selection.source}")
-    return selection
-
-
-def api_catalog_context(
-    target: AuditTarget, profile_name: str | None
-) -> tuple[GuardConfig, ProjectProfile | None]:
-    """Resolve the production catalog policy and its optional Profile hooks.
-
-    Args:
-        target: Resolved repository and focus selection.
-        profile_name: Explicit Profile reference, or automatic selection when absent.
-
-    Returns:
-        Production-only catalog configuration and the selected Profile instance.
-    """
-    selection = _profile_selection(target.root, profile_name)
-    profile = get_project_profile(selection.reference)
-    config = apply_project_profile(
-        GuardConfig.load(target.root),
-        selection.reference,
-        selection_source=selection.source,
-    ).with_overrides(include_tests=False)
-    return config, profile
-
-
 def api_catalog_config(target: AuditTarget, profile_name: str | None) -> GuardConfig:
     """Return the production configuration used for API catalog extraction.
 
@@ -1180,7 +1138,7 @@ def _scan_target_impl(
             reason="profile selection inherited from the isolated scan parent",
         )
     else:
-        selection = _profile_selection(target.root, scan_args.profile)
+        selection = profile_selection(target.root, scan_args.profile)
     scan_args.profile = selection.reference
     profile = get_project_profile(scan_args.profile)
     staged_inputs = (

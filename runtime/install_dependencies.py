@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping
@@ -106,7 +107,14 @@ def _bootstrap_owner_pid(owner_file: Path) -> int | None:
 
 @contextmanager
 def _bootstrap_single_flight(settings: BootstrapSettings):
-    """Serialize dependency preparation for one user cache to avoid concurrent pip/npm writes."""
+    """Serialize dependency preparation for one user cache to avoid concurrent pip/npm writes.
+
+    Args:
+        settings: 指定依赖缓存目录的安装配置。
+
+    Yields:
+        持锁期间交由调用方执行的安装区间。
+    """
     root = _cache_root(settings)
     root.mkdir(parents=True, exist_ok=True)
     lock = root / "bootstrap.lock"
@@ -253,11 +261,18 @@ def _ensure_tree_sitter_grammars(settings: BootstrapSettings) -> None:
             "javascript/typescript/tsx/java/c/cpp/go/rust grammar cache。"
         )
     _log("正在按官方摘要安装 8 个 Tree-sitter 语法库。")
-    if not _run(
-        [sys.executable, str(Path(__file__).resolve().parent / "src" / "grammar_install.py"), *_REQUIRED_TREE_SITTER_GRAMMARS],
-        environment=settings.environment,
-        timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
-    ) or not _tree_sitter_grammar_cache_ready():
+    if (
+        not _run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve().parent / "src" / "grammar_install.py"),
+                *_REQUIRED_TREE_SITTER_GRAMMARS,
+            ],
+            environment=settings.environment,
+            timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
+        )
+        or not _tree_sitter_grammar_cache_ready()
+    ):
         raise RuntimeError(
             "Tree-sitter grammar 预下载失败或缓存不完整；拒绝启动多语言 QG 扫描。"
         )
@@ -352,7 +367,16 @@ def _install_python(
         raise RuntimeError("缺少可用的锁定 Python 依赖；离线模式禁止联网。")
     _log("正在从 PyPI 在线安装锁定 Python 依赖。")
     if _run(
-        [*base, "--index-url", _registry_url(lock, "python", settings), "--retries", "2", "--timeout", "30", *requirements],
+        [
+            *base,
+            "--index-url",
+            _registry_url(lock, "python", settings),
+            "--retries",
+            "2",
+            "--timeout",
+            "30",
+            *requirements,
+        ],
         environment=settings.environment,
         timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
     ):
@@ -526,7 +550,8 @@ def _install_node_online(
         "--no-audit",
         "--no-fund",
         "--no-save",
-        "--registry", _registry_url(lock, "node", settings),
+        "--registry",
+        _registry_url(lock, "node", settings),
         "--fetch-retries=2",
         "--fetch-timeout=30000",
         *specs,
@@ -635,6 +660,120 @@ def enter_skill_environment() -> None:
     os.execve(python, [str(python), *sys.argv], env)
 
 
+def existing_graph(binary):
+    """核对已配置、环境内或 PATH 上的 Graph 是否提供当前查询入口。
+
+    Args:
+        binary: 安装环境中的候选程序路径。
+
+    Returns:
+        具备所需命令的可用程序，缺失时为 None。
+    """
+    from runtime.src.config import get_graph_cli_executable
+
+    explicit = get_graph_cli_executable() if "RQG_GRAPH_CLI" in os.environ else None
+    candidates = [explicit] if explicit else [binary, shutil.which("rqg-graph")]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            result = subprocess.run(
+                [str(candidate), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if all(
+            op in result.stdout + result.stderr
+            for op in (
+                "declarations",
+                "references",
+                "calls",
+                "flow-state",
+                "contract-evidence",
+            )
+        ):
+            return candidate
+    if explicit:
+        raise ValueError("RQG_GRAPH_CLI 无效，请修正或取消该覆盖后重新安装")
+    return None
+
+
+def ensure_graph(rebuild, *, build_type=None):
+    """Serialize explicit installation and first-use builds in the same environment.
+
+    Args:
+        rebuild: 是否强制重建。
+        build_type: 可选的 Cargo 构建模式。
+
+    Returns:
+        无返回值。准备工作在独占锁内完成。
+    """
+    with _bootstrap_single_flight(load_bootstrap_settings()):
+        build_graph(rebuild, build_type=build_type)
+
+
+def build_graph(rebuild, *, build_type=None):
+    """在已持有安装锁的环境中验证并按需构建 Graph。
+
+    Args:
+        rebuild: 是否跳过已安装程序检查。
+        build_type: 构建模式，省略时遵循安装默认值。
+
+    Returns:
+        无返回值。构建失败会中断安装。
+    """
+    binary = (
+        Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
+    )
+    debug = build_type == "debug"
+    if not (rebuild or build_type):
+        existing = existing_graph(binary)
+        if existing:
+            _log(f"复用 Graph {existing}")
+            return
+    with tempfile.TemporaryDirectory() as output:
+        graph = Path(output) / "graph"
+        subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).resolve().parent / "rqggraph/crates/restore.py"),
+                str(graph),
+            ],
+            stdout=sys.stderr,
+            check=True,
+        )
+        env = dict(os.environ)
+        env.setdefault("CARGO_TARGET_DIR", output)
+        if build_type and not debug:
+            env["CARGO_PROFILE_RELEASE_LTO"] = build_type.removesuffix("-lto")
+        subprocess.run(
+            [
+                "cargo",
+                "install",
+                "--locked",
+                "--profile",
+                "dev" if debug else "release",
+                "--features",
+                "flow",
+                "--path",
+                str(graph),
+                "--root",
+                sys.prefix,
+                "--force",
+            ],
+            env=env,
+            stdout=sys.stderr,
+            check=True,
+            cwd=graph,
+        )
+    subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
+    _log(f"RQG_GRAPH_CLI={binary}")
+
+
 def prepare_graph_runtime() -> None:
     """在已验证的源码发行树中按需构建 Graph，复用并发安装结果。"""
     from runtime.src.config import get_graph_cli_executable
@@ -644,19 +783,24 @@ def prepare_graph_runtime() -> None:
     root = Path(__file__).resolve().parents[1]
     if not (root / "runtime/rqggraph/crates/restore.py").is_file():
         raise RuntimeError("部署目录缺少 Graph，请激活安装环境或指定 RQG_GRAPH_CLI。")
-    from scripts.install_source import _build_graph
 
     settings = load_bootstrap_settings()
-    binary = Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
+    binary = (
+        Path(sys.prefix) / "bin" / ("rqg-graph.exe" if os.name == "nt" else "rqg-graph")
+    )
     with _bootstrap_single_flight(settings):
         if not binary.is_file():
             if settings.offline_only:
                 raise RuntimeError("离线模式缺少 Graph，请先安装 rqg-graph。")
             if not shutil.which("cargo") or not shutil.which("git"):
-                raise RuntimeError("自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。")
-            _log("未找到 rqg-graph，正在下载源码并编译安装 Graph，首次构建可能需要数十分钟。")
+                raise RuntimeError(
+                    "自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。"
+                )
+            _log(
+                "未找到 rqg-graph，正在下载源码并编译安装 Graph，首次构建可能需要数十分钟。"
+            )
             try:
-                _build_graph(True)
+                build_graph(True)
             except subprocess.CalledProcessError as error:
                 raise RuntimeError(
                     f"Graph 构建失败，请检查上方构建日志并重试：{error}"

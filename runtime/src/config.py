@@ -76,13 +76,30 @@ def get_graph_cli_executable() -> str:
     return "rqg-graph"
 
 
+def trace_cache_enabled() -> bool:
+    """Read the project-external trace reuse preference for this invocation.
+
+    Returns:
+        False when the caller explicitly requests a fresh query.
+    """
+    return os.environ.get("RQG_QUERY_CACHE") != "0"
+
+
 def graph_available() -> bool:
-    """只检查原生入口是否存在，不为能力探测读取二进制。"""
+    """只检查原生入口是否存在，不为能力探测读取二进制。
+
+    Returns:
+        可执行文件存在且可以启动时为真。
+    """
     return shutil.which(get_graph_cli_executable()) is not None
 
 
 def graph_cache_key() -> str:
-    """仅用于派生缓存失效。正式来源凭证仍使用实际文件摘要。"""
+    """仅用于派生缓存失效。正式来源凭证仍使用实际文件摘要。
+
+    Returns:
+        原生程序文件身份，缺失时为 UNAVAILABLE。
+    """
     executable = shutil.which(get_graph_cli_executable())
     if executable is None:
         return "UNAVAILABLE"
@@ -90,7 +107,13 @@ def graph_cache_key() -> str:
     stat = path.stat()
     if os.name != "posix" or not stat.st_ino:
         return graph_runtime_identity()
-    identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    identity = (
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+    )
     return repr((str(path), identity))
 
 
@@ -102,7 +125,11 @@ def _graph_binary_digest(path: str, identity: tuple[int, ...]) -> str:
 
 
 def graph_runtime_identity() -> str:
-    """Distinguish caches from different native provider binaries or no provider."""
+    """Distinguish caches from different native provider binaries or no provider.
+
+    Returns:
+        原生程序 SHA256 摘要，缺失时为 UNAVAILABLE。
+    """
     executable = shutil.which(get_graph_cli_executable())
     if executable is None:
         return "UNAVAILABLE"

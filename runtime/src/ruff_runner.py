@@ -10,7 +10,6 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import asdict
-from operator import attrgetter
 from pathlib import Path
 
 import tomllib
@@ -283,7 +282,17 @@ class RuffRunner:
         if self._config_digest(command, paths, worktree) != config:
             raise RuntimeError("Ruff 配置在校验期间发生变化，请重新审计。")
 
-        location = attrgetter("path", "line", "column", "code")
+        def location(item):
+            """Order diagnostics by source position and rule.
+
+            Args:
+                item: One lint or formatting diagnostic.
+
+            Returns:
+                A stable ordering key shared by both result streams.
+            """
+            return item.path, item.line, item.column, item.code
+
         lint.sort(key=location)
         fmt.sort(key=location)
         payload = {

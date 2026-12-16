@@ -79,7 +79,7 @@ class ConstructorReadBeforeWriteRule(CoreQualityRule[RepositoryAnalysisSnapshot]
         Returns:
             Names that an undecorated class without an explicit base may inherit.
         """
-        return frozenset(vars(object)) | {
+        return frozenset(dir(object)) | {
             "__dict__",
             "__weakref__",
             "__module__",

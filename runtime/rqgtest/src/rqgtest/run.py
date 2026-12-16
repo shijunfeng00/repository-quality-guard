@@ -16,7 +16,7 @@ import subprocess
 import shutil
 import sys
 
-from .core.unit import TestUnit, _PartialCaseError
+from .core.unit import TestUnit, PartialCaseError
 from .discovery.collect import discover
 from .core.result import SampleResult, BatchResult
 from .protocol import to_result_v1
@@ -62,7 +62,7 @@ def _execute(
     name, case = _CASES[index]
     try:
         return index, TestUnit.run(case, name, max_samples), None
-    except _PartialCaseError as exc:
+    except PartialCaseError as exc:
         # Preserve preceding observations as well as a visible INVALID marker.
         return index, [*exc.samples, SampleResult(name, "INVALID", str(exc))], str(exc)
     except (Exception, asyncio.CancelledError) as exc:
@@ -204,7 +204,9 @@ def main(argv: list[str] | None = None) -> int:
         "--rebuild-cache", action="store_true", help="删除测试缓存并重新预处理"
     )
     parser.add_argument("--report", type=Path, help="写出机器可读执行结果 JSON")
-    parser.add_argument("--report-v1", type=Path, help="另写出版本化跨语言结果协议 v1 JSON")
+    parser.add_argument(
+        "--report-v1", type=Path, help="另写出版本化跨语言结果协议 v1 JSON"
+    )
     args = parser.parse_args(argv)
     results: list[SampleResult] = []
     hashes = {}
@@ -312,7 +314,9 @@ def main(argv: list[str] | None = None) -> int:
         v1 = to_result_v1(
             ledger,
             target=args.tests_root.as_posix(),
-            case_sha256={str((root / name).resolve()): digest for name, digest in hashes.items()},
+            case_sha256={
+                str((root / name).resolve()): digest for name, digest in hashes.items()
+            },
         )
         args.report_v1.parent.mkdir(parents=True, exist_ok=True)
         args.report_v1.write_text(

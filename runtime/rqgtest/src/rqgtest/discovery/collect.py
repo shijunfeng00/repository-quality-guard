@@ -7,7 +7,7 @@ import importlib.util
 import inspect
 from pathlib import Path
 import sys
-from ..core.case import ITestCase, TestCase, StatefulTestCase
+from ..core.case import TestCase, StatefulTestCase
 
 _ROOTS = (TestCase, StatefulTestCase)
 _ALLOWED = {"get_enterpoint", "get_input_data", "get_output_data", "equals", "__init__"}
@@ -24,9 +24,9 @@ _LOADER_BASES = frozenset(
 )
 
 
-def _inspect_module(path: Path):
+def _inspect_module(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    found = False
+    names = set()
     loader_count = 0
     loader_bases = _imported_loader_bases(tree)
     for node in tree.body:
@@ -56,7 +56,7 @@ def _inspect_module(path: Path):
             and isinstance(node.bases[0], ast.Name)
             and node.bases[0].id in {r.__name__ for r in _ROOTS}
         ):
-            found = True
+            names.add(node.name)
             if not node.name.endswith("Case"):
                 raise ValueError(f"Case name must end with Case: {path}:{node.lineno}")
             for member in node.body:
@@ -73,8 +73,9 @@ def _inspect_module(path: Path):
         raise ValueError(
             f"Test root may contain only imports and direct Cases: {path}:{node.lineno}"
         )
-    if not found and not loader_count:
+    if not names and not loader_count:
         raise ValueError(f"No direct Case or DataLoader in {path}")
+    return names
 
 
 def _imported_loader_bases(tree: ast.Module) -> set[str]:
@@ -198,7 +199,7 @@ def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
     for index, path in enumerate(modules):
         if not path.name.startswith("test_"):
             raise ValueError(f"Non-test Python module in test root: {path}")
-        _inspect_module(path)
+        names = _inspect_module(path)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         hashes[path.relative_to(root).as_posix()] = digest
         spec = importlib.util.spec_from_file_location(f"rqgtest_case_{index}", path)
@@ -207,18 +208,15 @@ def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
-        for cls in sorted(
-            (
-                val
-                for val in vars(module).values()
-                if inspect.isclass(val)
-                and val.__module__ == spec.name
-                and issubclass(val, ITestCase)
-            ),
-            key=lambda c: c.__name__,
-        ):
-            if len(cls.__bases__) != 1 or cls.__bases__[0] not in _ROOTS:
-                raise ValueError(f"Non-direct Case inheritance: {cls.__name__}")
+        # Only resolve declared leaves. The metaclass checks their actual bases.
+        for name in sorted(names):
+            cls = getattr(module, name)
+            if not (
+                inspect.isclass(cls)
+                and cls.__module__ == spec.name
+                and issubclass(cls, _ROOTS)
+            ):
+                raise ValueError(f"Invalid Case declaration: {name}")
             case = cls()
             cases.append((f"{path.relative_to(root)}::{cls.__name__}", case))
     if not cases:

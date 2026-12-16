@@ -8,12 +8,12 @@ from collections import defaultdict
 from contextlib import nullcontext
 from pathlib import Path
 
+from . import evidence_lookup
 from .native_audit import native_query_root
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .config import get_graph_cli_executable
 from .evidence_lookup import (
     GraphQueryResult,
-    graph_session,
     native_source_bytes,
     query_graph,
 )
@@ -189,7 +189,7 @@ def resolve_native_type_references(
     ambiguous = set()
     partial_queries = 0
     with (
-        graph_session(root, timeout_seconds=120)
+        evidence_lookup.graph_session(root, timeout_seconds=120)
         if declarations is None
         else nullcontext()
     ):

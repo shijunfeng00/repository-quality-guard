@@ -10,7 +10,7 @@ def _span(row):
 
 def _ports(result, owner):
     """按声明范围选中过程，建立实际读取位置到入口参数的映射。"""
-    from .evidence_variables import _matches_declaration
+    from .evidence_variables import matches_declaration
 
     native = result.coverage.get("native_semantics") or {}
     matches = [
@@ -19,7 +19,7 @@ def _ports(result, owner):
         if row["identity"]["snapshot_match"]
         and row["identity"]["source"]["source_path"] == owner["source_path"]
         and row["kind"] not in {"lambda", "initializer"}
-        and _matches_declaration(row["identity"]["source"], owner)
+        and matches_declaration(row["identity"]["source"], owner)
     ]
     if len(matches) != 1:
         return {}, set()
@@ -47,7 +47,9 @@ def _ports(result, owner):
     return reads, {p["name"] for p in params.values()}
 
 
-def parameter_trace(repository, root, document, parsed, snapshot, initial, *, parameter_ports=False):
+def parameter_trace(
+    repository, root, document, parsed, snapshot, initial, *, parameter_ports=False
+):
     """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。"""
     from .evidence_lookup import query_graph
     from .evidence_summary import argument_text

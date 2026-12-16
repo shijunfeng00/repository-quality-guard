@@ -9,9 +9,9 @@ from pathlib import Path
 from .ast_utils import dotted_name, parent_nodes
 from .topology_facts import ContractFact, ContractOwnership
 from .typed_receiver_graph import (
-    _declared_receiver_types,
-    _instance_receiver_name,
-    _receiver_class,
+    declared_receiver_types,
+    instance_receiver_name,
+    receiver_class,
     function_binding_writes,
 )
 
@@ -46,7 +46,7 @@ def _direct_constructor_fields(cls: ast.ClassDef) -> dict[str, tuple[int, str]]:
     if len(constructors) != 1 or cls.decorator_list or cls.keywords or cls.bases:
         return {}
     constructor = constructors[0]
-    receiver = _instance_receiver_name(constructor)
+    receiver = instance_receiver_name(constructor)
     if receiver is None or function_binding_writes(constructor)[receiver]:
         return {}
     if any(
@@ -92,7 +92,7 @@ def _direct_constructor_fields(cls: ast.ClassDef) -> dict[str, tuple[int, str]]:
                     if isinstance(target, ast.Name):
                         result.pop(target.id, None)
             continue
-        current = _instance_receiver_name(member)
+        current = instance_receiver_name(member)
         for part in ast.walk(member):
             if (
                 isinstance(part, ast.Attribute)
@@ -159,14 +159,14 @@ def reflection_member_contracts(
             for call in calls
         ):
             continue
-        calls, local, lines = _declared_receiver_types(
+        calls, local, lines = declared_receiver_types(
             graph, owner, function, known, call_cache
         )
         parents = parents_by_path.get(owner.path)
         if parents is None:
             parents = parent_nodes(tree)
             parents_by_path[owner.path] = parents
-        receiver = _instance_receiver_name(function) if class_id in classes else None
+        receiver = instance_receiver_name(function) if class_id in classes else None
         if receiver and function_binding_writes(function)[receiver]:
             receiver = None
         for call in calls:
@@ -191,7 +191,7 @@ def reflection_member_contracts(
                     if name in members.get(class_id, {})
                     and members[class_id][name][0] < call.lineno
                 }
-            resolved = _receiver_class(
+            resolved = receiver_class(
                 graph, owner, expression, available, active_fields, receiver
             )
             if isinstance(expression, ast.Name) and expression.id == receiver:

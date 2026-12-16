@@ -57,10 +57,18 @@ class _DirectLeafMeta(ABCMeta):
         return result
 
 
-class ITestCase(ABC, metaclass=_DirectLeafMeta):
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class _CaseMetadata:
+    """Store validated execution policy without adding value equality to Cases."""
+
+    type: Outcome
+    config: CaseConfig
+
+
+class ITestCase(_CaseMetadata, ABC, metaclass=_DirectLeafMeta):
     """Sole abstract contract, including immutable execution metadata."""
 
-    __slots__ = ("_case_type", "_case_config")
+    __slots__ = ()
 
     def __init__(
         self, *, type: Outcome = Outcome.RETURN, config: CaseConfig | None = None
@@ -69,23 +77,12 @@ class ITestCase(ABC, metaclass=_DirectLeafMeta):
             raise TypeError("Case type must be Outcome.RETURN or Outcome.EXCEPTION")
         if config is not None and not isinstance(config, CaseConfig):
             raise TypeError("Case config must be CaseConfig or None")
-        object.__setattr__(self, "_case_type", type)
-        object.__setattr__(self, "_case_config", config or CaseConfig())
+        super().__init__(type, config or CaseConfig())
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(
             "Case metadata and state are immutable; use super().__init__"
         )
-
-    @property
-    def type(self) -> Outcome:
-        """Read-only expected outcome, declared on Case construction."""
-        return self._case_type
-
-    @property
-    def config(self) -> CaseConfig:
-        """Read-only scheduler requirements, declared by the Case."""
-        return self._case_config
 
     @abstractmethod
     def get_enterpoint(self) -> Callable[..., Any]:

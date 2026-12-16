@@ -37,7 +37,14 @@ def _prepare_dependencies() -> None:
 
 
 def main(argv=None):
-    """Resolve public commands before importing optional dependencies."""
+    """Resolve public commands before importing optional dependencies.
+
+    Args:
+        argv: Command arguments, defaulting to the current process arguments.
+
+    Returns:
+        The exit status from the selected public command.
+    """
     from scripts.rqg import main as dispatch
 
     return dispatch(sys.argv[1:] if argv is None else argv, ROOT)
@@ -58,7 +65,7 @@ def run_workflow(argv: list[str] | None = None) -> int:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "6402e3f4f6219bbfb1f816d3d16b97f0d2aacac2084fd389b8d1f61921980c0c"
+    seal = "4c618c26cc9c4b627eccae1c8d88afb6538ffe77a728b081feb683ec4577cd91"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if argv and argv[0] == "test":

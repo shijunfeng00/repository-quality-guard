@@ -28,6 +28,7 @@ from .process_lifecycle import (
     register_owned_child_process,
     unregister_owned_child_process,
 )
+from .cpp_contracts import source_call_inventory
 from .topology_facts import (
     EvidenceCapability,
     OwnerFact,
@@ -1631,86 +1632,6 @@ def cpp_topology(
     )
 
 
-def _source_call_inventory(path: str, source: bytes, root=None) -> RepositoryTopology | None:
-    """只枚举无预处理、无重载的独立自由函数。每条边还须通过原生绑定复核。"""
-    from .syntax_projection import offline_parser
-
-    if root is None:
-        library, parser = offline_parser("cpp", path)
-        root = parser.parse(source).root_node
-    if root.has_error:
-        return None
-    owner = OwnerFact(path, "cpp", OwnerKind.MODULE, Path(path), 1)
-    symbols = {}
-    bodies = {}
-    for node in root.named_children:
-        if node.type == "comment":
-            continue
-        if node.type != "function_definition":
-            return None
-        decl = node.child_by_field_name("declarator")
-        body = node.child_by_field_name("body")
-        if decl is None or decl.type != "function_declarator" or body is None:
-            return None
-        identifier = decl.child_by_field_name("declarator")
-        if identifier is None or identifier.type != "identifier":
-            return None
-        name = identifier.text.decode()
-        if name in symbols:
-            return None
-        private = any(
-            child.type == "storage_class_specifier" and child.text == b"static"
-            for child in node.named_children
-        )
-        start = node.start_point[0] + 1
-        end = node.end_point[0] + 1
-        symbols[name] = SymbolFact(
-            f"{path}::{name}", "cpp", "function", path, OwnerKind.MODULE,
-            Visibility.INTERNAL if private else Visibility.PUBLIC,
-            Path(path), start, end, end - start + 1, name=name, qualname=name,
-            exported=not private,
-        )
-        bodies[name] = body
-    # 参数遮蔽和默认表达式中的引用都破坏“仅由函数体调用”的前提。
-    for body in bodies.values():
-        decl = body.parent.child_by_field_name("declarator")
-        parameters = decl.child_by_field_name("parameters")
-        if parameters is None or body.type != "compound_statement":
-            return None
-        pending = [parameters]
-        while pending:
-            node = pending.pop()
-            if node.type.startswith("preproc_") or (
-                node.type == "identifier" and node.text.decode() in symbols
-            ):
-                return None
-            pending.extend(node.named_children)
-    edges = []
-    for name, body in bodies.items():
-        for statement in body.named_children:
-            pending = [statement]
-            seen_call = False
-            while pending:
-                node = pending.pop()
-                if node.type.startswith("preproc_") or node.type in {
-                    "lambda_expression", "qualified_identifier", "field_expression",
-                }:
-                    return None
-                if node.type == "identifier" and node.text.decode() in symbols:
-                    parent = node.parent
-                    if (seen_call or parent.type != "call_expression"
-                            or parent.child_by_field_name("function") != node):
-                        return None
-                    seen_call = True
-                    line, column = node.start_point
-                    edges.append(UsageEdge(
-                        symbols[name].symbol_id, symbols[node.text.decode()].symbol_id,
-                        UsageKind.DIRECT_CALL, Path(path), line + 1, column=column + 1,
-                    ))
-                pending.extend(node.named_children)
-    return RepositoryTopology(tuple(symbols.values()), (owner,), tuple(edges))
-
-
 def _compiled_call_inventory(snapshot, path, build_root):
     """已有编译合同可为复杂单元补充证据。"""
     import shutil
@@ -1790,7 +1711,7 @@ def native_certified_cpp_calls(
         return None
     path = paths[0]
     source = snapshot.language_units[path].source.encode("utf-8")
-    topology = _source_call_inventory(path, source)
+    topology = source_call_inventory(path, source)
     provider = "tree-sitter+bifrost"
     if topology is None:
         if not shutil.which("clang++"):

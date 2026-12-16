@@ -10,6 +10,7 @@ def graph_statistics(graph: dict, *, machine=False) -> str:
 
     Args:
         graph: Cached normalized graph, including symbols and typed edges.
+        machine: Emit structured JSON instead of the Markdown summary.
 
     Returns:
         Auditable Markdown with function-only weak-component counts, not a

@@ -197,14 +197,6 @@ def _doc_target(options: argparse.Namespace) -> legacy_cli.AuditTarget:
     return legacy_cli.resolve_target(_legacy_args(options, include_files=False))
 
 
-def _resolve_output(root: Path, value: str | None) -> Path:
-    """解析接口目录输出路径。"""
-    if value is None:
-        return root / "docs" / "api-reference"
-    path = Path(value).expanduser()
-    return path.resolve() if path.is_absolute() else (Path.cwd() / path).resolve()
-
-
 def _resolve_report(root: Path, value: str | None) -> Path:
     """解析审计报告输出路径。"""
     if value is None:
@@ -283,7 +275,11 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
     target = _doc_target(options)
     with redirect_stdout(sys.stderr):
         config = legacy_cli.api_catalog_config(target, options.profile)
-    output = _resolve_output(target.root, options.output)
+    output = (
+        target.root / "docs" / "api-reference"
+        if options.output is None
+        else Path(options.output).expanduser().resolve()
+    )
     metrics = build_api_catalog(
         target.root,
         output,
@@ -293,7 +289,7 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
     (output / "search-ledger.jsonl").unlink(missing_ok=True)
     status = str(metrics["coverage"])
     if options.json:
-        print(json.dumps(metrics, ensure_ascii=False))
+        _write_cli_line(json.dumps(metrics, ensure_ascii=False))
         return 6 if status != "COMPLETE" else 0
     language_symbols = (
         ",".join(
@@ -344,7 +340,7 @@ def _run_doc_search(options: argparse.Namespace) -> int:
     )
     _append_search_ledger(output, options.query, hits, metrics)
     if options.json:
-        print(
+        _write_cli_line(
             json.dumps(
                 dict(metrics=metrics, hits=[asdict(h) for h in hits]),
                 ensure_ascii=False,
@@ -370,7 +366,9 @@ def _run_doc_search(options: argparse.Namespace) -> int:
             f"binding={hit.record.binding} match={','.join(hit.matched_fields)} {summary}"
         )
     if not hits:
-        _write_cli_line("未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。")
+        _write_cli_line(
+            "未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。可用用户语言描述需求，通过 --terms 补充英文关键词，或直接搜符号原名。"
+        )
     else:
         _write_cli_line(
             "候选仅用于高召回；必须阅读 TopK 真实源码与调用方后再作复用/所有权裁决。"
@@ -412,7 +410,9 @@ def _audit_batch_parallelism(target_count: int) -> tuple[int, int]:
         try:
             available = len(os.sched_getaffinity(0))
         except OSError as error:
-            _write_cli_line(f"无法读取进程 CPU 亲和性，改用系统容量：{error}", error=True)
+            _write_cli_line(
+                f"无法读取进程 CPU 亲和性，改用系统容量：{error}", error=True
+            )
     if not available:
         available = os.cpu_count()
     cpu_capacity = available or 1
@@ -488,7 +488,9 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
         or type(payload.get("targets")) is not list
         or not payload["targets"]
     ):
-        raise ValueError("targets manifest 必须符合 audit-targets-v1 且包含非空 targets。")
+        raise ValueError(
+            "targets manifest 必须符合 audit-targets-v1 且包含非空 targets。"
+        )
 
     # Validate/freeze every target before dispatch; malformed input must not leave
     # a partially executed batch. Each target still owns its isolated subprocess.
@@ -497,7 +499,15 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
     for index, item in enumerate(payload["targets"], 1):
         if type(item) is not dict:
             raise ValueError(f"targets[{index - 1}] 必须是对象。")
-        allowed_fields = {"id", "path", "profile", "diff_base", "staged", "files", "mode"}
+        allowed_fields = {
+            "id",
+            "path",
+            "profile",
+            "diff_base",
+            "staged",
+            "files",
+            "mode",
+        }
         unknown_fields = set(item) - allowed_fields
         if unknown_fields:
             raise ValueError(
@@ -526,9 +536,15 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
         target_options.staged = item.get("staged", False)
         target_options.files = item.get("files")
         target_options.mode = item.get("mode", options.mode)
-        if target_options.profile is not None and type(target_options.profile) is not str:
+        if (
+            target_options.profile is not None
+            and type(target_options.profile) is not str
+        ):
             raise ValueError(f"targets[{index - 1}].profile 必须是字符串或 null。")
-        if target_options.diff_base is not None and type(target_options.diff_base) is not str:
+        if (
+            target_options.diff_base is not None
+            and type(target_options.diff_base) is not str
+        ):
             raise ValueError(f"targets[{index - 1}].diff_base 必须是字符串或 null。")
         if target_options.files is not None and type(target_options.files) is not str:
             raise ValueError(f"targets[{index - 1}].files 必须是字符串或 null。")
@@ -542,7 +558,9 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
     _write_cli_line(
         f"batch audit parallelism cpu={cpu_capacity} workers={worker_count} targets={len(target_items)}"
     )
-    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="rqg-audit-batch") as executor:
+    with ThreadPoolExecutor(
+        max_workers=worker_count, thread_name_prefix="rqg-audit-batch"
+    ) as executor:
         completed = list(executor.map(_scan_audit_batch_target, target_items))
 
     results = [item[0] for item in completed]
@@ -585,7 +603,12 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
         encoding="utf-8",
     )
     report_lines.extend(
-        ["", f"- Ready for verify: **{len(results) - unverified}**", f"- Unverified: **{unverified}**", ""]
+        [
+            "",
+            f"- Ready for verify: **{len(results) - unverified}**",
+            f"- Unverified: **{unverified}**",
+            "",
+        ]
     )
     markdown_path.write_text("\n".join(report_lines), encoding="utf-8")
     _write_cli_line(f"batch audit targets={len(results)} unverified={unverified}")
@@ -599,6 +622,14 @@ def _scope_summary(report, validation):
     manifest = report.source_manifest
 
     def paths(key):
+        """Count files for a recorded phase without inventing absent coverage.
+
+        Args:
+            key: Source manifest field for this phase.
+
+        Returns:
+            A file count or an explicit unknown marker.
+        """
         return len(manifest[key]) if key in manifest else "未知"
 
     changed = (
@@ -754,7 +785,9 @@ def _run_verify(options: argparse.Namespace) -> int:
         )
         return 1
     if static_status == "REVIEW_REQUIRED":
-        _write_cli_line("verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。")
+        _write_cli_line(
+            "verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。"
+        )
         return REVIEW_REQUIRED_EXIT_CODE
     _write_cli_line("verify ACCEPT")
     return 0
@@ -781,8 +814,10 @@ def main(argv: list[str] | None = None) -> int:
         if integrity is not None:
             return integrity
         if options.command != "evidence" or (
-            options.graph_stats or options.symbol is not None
-            or options.file is not None or options.api is not None
+            options.graph_stats
+            or options.symbol is not None
+            or options.file is not None
+            or options.api is not None
         ):
             from runtime.install_dependencies import prepare_graph_runtime
 

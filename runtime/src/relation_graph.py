@@ -55,7 +55,7 @@ from .topology_facts import (
     UnresolvedCallFact,
 )
 
-_MAX_PATH_DEPTH = 24
+MAX_PATH_DEPTH = 24
 
 
 def _module_name(path: str) -> str:
@@ -1852,7 +1852,7 @@ class RepositoryRelationGraph:
         seen = {source}
         while queue:
             current, path = queue.popleft()
-            if len(path) > _MAX_PATH_DEPTH:
+            if len(path) > MAX_PATH_DEPTH:
                 continue
             for target_id in sorted(self._out.get(kind, {}).get(current, ())):
                 if target_id == target:

@@ -730,6 +730,7 @@ def graph_session(
     Args:
         repository: 复用不可变 Graph 工作区的源码仓库。
         timeout_seconds: 每条 JSONL 回应的最大等待时间；``None`` 不设回应时限。
+        cache_root: 可选的原生解析缓存目录，私有审计镜像使用独立绑定。
 
     Yields:
         None。上下文内的 ``query_graph`` 复用当前进程，并拒绝会话期间变化的源码快照。
@@ -1232,7 +1233,10 @@ def _decode_graph(
         or any(character not in "0123456789abcdef" for character in model_digest)
     ):
         raise ValueError("Graph semantic_model_sha256 必须是原生 SHA256 摘要")
-    if parameter_ports and provider.get("query_scope") != f"flow-state:parameter-ports:file:{file}":
+    if (
+        parameter_ports
+        and provider.get("query_scope") != f"flow-state:parameter-ports:file:{file}"
+    ):
         raise ValueError("Graph 形参追踪范围回执不符")
     if language == "python" and operation == "imports":
         expected_scope = (
@@ -1557,17 +1561,18 @@ def _render_api(
     _ensure_source_imports()
     from runtime.src.api_catalog import (
         search_api_catalog,
+        api_catalog_context,
         search_output,
         apply_search_strategy,
     )
-    from runtime.src import cli
+    from runtime.src.audit_target import resolve_target, build_parser
     from contextlib import redirect_stdout
 
     if not repo.is_dir():
         raise ValueError(f"不存在仓库目录: {repo}")
     with redirect_stdout(sys.stderr):
-        target = cli.resolve_target(cli.build_parser().parse_args([str(repo)]))
-        config, profile = cli.api_catalog_context(target, None)
+        target = resolve_target(build_parser().parse_args([str(repo)]))
+        config, profile = api_catalog_context(target, None)
     root = target.root
     hits, metrics = search_api_catalog(
         root,
@@ -1699,7 +1704,7 @@ def _select_native_declaration(
     return matches[0]
 
 
-def _source_excerpt(
+def source_excerpt(
     repository: Path,
     relative_path: str,
     line: int,
@@ -1709,7 +1714,20 @@ def _source_excerpt(
     show_definition: bool = False,
     source_range: dict[str, object] | None = None,
 ) -> tuple[list[str], bool]:
-    """Read a bounded source excerpt and verify its native per-file digest when supplied."""
+    """Read a bounded source excerpt and verify its native per-file digest when supplied.
+
+    Args:
+        repository: 源码仓库。
+        relative_path: 相对仓库的文件名。
+        line: 目标行号。
+        expected_sha256: 可选的原生文件摘要。
+        radius: 目标上下文半径。
+        show_definition: 是否展开声明。
+        source_range: 可选的原生声明范围。
+
+    Returns:
+        带行号的片段及其可用性。
+    """
     source = (repository / relative_path).resolve()
     if not source.is_relative_to(repository) or not source.is_file():
         return ["    [源码文件当前不可读取]"], False
@@ -1753,9 +1771,15 @@ _TRACE_CACHE = contextvars.ContextVar("trace_cache", default=None)
 @contextmanager
 def _trace_session(root):
     """Enable cross-process reuse exclusively for interactive native evidence."""
+    from .config import trace_cache_enabled
     from .trace_cache import TraceCache, trace_identity
 
     def generation():
+        """读取当前会话的快照并绑定解析配置。
+
+        Returns:
+            当前代次键，无法安全复用时返回 None。
+        """
         reply = _read_graph_document(root, "snapshot-key", ["snapshot-key"], None)
         if reply.get("schema") != "rqg.graph.snapshot_key.v1" or not reply.get(
             "sha256"
@@ -1772,7 +1796,7 @@ def _trace_session(root):
         if (
             _ACTIVE_GRAPH_SESSION.get() is None
             or CURRENT_IMAGE.get() is not None
-            or os.environ.get("RQG_QUERY_CACHE") == "0"
+            or not trace_cache_enabled()
         ):
             yield
             return
@@ -1790,6 +1814,14 @@ def _trace_session(root):
 
 
 def _trace_declarations(root):
+    """获取当前快照的声明集，缓存未命中时查询原生进程。
+
+    Args:
+        root: 查询根目录。
+
+    Returns:
+        解码后的声明和覆盖信息。
+    """
     cache = _TRACE_CACHE.get()
     if cache is None:
         return query_graph(root, "declarations")
@@ -1803,6 +1835,17 @@ def _trace_declarations(root):
 
 
 def _stage_trace(cache, selector, doc, result):
+    """只暂存有完整来源身份且独立于语义模型的成功响应。
+
+    Args:
+        cache: 可选的会话缓存。
+        selector: 规范化查询键。
+        doc: 原始响应文档。
+        result: 解码后的状态和来源。
+
+    Returns:
+        无返回值。
+    """
     if (
         cache is not None
         and not result.query_failed
@@ -1875,7 +1918,7 @@ def _call_frontier(root, nodes, direction, snapshot):
     return iter(results)
 
 
-def _native_call_edges(
+def native_call_edges(
     repository: Path,
     target: dict[str, object],
     direction: str,
@@ -1888,7 +1931,19 @@ def _native_call_edges(
     list[dict[str, object]],
     bool,
 ]:
-    """Collect bounded native call facts and the ProviderRun for every query."""
+    """Collect bounded native call facts and the ProviderRun for every query.
+
+    Args:
+        repository: 源码仓库。
+        target: 起始声明。
+        direction: 调用方或被调用方。
+        depth: 最多遍历的层数。
+        budget: 可展示的边数上限。
+        snapshot_sha256: 本轮快照摘要。
+
+    Returns:
+        调用边、诊断、原生运行凭证和截断标志。
+    """
     initial_name = str(target["qualified_name"])
     pending = [(target, (initial_name,), 0)]
     visited = {str(target["declaration_id"])}
@@ -2044,16 +2099,20 @@ def confirm_graph_snapshot(repository, declarations):
     snapshot = declarations.snapshot["sha256"]
     if (
         _ACTIVE_GRAPH_SESSION.get() is not None
-        and declarations.coverage.get("workspace", {}).get("session_snapshot_check") is True
+        and declarations.coverage.get("workspace", {}).get("session_snapshot_check")
+        is True
     ):
-        receipt = _read_graph_document(repository, "verify-snapshot", ["verify-snapshot"], None)
+        receipt = _read_graph_document(
+            repository, "verify-snapshot", ["verify-snapshot"], None
+        )
         provider = receipt.get("provider_run", {})
         if (
             receipt.get("schema") != "rqg.graph.snapshot_check.v1"
             or receipt.get("sha256") != snapshot
             or not provider.get("sha256")
             or provider.get("termination", {}).get("status") != "complete"
-            or provider.get("semantic_model_sha256") != declarations.provider_run.get("semantic_model_sha256")
+            or provider.get("semantic_model_sha256")
+            != declarations.provider_run.get("semantic_model_sha256")
         ):
             raise RuntimeError("Graph 会话快照或模型核验失败")
         return "verify-snapshot", provider, declarations.status
@@ -2155,14 +2214,23 @@ def _query_relation_path(
                 termination = result.provider_run.get("termination", {})
                 status = termination.get("status", result.status)
                 reason = termination.get("reason", "unknown")
-                if status != "budget_exhausted" or result.coverage.get("provider_panics"):
-                    raise RuntimeError(f"关系路径查询中止 {current['source_path']} {status} {reason}")
+                if status != "budget_exhausted" or result.coverage.get(
+                    "provider_panics"
+                ):
+                    raise RuntimeError(
+                        f"关系路径查询中止 {current['source_path']} {status} {reason}"
+                    )
                 provider_runs.append(result.provider_run)
-                frontiers.append({
-                    "reason": reason, "termination": status, "declaration_id": current_id,
-                    "file": current["source_path"], "remaining": remaining,
-                    "provider_run": result.provider_run["sha256"],
-                })
+                frontiers.append(
+                    {
+                        "reason": reason,
+                        "termination": status,
+                        "declaration_id": current_id,
+                        "file": current["source_path"],
+                        "remaining": remaining,
+                        "provider_run": result.provider_run["sha256"],
+                    }
+                )
                 break
             provider_runs.append(result.provider_run)
             coverage = result.coverage
@@ -2217,7 +2285,9 @@ def _query_relation_path(
                 )
             selected = result.records[:remaining]
             if len(selected) < len(result.records):
-                frontiers.append({"reason": "edge_budget", "declaration_id": current_id})
+                frontiers.append(
+                    {"reason": "edge_budget", "declaration_id": current_id}
+                )
             remaining -= len(selected)
             candidates: dict[tuple[object, ...], set[str]] = {}
             for record in result.records:
@@ -2242,7 +2312,7 @@ def _query_relation_path(
                         {"reason": "invalid_call_anchor", "record": record}
                     )
                     continue
-                _, verified = _source_excerpt(
+                _, verified = source_excerpt(
                     root,
                     path,
                     int(site["start_line"]),
@@ -2330,8 +2400,10 @@ def _query_relation_path(
     if not final_declaration_coverage_closed:
         frontiers.append({"reason": "final_declaration_coverage_open"})
 
-    search_exhausted = cursor >= len(pending) and witness is None and not any(
-        item.get("termination") == "budget_exhausted" for item in frontiers
+    search_exhausted = (
+        cursor >= len(pending)
+        and witness is None
+        and not any(item.get("termination") == "budget_exhausted" for item in frontiers)
     )
     provider_runs_terminated = all(
         item["termination"]["status"] == "complete" for item in provider_runs
@@ -2428,7 +2500,7 @@ def _render_native_calls(
     for direction in directions:
         remaining = parsed.max_edges
         edges, found_diagnostics, found_provider_runs, was_truncated = (
-            _native_call_edges(
+            native_call_edges(
                 repository,
                 target,
                 direction,
@@ -2471,7 +2543,7 @@ def _render_native_calls(
             source_sha = record.get("source_sha256")
             if isinstance(source_sha, str):
                 output.append(f"  - source_sha256=`{source_sha}`")
-                call_excerpt, verified = _source_excerpt(
+                call_excerpt, verified = source_excerpt(
                     repository,
                     call_path,
                     call_line,
@@ -2488,6 +2560,30 @@ def _render_native_calls(
                     "  - [UNKNOWN] Graph 未提供该调用文件的 SHA256，省略源码片段。"
                 )
     return output, diagnostics, provider_runs, status, truncated
+
+
+def _native_json_edges(repository, target, parsed, snapshot_sha256):
+    """Collect directed call edges and preserve all coverage notes for JSON output."""
+    edges_by_side = {}
+    diagnostics = []
+    provider_runs = []
+    truncated = False
+    for side in ("callers", "callees"):
+        if parsed.direction not in ("both", side):
+            continue
+        edges, notes, runs, cut = native_call_edges(
+            repository,
+            target,
+            side,
+            parsed.depth,
+            parsed.max_edges,
+            snapshot_sha256,
+        )
+        edges_by_side[side] = edges
+        diagnostics.extend(notes)
+        provider_runs.extend(runs)
+        truncated |= cut
+    return edges_by_side, diagnostics, provider_runs, truncated
 
 
 def _render_native_evidence(
@@ -2627,7 +2723,8 @@ def _render_native_evidence(
                 parsed.max_edges,
             )
             interrupted = any(
-                item.get("termination") == "budget_exhausted" for item in result["frontiers"]
+                item.get("termination") == "budget_exhausted"
+                for item in result["frontiers"]
             )
             code = 2 if interrupted else 0
             if not parsed.full and not parsed.json:
@@ -2651,7 +2748,7 @@ def _render_native_evidence(
             "## 定义及所在代码",
             "",
         ]
-        excerpt, target_source_verified = _source_excerpt(
+        excerpt, target_source_verified = source_excerpt(
             repository,
             str(target["source_path"]),
             target_line,
@@ -2683,82 +2780,71 @@ def _render_native_evidence(
             overall_status = "PARTIAL"
         truncated = False
         payload = {}
-        if parsed.references:
-            from .evidence_summary import reference_summary
+        match (parsed.references, target["kind"], parsed.json, parsed.full):
+            case (True, _, _, _):
+                from .evidence_summary import reference_summary
 
-            refs = query_graph(
-                repository,
-                "references",
-                target_id=target["declaration_id"],
-                file=target["source_path"],
-            )
-            if refs.query_failed or refs.snapshot.get("sha256") != snapshot_sha256:
-                raise RuntimeError("引用查询失败或源码快照不一致")
-            payload["references"] = refs.native_document
-            output.extend(reference_summary(refs, parsed.max_edges))
-            if parsed.full:
-                output.append(
-                    json.dumps(refs.native_document, ensure_ascii=False, indent=2)
-                )
-            diagnostics.extend(refs.diagnostics)
-            if refs.status != "COMPLETE":
-                overall_status = "PARTIAL"
-        elif target["kind"] == "class":
-            from .evidence_hierarchy import hierarchy_stack
-
-            current = [
-                f"{target_name}  {target['source_path']}:{target_line}",
-                *excerpt,
-            ]
-            stack, notes, runs, truncated = hierarchy_stack(
-                repository, target, parsed, snapshot_sha256, current
-            )
-            payload["hierarchy"] = stack
-            if parsed.full:
-                output.extend(stack)
-            else:
-                output = stack
-            diagnostics.extend(notes)
-            provider_runs.extend(runs)
-            if notes or truncated:
-                overall_status = "PARTIAL"
-        elif parsed.json:
-            payload["edges"] = {}
-            for side in ("callers", "callees"):
-                if parsed.direction not in ("both", side):
-                    continue
-                edges, notes, runs, cut = _native_call_edges(
+                refs = query_graph(
                     repository,
-                    target,
-                    side,
-                    parsed.depth,
-                    parsed.max_edges,
-                    snapshot_sha256,
+                    "references",
+                    target_id=target["declaration_id"],
+                    file=target["source_path"],
                 )
-                payload["edges"][side] = edges
+                if refs.query_failed or refs.snapshot.get("sha256") != snapshot_sha256:
+                    raise RuntimeError("引用查询失败或源码快照不一致")
+                payload["references"] = refs.native_document
+                output.extend(reference_summary(refs, parsed.max_edges))
+                if parsed.full:
+                    output.append(
+                        json.dumps(refs.native_document, ensure_ascii=False, indent=2)
+                    )
+                diagnostics.extend(refs.diagnostics)
+                if refs.status != "COMPLETE":
+                    overall_status = "PARTIAL"
+            case (_, "class", _, _):
+                from .evidence_hierarchy import hierarchy_stack
+
+                current = [
+                    f"{target_name}  {target['source_path']}:{target_line}",
+                    *excerpt,
+                ]
+                stack, notes, runs, truncated = hierarchy_stack(
+                    repository, target, parsed, snapshot_sha256, current
+                )
+                payload["hierarchy"] = stack
+                if parsed.full:
+                    output.extend(stack)
+                else:
+                    output = stack
                 diagnostics.extend(notes)
                 provider_runs.extend(runs)
-                truncated |= cut
-                if notes or cut:
+                if notes or truncated:
                     overall_status = "PARTIAL"
-        elif not parsed.full:
-            from .evidence_summary import call_stack
-
-            output, notes, degrees, overall_status, truncated = call_stack(
-                repository, target, parsed, snapshot_sha256, overall_status, output
-            )
-            diagnostics.extend(notes)
-            output.insert(0, f"调用 Trace · {target_name}  {degrees}")
-        else:
-            section, found_diagnostics, found_provider_runs, status, truncated = (
-                _render_native_calls(
-                    repository, target, parsed, snapshot_sha256, overall_status
+            case (_, _, True, _):
+                payload["edges"], notes, runs, truncated = _native_json_edges(
+                    repository, target, parsed, snapshot_sha256
                 )
-            )
-            output.extend(section)
-            diagnostics.extend(found_diagnostics)
-            provider_runs.extend(found_provider_runs)
-            overall_status = status
+                diagnostics.extend(notes)
+                provider_runs.extend(runs)
+                overall_status = "PARTIAL" if notes or truncated else overall_status
+            case (_, _, _, False):
+                from .evidence_summary import call_stack
+
+                output, notes, degrees, overall_status, truncated = call_stack(
+                    repository, target, parsed, snapshot_sha256, overall_status, output
+                )
+                diagnostics.extend(notes)
+                output.insert(0, f"调用 Trace · {target_name}  {degrees}")
+            case _:
+                section, found_diagnostics, found_provider_runs, status, truncated = (
+                    _render_native_calls(
+                        repository, target, parsed, snapshot_sha256, overall_status
+                    )
+                )
+                output.extend(section)
+                diagnostics.extend(found_diagnostics)
+                provider_runs.extend(found_provider_runs)
+                overall_status = status
         operation, receipt, status = confirm_graph_snapshot(repository, declarations)
         provider_runs.append(
             {

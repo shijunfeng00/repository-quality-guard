@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -16,7 +17,16 @@ _MAX_FILES = 512
 
 
 def trace_identity(root: Path, snapshot: str, configuration: str) -> str:
-    """Bind native source, runtime and auxiliary resolver inputs to one generation."""
+    """Bind native source, runtime and auxiliary resolver inputs to one generation.
+
+    Args:
+        root: 源码仓库根目录。
+        snapshot: 原生快照的内容摘要。
+        configuration: 解析器配置身份。
+
+    Returns:
+        绑定快照、工具和辅助文件的缓存键。
+    """
     digest = hashlib.sha256()
     options = sorted((k, v) for k, v in os.environ.items() if k.startswith("BIFROST_"))
     digest.update(
@@ -52,9 +62,20 @@ def trace_identity(root: Path, snapshot: str, configuration: str) -> str:
 
 
 class TraceCache:
-    """Keep only fully published native responses. A miss always uses the provider."""
+    """为单个查询代次暂存原生响应。
+    只有会话结束时源码身份仍一致，才会发布暂存结果。
+    """
 
     def __init__(self, root: Path, identity: str):
+        """初始化独立于源码树的缓存目录。
+
+        Args:
+            root: 被查询的仓库根目录。
+            identity: 绑定本次快照的代次键。
+
+        Returns:
+            无返回值。缓存不可用时仍可执行查询。
+        """
         self.identity = identity
         self.pending = []
         self.pending_size = 0
@@ -67,10 +88,26 @@ class TraceCache:
             return
 
     def path(self, selector):
+        """定位当前代次中的查询文件。
+
+        Args:
+            selector: 可序列化的请求参数。
+
+        Returns:
+            缓存目录中由请求摘要命名的路径。
+        """
         key = json.dumps([self.identity, selector], sort_keys=True).encode()
         return self.directory / (hashlib.sha256(key).hexdigest() + ".json")
 
     def load(self, selector):
+        """读取并验证限额内的缓存响应。
+
+        Args:
+            selector: 需要匹配的查询参数。
+
+        Returns:
+            校验通过的原生文档，未命中或损坏时返回 None。
+        """
         if self.directory is None:
             return None
         path = self.path(selector)
@@ -87,7 +124,15 @@ class TraceCache:
         return None
 
     def stage(self, selector, document):
-        """Hold responses until the session verifies the final source identity."""
+        """Hold responses until the session verifies the final source identity.
+
+        Args:
+            selector: 查询参数。
+            document: 已验证的原生响应。
+
+        Returns:
+            无返回值。仅在容量允许时暂存。
+        """
         if self.directory is None:
             return
         path = self.path(selector)
@@ -99,16 +144,30 @@ class TraceCache:
             self.pending_size += len(payload) + 32
 
     def commit(self):
+        """按请求发布暂存结果并回收超限文件。
+
+        Returns:
+            无返回值。单个文件写入失败时允许下次重新查询。
+        """
         if not self.pending:
             return
         for path, payload in self.pending:
             self._write(path, payload)
         try:
             self.prune()
-        except OSError:
-            pass
+        except OSError as error:
+            logging.getLogger(__name__).warning("Graph 缓存回收失败 %s", error)
 
     def _write(self, path, payload):
+        """先写完整摘要和响应，再以原子替换发布缓存。
+
+        Args:
+            path: 最终缓存路径。
+            payload: 原生 JSON 文档字节。
+
+        Returns:
+            无返回值。
+        """
         try:
             pending = tempfile.NamedTemporaryFile(dir=self.directory, delete=False)
             try:
@@ -122,7 +181,11 @@ class TraceCache:
             return
 
     def prune(self):
-        """Bound total retained bytes and file count; concurrent eviction means a miss."""
+        """Bound total retained bytes and file count; concurrent eviction means a miss.
+
+        Returns:
+            无返回值。按修改时间优先保留最新文件。
+        """
         entries = []
         for path in self.directory.glob("*.json"):
             try:

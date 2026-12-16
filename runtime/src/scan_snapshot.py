@@ -549,11 +549,7 @@ def scan_target_cached(
     """
     target = cli.resolve_target(args)
     # 原生不可用时保留源码规则及 UNKNOWN 覆盖，但缺少模型身份不能复用完整快照。
-    if (
-        not target.git_enabled
-        or args.mode != "normal"
-        or not graph_available()
-    ):
+    if not target.git_enabled or args.mode != "normal" or not graph_available():
         report, revision = _run_worker(args, target)
         return target, report, report.interface_diff, revision, "BYPASS"
 

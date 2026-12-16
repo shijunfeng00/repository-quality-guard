@@ -219,7 +219,7 @@ def stack_section(direction, frames, depth, *, inheritance=False, full=False):
 
 def call_stack(repo, target, parsed, snapshot, status, current):
     """展示每一层到当前帧的完整路径和新加入的调用点。"""
-    from .evidence_lookup import _native_call_edges, _source_excerpt
+    from .evidence_lookup import native_call_edges, source_excerpt
 
     sections = {}
     degrees = {}
@@ -228,7 +228,7 @@ def call_stack(repo, target, parsed, snapshot, status, current):
     for direction in ("callers", "callees"):
         if parsed.direction not in ("both", direction):
             continue
-        edges, notes, _, cut = _native_call_edges(
+        edges, notes, _, cut = native_call_edges(
             repo, target, direction, parsed.depth, parsed.max_edges, snapshot
         )
         truncated |= cut
@@ -254,7 +254,7 @@ def call_stack(repo, target, parsed, snapshot, status, current):
                 f"{prefix}{level}  {' → '.join(item['chain'])}  {path}:{line}  [{record['proof']}]"
             ]
             if record.get("source_sha256"):
-                excerpt, verified = _source_excerpt(
+                excerpt, verified = source_excerpt(
                     repo,
                     path,
                     line,

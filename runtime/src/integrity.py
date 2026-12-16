@@ -21,7 +21,7 @@ _PROTECTED_ROOT_FILES = frozenset(
         "scripts/git_hook_install.py",
         "references/RULES.md",
         "references/TEST.md",
-        "references/develop_guide.md",
+        "references/DEVELOP_GUIDE.md",
         "runtime/deploy.py",
         "runtime/profile_build.py",
         "requirements.txt",

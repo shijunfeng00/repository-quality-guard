@@ -29,6 +29,8 @@
 
 ## 目录
 
+- [安装与验证](#安装与验证)
+
 - [一句话理解 Repository Quality Guard](#一句话理解-repository-quality-guard)
 - [支持语言](#支持语言)
 - [为什么需要 Repository Quality Guard？](#为什么需要-repository-quality-guard)
@@ -190,6 +192,56 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 ---
 
 # 快速开始
+
+## 安装与验证
+
+以下命令适用于 Linux、macOS 或 WSL2。准备 Git、Python 3.11+（含 venv 和 pip）、Node.js 18+、npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。首次安装需要联网。已有完整源码时，直接进入仓库根目录，从创建虚拟环境开始。
+
+```sh
+git clone https://github.com/shijunfeng00/repository-quality-guard.git
+cd repository-quality-guard
+python3 -m venv "$HOME/.venvs/rqg"
+. "$HOME/.venvs/rqg/bin/activate"
+```
+
+选择一种安装方式。两者都使用当前仓库的源码，npx 通过本地包启动安装器。
+
+**npx**
+
+```sh
+npx --yes --package=. rqg-bootstrap --source .
+```
+
+**Python**
+
+```sh
+python scripts/install_source.py
+```
+
+验证 Graph、测试框架和规则查询。启用 Agent 时，将本仓库的 [SKILL.md](SKILL.md) 注册到客户端支持的技能目录。
+
+```sh
+rqg-graph --help
+python -m rqgtest.run --help
+python scripts/quality_guard.py evidence --rule QG195
+```
+
+安装器现场构建 rqgtest wheel，拉取固定的 Bifrost 提交，裁剪、应用补丁并校验源码后编译 Graph。默认使用 Release + Thin LTO。兼容的已有工具会被复用。首次编译可能需要数十分钟。开发时用 `python scripts/install_source.py --debug-graph` 快速重建。
+
+可选 Fat LTO 需要更多内存。首次安装可用下方第一条命令。已有 Graph 时改用第二种方式，先取消旧路径覆盖再强制重建。
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=fat npx --yes --package=. rqg-bootstrap --source .
+```
+
+```sh
+unset RQG_GRAPH_CLI
+CARGO_PROFILE_RELEASE_LTO=fat python scripts/install_source.py --rebuild-graph
+```
+
+恢复默认配置时执行 `python scripts/install_source.py --rebuild-graph`。维护者可用 `python scripts/build_graph_incremental.py --help` 查看增量构建选项，发布流程见 [Graph 工作流](.github/workflows/graph-runtime.yml)。
+
+## 使用示例
 
 先告诉 Coding Agent：**“请为当前项目安装并启用 [Repository Quality Guard](https://github.com/shijunfeng00/repository-quality-guard) Skill，配置 Git 质量门禁。”** 安装完成后，直接提出开发或审计需求，Agent 会使用 RQG 检索已有能力、检查代码、修复问题、完善 `修改说明.md` 并执行最终验收。
 
@@ -462,28 +514,3 @@ Bootstrap 先核对调用者提供的可信 Manifest 摘要，再使用其中的
 和 `--profile NAME`。本地与远端资产参数不能混用。
 下载文件在成功或失败后均清理；已安装的二进制和原始构建记录一起封存在 `runtime/bin`，
 不复制测试数据、Bifrost 源码和构建缓存。npm 包仍保持 private，真实平台与 Release 验收完成后再发布。
-
-从项目根目录运行上述命令。源码包只带依赖锁。Python、Node 与语法库由安装流程准备。预编译资产需要匹配的平台文件、构建清单与可信摘要。源码构建见[构建说明](references/RUST-INCREMENTAL-BUILD.md)。
-
-## 从源码安装开发环境
-
-在仓库根目录使用已激活的 Python 3.11+ 虚拟环境，准备 pip、Node/npm、Rust 1.99.1、Cargo 和本机 C/C++ 构建工具。被审计项目无需提供编译数据库。只在可信的源码工作区运行。
-
-```sh
-python scripts/install_source.py
-rqg-graph --help
-python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --direction both
-python scripts/quality_guard.py evidence --repo /repo --symbol calculate_tax --references
-```
-
-脚本从 `runtime/rqgtest` 现场构建 wheel，从 `runtime/rqggraph` 构建 Graph。源码安装和本地 npx 安装新编译 Graph 时默认使用 Release + Thin LTO。已有兼容工具会被复用。替换旧 Debug 二进制时，先取消 `RQG_GRAPH_CLI` 覆盖，再执行 `python scripts/install_source.py --rebuild-graph`。开发时可执行 `python scripts/install_source.py --debug-graph` 强制快速重建。也可以从本仓库根目录运行以下命令。
-
-```sh
-npx --yes --package=. rqg-bootstrap --source .
-```
-
-在被审计项目根目录启动时，S 指向已解压的可信 RQG 主仓库绝对路径。激活独立虚拟环境。缺少 Graph 时，安装器通过 Git 从 GitHub 获取固定的 Bifrost 提交，在临时目录裁剪、应用补丁并校验源码，再调用 Cargo。首次安装需要联网和足够的临时磁盘空间。无需将 RQG 写入被审计项目。
-
-```sh
-npx --yes --package="$S" rqg-bootstrap --source "$S"
-```

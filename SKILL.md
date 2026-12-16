@@ -10,6 +10,12 @@ metadata:
 
 先查已有实现与影响范围，再验证行为，最后完成质量审计。命令从 Skill 根目录执行，示例中的 `/repo` 是目标项目，`BASE` 是双方约定的 Git 起点。
 
+## 首次使用
+
+从 `npx skills add` 安装后，在 Skill 根目录激活专用 Python 虚拟环境，首次使用时运行 `python scripts/install_source.py` 准备 rqgtest、依赖和 Graph。若无环境，在 Linux、macOS 或 WSL2 执行 `python3 -m venv "$HOME/.venvs/rqg"`，用 `. "$HOME/.venvs/rqg/bin/activate"` 激活。用户指定编译方式时在初始化命令后追加 `--build_type=thin-lto`、`--build_type=debug` 或 `--build_type=fat-lto`。已有 `installed/POLICY.json` 的完整部署直接使用其环境和封存策略。
+
+源码模式下，Audit 和 Verify 默认按目标项目目录名精确匹配内置 Profile，未匹配时使用通用策略。用户指定可信 Profile 时，两条命令都传入相同的 `--profile NAME` 或 `--profile /绝对路径/配置目录`。相对路径先按用户所在目录解析。
+
 ## 修改前
 
 读项目指令和[开发指南](references/DEVELOP_GUIDE.md)。明确目标、验收行为与允许修改的范围。已有项目先找能力所有者，沿真实调用点阅读相关源码。根据问题选择查询，不要求逐条执行。

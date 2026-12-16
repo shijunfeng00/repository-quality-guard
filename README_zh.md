@@ -201,7 +201,9 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-这条命令安装 Skill 文件。需要编译 Graph、安装锁定依赖或绑定项目 Profile 时，可直接选择下面的完整安装，两种入口任选其一。
+Skills CLI 负责复制技能。首次使用时，Agent 按 [SKILL.md](SKILL.md) 在虚拟环境中执行 `python scripts/install_source.py`。审计时按项目目录名匹配内置 Profile，未命中则使用通用策略。可告诉 Agent 使用哪种编译方式和哪个可信 Profile 目录。
+
+如需一次完成初始化并封存项目策略，请直接选择下方远程或本地完整安装。文中的 `--profile` 和 `--build_type` 属于 RQG 安装器，无法传给 `skills add`。
 
 ### 完整安装
 
@@ -226,9 +228,9 @@ python "$RQG/scripts/install_source.py"
 python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 ```
 
-**项目审计 Profile**。在 npx 命令或本地 deploy.py 命令末尾追加 `--profile qg-example-profile`（内置示例）或 `--profile ./my-profile`（含 profile.json 的可信目录，可含可执行扩展）。省略时按项目目录名精确匹配，未匹配则使用通用策略。部署会替换目标技能、封存所选策略，并在项目根目录缺少 AGENTS.md 时创建它。
+**项目审计 Profile**。在 rqg-bootstrap 命令或本地 deploy.py 命令末尾追加 `--profile qg-example-profile`（内置示例）或 `--profile ./my-profile`（含 profile.json 的可信目录，可含可执行扩展）。省略时按项目目录名精确匹配，未匹配则使用通用策略。部署会替换目标技能、封存所选策略，并在项目根目录缺少 AGENTS.md 时创建它。
 
-安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Fat LTO，首次编译可能需要数十分钟或更久。省略构建参数时会复用兼容的 Graph。在 npx 或 install_source.py 命令后显式指定 `--build_type=fat-lto`、`--build_type=thin-lto` 或 `--build_type=debug` 会强制重建。已有 `RQG_GRAPH_CLI` 覆盖时先取消它，确保后续使用新二进制。
+安装器构建 rqgtest wheel，拉取固定版本的 Bifrost、应用补丁并编译 Graph。默认 Release + Fat LTO，首次编译可能需要数十分钟或更久。省略构建参数时会复用兼容的 Graph。在 rqg-bootstrap 或 install_source.py 命令后显式指定 `--build_type=fat-lto`、`--build_type=thin-lto` 或 `--build_type=debug` 会强制重建。已有 `RQG_GRAPH_CLI` 覆盖时先取消它，确保后续使用新二进制。
 
 例如，同时选择项目审计策略和 Thin LTO。
 

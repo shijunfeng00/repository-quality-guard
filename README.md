@@ -201,7 +201,9 @@ Run this command in your project root with Git, Node.js and npm. Choose your cod
 npx skills add shijunfeng00/repository-quality-guard
 ```
 
-This installs the skill files. To build Graph, install pinned dependencies or bind a project Profile, use the full installer below directly. Choose one installation path.
+The Skills CLI copies the skill. On first use, the agent follows [SKILL.md](SKILL.md) to run `python scripts/install_source.py` in a virtual environment. Audits select a bundled Profile by matching the project directory name, falling back to generic policy. You can tell the agent which build type and trusted Profile directory to use.
+
+To initialize and seal a project policy in one workflow, choose the remote or local full installation below. Pass `--profile` and `--build_type` to the RQG installer. The Skills CLI does not forward these options.
 
 ### Full installation
 
@@ -226,9 +228,9 @@ python "$RQG/scripts/install_source.py"
 python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 ```
 
-**Project audit Profile**. Append `--profile qg-example-profile` (bundled example) or `--profile ./my-profile` (trusted directory with profile.json and optional executable extensions) to npx or deploy.py. By default, the project directory name selects an exact match, falling back to generic policy. Deployment replaces the skill, seals the selected policy and creates AGENTS.md at the project root if missing.
+**Project audit Profile**. Append `--profile qg-example-profile` (bundled example) or `--profile ./my-profile` (trusted directory with profile.json and optional executable extensions) to rqg-bootstrap or deploy.py. By default, the project directory name selects an exact match, falling back to generic policy. Deployment replaces the skill, seals the selected policy and creates AGENTS.md at the project root if missing.
 
-The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Fat LTO by default. The first build can take tens of minutes or longer. A compatible Graph is reused if no build option is supplied. Append `--build_type=fat-lto`, `--build_type=thin-lto` or `--build_type=debug` to npx or install_source.py to force a rebuild. Unset any `RQG_GRAPH_CLI` override first to use the new binary.
+The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost revision and builds Graph with Release + Fat LTO by default. The first build can take tens of minutes or longer. A compatible Graph is reused if no build option is supplied. Append `--build_type=fat-lto`, `--build_type=thin-lto` or `--build_type=debug` to rqg-bootstrap or install_source.py to force a rebuild. Unset any `RQG_GRAPH_CLI` override first to use the new binary.
 
 To select an audit Profile and Thin LTO together, run the following command.
 

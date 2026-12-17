@@ -85,7 +85,7 @@ Java、Go、Rust 和 C 的结构检查复用 [QG014、QG016 和 QG017](reference
 
 **API 目录**从 Graph 读取 Python、JavaScript、TypeScript、Java、Go、Rust、C 和 C++ 声明。`.h` 保留未确定的语言归属。CSS 选择器和自定义属性提供语法位置。HTML 按原生覆盖状态展示，缺少声明时仍须阅读源码。
 
-用 `rqg api search "订单计税" --terms "order tax" --limit 5 --json` 分别检索原句和附词。不传附词时，可根据当前仓库的注释和标识符自动扩词。Markdown 同行的中文说明和反引号标识符可作为别名。查看 `matched_fields` 和 `evidence` 核对命中来源。
+用 `rqg api search "订单计税" "order tax" --limit 5 --json` 一次传入多条查询，共享索引并融合排名。仅传一条时，可根据当前仓库的注释和标识符自动扩词。Markdown 同行的中文说明和反引号标识符可作为别名。查看 `matched_fields` 和 `evidence` 核对命中来源。
 
 即使一个仓库同时包含多种语言，RQG 仍然可以统一管理本次修改范围、`修改说明.md`、项目定制规则和最终 Git 交付门禁。需要的语法分析器缺失时，RQG 不会悄悄降级后假装“检查通过”。
 
@@ -220,7 +220,7 @@ RQG 不是再增加一个“让 AI 审核 AI”的 Agent，而是把工作拆成
 
 ```sh
 rqg --help
-rqg api search "price" --terms tax --limit 5 --json
+rqg api search "订单金额" "order amount" --limit 5 --json
 rqg graph show --file src/order.py --line 42
 rqg graph show --symbol price --references
 rqg graph path --symbol order --to price

@@ -18,7 +18,7 @@ metadata:
 
 ```sh
 rqg --help
-rqg api search "订单金额" --terms "order amount" --limit 5 --json
+rqg api search "订单金额" "order amount" --limit 5 --json
 rqg graph show --file src/order.py --line 42
 rqg graph show --symbol price --references
 rqg graph path --symbol order --to price

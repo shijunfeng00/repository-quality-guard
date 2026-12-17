@@ -14,17 +14,18 @@ from pathlib import Path
 from .config import private_cache_directory
 
 
-def index_path(root: Path, output: Path) -> Path:
+def index_path(root: Path, output: Path, tokenizer: str) -> Path:
     """Locate private postings for one checkout and catalog export.
 
     Args:
         root: Repository supplying declarations.
         output: Directory containing the exported catalog.
+        tokenizer: Token pattern shared by document indexing and query lookup.
 
     Returns:
         Database path keyed by both canonical locations.
     """
-    key = json.dumps([str(root.resolve()), str(output.resolve())]).encode()
+    key = json.dumps([str(root.resolve()), str(output.resolve()), tokenizer]).encode()
     return private_cache_directory("api-bm25") / (
         hashlib.sha256(key).hexdigest() + ".sqlite"
     )

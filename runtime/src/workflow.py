@@ -82,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     search = subparsers.add_parser("doc-search", help="BM25 检索已有接口能力。")
     _common_target_options(search)
-    search.add_argument("query", help="自然语言、符号或类型能力描述。")
+    search.add_argument("query", nargs="+", help="自然语言、符号或类型能力描述。")
     search.add_argument("--terms", default="")
     for query in (generate, search):
         query.add_argument("--json", action="store_true")
@@ -318,27 +318,29 @@ def _run_doc_generate(options: argparse.Namespace) -> int:
 
 def _run_doc_search(options: argparse.Namespace) -> int:
     """执行自动增量保鲜后的 BM25 TopK 能力检索。"""
-    if not options.query.strip():
+    if any(not text.strip() for text in options.query):
         raise ValueError("请输入非空查询")
     if options.limit <= 0:
         raise ValueError("--limit 必须大于 0")
     target = _doc_target(options)
     with redirect_stdout(sys.stderr):
         config, profile = legacy_cli.api_catalog_context(target, options.profile)
+    primary, *others = options.query
+    if options.terms.strip():
+        others.append(options.terms)
     output = search_output(target.root, options.output)
     hits, metrics = search_api_catalog(
         target.root,
         output,
         config,
-        options.query,
-        terms=options.terms,
+        primary,
+        terms=tuple(others),
         limit=options.limit,
         changed_paths=_changed_paths(options.files),
     )
-    hits = apply_search_strategy(
-        profile, options.query, hits, target.root, options.limit
-    )
-    _append_search_ledger(output, options.query, hits, metrics)
+    hits = apply_search_strategy(profile, primary, hits, target.root, options.limit)
+    metrics["queries"] = [primary, *others]
+    _append_search_ledger(output, primary, hits, metrics)
     if options.json:
         _write_cli_line(
             json.dumps(
@@ -367,7 +369,7 @@ def _run_doc_search(options: argparse.Namespace) -> int:
         )
     if not hits:
         _write_cli_line(
-            "未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。可用用户语言描述需求，通过 --terms 补充英文关键词，或直接搜符号原名。"
+            "未召回候选；不得据此认定能力不存在，必须继续直接阅读源码。可用用户语言描述需求，追加英文查询作为第二个参数，或直接搜符号原名。"
         )
     else:
         _write_cli_line(

@@ -71,7 +71,7 @@ _FIELD_WEIGHTS = {
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _CJK_WHOLE_TOKEN_MAX = 4
 _CJK_TRIGRAM_MIN = 3
-_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]*|\d+(?:\.\d+)?|[\u4e00-\u9fff]+")
+_WORD = re.compile(r"[\u4e00-\u9fff]+|\d+(?:\.\d+)?|[^\W\d_](?:(?![\u4e00-\u9fff])\w)*")
 
 
 @dataclass(slots=True, frozen=True)
@@ -330,9 +330,11 @@ def _catalog_input_state(
         paths = tuple(
             sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
         )
-    signatures = hashlib.sha256(
-        json.dumps(asdict(config), sort_keys=True).encode("utf-8")
-    )
+    # Direct callers leave the default policy origin empty. CLI labels it generic.
+    policy = asdict(config)
+    if policy["profile_source"] == "":
+        policy["profile_source"] = "generic"
+    signatures = hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8"))
     signatures.update(json.dumps([_FIELD_WEIGHTS, sorted(_CATALOG_LANGUAGES)]).encode())
     documents = {}
     files = {}
@@ -922,7 +924,7 @@ def _extract_api_records(
 
 
 def _tokenize(text: str) -> list[str]:
-    """生成适合代码能力 BM25 的英文标识符与中文 n-gram 词项。"""
+    """生成适合代码能力 BM25 的Unicode 单词、驼峰标识符与中文 n-gram 词项。"""
     tokens: list[str] = []
     for match in _WORD.finditer(text):
         token = match.group(0)
@@ -1059,7 +1061,7 @@ class _ApiBm25Index:
         Returns:
             Updated search index ready for immediate ranking.
         """
-        path = storage.index_path(root, output)
+        path = storage.index_path(root, output, _WORD.pattern)
         try:
             payload = storage.prior_index(path, _FIELD_WEIGHTS, _ApiRecord)
             index = cls(records, payload)
@@ -1226,14 +1228,14 @@ class _ApiBm25Index:
         )
 
     def search(
-        self, query: str, limit: int = 10, *, terms: str = ""
+        self, query: str, limit: int = 10, *, terms: str | tuple[str, ...] = ""
     ) -> list[_ApiSearchHit]:
         """Fuse independent retrieval routes while preserving match provenance.
 
         Args:
             query: Original nonempty query used for exact-name priority.
             limit: Maximum number of declarations to return.
-            terms: Optional manual hints in place of automatic expansion.
+            terms: Additional independent queries, or a single legacy hint.
 
         Returns:
             Ranked declarations with matched fields and evidence locations.
@@ -1241,27 +1243,42 @@ class _ApiBm25Index:
         if not query.strip() or limit <= 0:
             raise ValueError("API 检索 query 不能为空且 limit 必须为正")
         original = Counter(_tokenize(query))
-        supplied = dict.fromkeys(_tokenize(terms), 1)
-        direct = self._rank(original)
+        extra = (terms,) if isinstance(terms, str) else terms
+        queries = (query, *extra)
+        names = {text.strip() for text in queries if text.strip()}
 
         def exact_match(i):
-            """Identify exact declarations before the route cutoff.
+            """Recognize a complete declaration name in any requested language.
 
             Args:
-                i: Candidate ID from the original query.
+                i: Candidate ID in the shared index snapshot.
 
             Returns:
-                Whether the display name, qualified name or leaf matches exactly.
+                True for an exact symbol, qualified name or leaf name.
             """
             record = self.records[i]
             name = _qualified(record)
-            return query.strip() in (record.symbol, name, name.rsplit(".", 1)[-1])
+            return not names.isdisjoint((record.symbol, name, name.rsplit(".", 1)[-1]))
 
-        direct.sort(key=lambda i: not exact_match(i))
-        routes = [("query", direct, original)]
-        if supplied and supplied.keys() != original.keys():
-            routes.append(("terms", self._rank(supplied), supplied))
-        related = {} if supplied else self._related(original)
+        routes = []
+        seen = set()
+        for position, text in enumerate(queries):
+            tokens = original if position == 0 else dict.fromkeys(_tokenize(text), 1)
+            key = frozenset(tokens)
+            if not tokens or key in seen:
+                continue
+            seen.add(key)
+            ranked = self._rank(tokens)
+            ranked.sort(key=lambda i: not exact_match(i))
+            label = (
+                "query"
+                if not routes
+                else "terms"
+                if len(routes) == 1
+                else f"query{len(routes) + 1}"
+            )
+            routes.append((label, ranked, tokens))
+        related = self._related(original) if len(routes) == 1 else {}
         if related:
             expanded = dict.fromkeys(
                 (
@@ -1686,7 +1703,7 @@ def search_api_catalog(
     limit: int = 10,
     changed_paths: tuple[str, ...] | None = None,
     *,
-    terms: str = "",
+    terms: str | tuple[str, ...] = "",
 ) -> tuple[list[_ApiSearchHit], dict[str, float | bool | int | str]]:
     """使用自动保持新鲜的接口目录执行 BM25 候选召回。
 
@@ -1696,7 +1713,7 @@ def search_api_catalog(
         config: 已应用项目 profile 的质量守卫配置。
         query: 描述待复用能力的自然语言、符号名或类型词查询。
         limit: 最多返回的候选接口数量。
-        terms: 可选的独立检索附词。
+        terms: 一个附加查询或多个独立的查询文本。
         changed_paths: 可选仓库相对受支持语言文件；提供时刷新这些文件后再检索。
 
     Returns:
@@ -1710,7 +1727,9 @@ def search_api_catalog(
     result = None
     if not changed_paths:
         try:
-            with closing(storage.open_index(storage.index_path(root, output))) as db:
+            with closing(
+                storage.open_index(storage.index_path(root, output, _WORD.pattern))
+            ) as db:
                 metadata = json.loads(db.execute("SELECT body FROM meta").fetchone()[0])
                 if metadata["identity"] == [
                     digest,

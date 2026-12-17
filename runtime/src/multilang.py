@@ -275,8 +275,8 @@ def _script_usage(
             # calls inside them still count as observed uses of their targets.
             if not definition["name"].startswith("<anonymous@"):
                 definitions.append((script, definition))
-            for call in definition.get("callsites", ()):
-                target = call.get("target")
+            for call in definition["callsites"]:
+                target = call["target"]
                 if target is not None:
                     usage[(target["path"], target["line"], target["column"])] += 1
     return definitions, usage
@@ -2211,7 +2211,7 @@ def _multilang_findings_prepared(
             "snapshots": [
                 {
                     "label": snapshot.label,
-                    "projects": work.get("projects", []),
+                    "projects": work["projects"],
                     "evaluated_buckets": index.evaluated_buckets,
                 }
                 for snapshot, work, index in zip(

@@ -1005,10 +1005,8 @@ class ParentCapabilityReplacementRule(CoreQualityRule[ParentReplacementContext])
         parent_after = target.classes.get(edge.parent)
         if child_after is None:
             return []
-        parent_method = parent_before.methods.get(edge.method)
-        if parent_method is None or (
-            parent_after is not None and edge.method in parent_after.methods
-        ):
+        parent_method = parent_before.methods[edge.method]
+        if parent_after is not None and edge.method in parent_after.methods:
             return []
         new_methods = [
             method

@@ -71,10 +71,8 @@ class DelegationRuleContext:
             "incoming_overrides": self.usage["incoming_overrides"],
             "outgoing_overrides": self.usage["outgoing_overrides"],
             "polymorphic_root_slot": self.usage["polymorphic_root_slot"],
-            "graph_replacement_candidate": self.usage.get(
-                "graph_replacement_candidate", False
-            ),
-            "graph_target": self.usage.get("graph_target"),
+            "graph_replacement_candidate": self.usage["graph_replacement_candidate"],
+            "graph_target": self.usage["graph_target"],
         }
 
 

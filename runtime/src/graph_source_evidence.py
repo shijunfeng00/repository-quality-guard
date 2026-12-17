@@ -347,7 +347,7 @@ def link_java_semantic_source(
     digest_by_path = dict(observed["sources"])
     symbol_ids: dict[str, str] = {}
     for item in (*observed["types"], *observed["methods"]):
-        name = str(item.get("symbol", item.get("name", "")))
+        name = str(item["symbol"] if "symbol" in item else item["name"])
         path = str(item["path"])
         digest = digest_by_path[path]
         identity = hashlib.sha256(
@@ -446,7 +446,7 @@ def link_go_semantic_source(
                 "go:type"
                 if item in observed["types"]
                 else "go:method"
-                if item.get("kind") == "method"
+                if item["kind"] == "method"
                 else "go:function"
             ),
             path=path,

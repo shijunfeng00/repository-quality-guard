@@ -70,7 +70,11 @@ class NativeScalarOrigins:
         for part in (
             unit.expressions if unit.expressions is not None else ast.walk(unit.tree)
         ):
-            if isinstance(part, ast.expr) and hasattr(part, "end_lineno"):
+            if (
+                isinstance(part, ast.expr)
+                and part.end_lineno is not None
+                and part.end_col_offset is not None
+            ):
                 expressions[
                     (
                         offsets[part.lineno - 1] + part.col_offset,

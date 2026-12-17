@@ -407,6 +407,9 @@ def attach_local_producer_evidence(
     from .source_call_contracts import source_parameter_bindings
     from .typed_guard_flow import presence_witnesses
 
+    from .mapping_returns import classify_returns
+
+    findings = list(classify_returns(findings, graph))
     selected = {
         row.path
         for row in findings

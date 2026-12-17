@@ -23,10 +23,13 @@ def main() -> int:
         policy_path = installed / "POLICY.json"
         try:
             policy = json.loads(policy_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+            profile_name = policy["profile_name"]
+            if not isinstance(profile_name, str):
+                raise ValueError("profile_name must be a string")
+        except (OSError, ValueError, KeyError, TypeError) as error:
             print(f"pre-push author: invalid installed Profile selection: {error}", file=sys.stderr)
             return 2
-        if not policy.get("profile_name"):
+        if not profile_name:
             return 0  # Generic RQG has no project-specific author constraint.
         profile_path = installed / "profile/profile.json"
     try:

@@ -554,7 +554,7 @@ def _evaluate_typed_consumer_facts(
                     and isinstance(node.ctx, (ast.Store, ast.Del))
                 }
                 for name in modified:
-                    params.pop(name, None)
+                    del params[name]
             if not params:
                 continue
             names = set(params)

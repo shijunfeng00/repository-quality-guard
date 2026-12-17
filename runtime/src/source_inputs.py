@@ -213,7 +213,7 @@ def mapping_import_demand(tree: ast.Module) -> bool:
             continue
         expression: ast.AST = node
         members = []
-        while isinstance(parents.get(expression), ast.Attribute):
+        while isinstance(parents[expression], ast.Attribute):
             expression = parents[expression]
             members.append(expression.attr)
         # 裸模块可以被转交、反射或重新赋予别名；未知形状仍请求原证明。

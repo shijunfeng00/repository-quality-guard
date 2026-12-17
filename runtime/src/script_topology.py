@@ -149,24 +149,23 @@ def script_topology(scripts: list[dict[str, Any]]) -> RepositoryTopology:
                 evidence=provider_evidence(
                     script,
                     definition["line"],
-                    definition.get("column", 1),
+                    definition["column"],
                     EvidenceCapability.SOURCE_BOUND_MAY,
                 ),
             )
-            if "column" in definition:
-                position = (script["path"], definition["line"], definition["column"])
-                if position in locations:
-                    raise ValueError(
-                        f"duplicate authored script source location: {position}"
-                    )
-                locations[position] = symbol_id
+            position = (script["path"], definition["line"], definition["column"])
+            if position in locations:
+                raise ValueError(
+                    f"duplicate authored script source location: {position}"
+                )
+            locations[position] = symbol_id
             definition_rows.append((script, definition, symbol_id))
             if "type_capability" in definition:
                 type_capability = EvidenceCapability(definition["type_capability"])
                 signature_evidence = provider_evidence(
                     script,
                     definition["line"],
-                    definition.get("column", 1),
+                    definition["column"],
                     type_capability,
                     definition["type_unknown_reason"],
                 )
@@ -190,7 +189,7 @@ def script_topology(scripts: list[dict[str, Any]]) -> RepositoryTopology:
     edges: list[UsageEdge] = []
     unresolved: list[UnresolvedCallFact] = []
     for script, definition, source_id in definition_rows:
-        for reference in definition.get("callback_references", ()):
+        for reference in definition["callback_references"]:
             target = reference["target"]
             point = (
                 (target["path"], target["line"], target["column"])
@@ -245,8 +244,8 @@ def script_topology(scripts: list[dict[str, Any]]) -> RepositoryTopology:
         # A TypeScript symbol resolution locates a real authored declaration,
         # never an identifier with coincidentally equal spelling. Its target
         # is MAY dispatch because runtime method/variable rebinding is open.
-        for call in definition.get("callsites", ()):
-            target = call.get("target")
+        for call in definition["callsites"]:
+            target = call["target"]
             point = (
                 (target["path"], target["line"], target["column"])
                 if target is not None
@@ -263,7 +262,7 @@ def script_topology(scripts: list[dict[str, Any]]) -> RepositoryTopology:
                         path=Path(script["path"]),
                         line=call["line"],
                         column=call["column"] + 1,
-                        callee_expression=call.get("callee", ""),
+                        callee_expression=call["callee"],
                         reason=reason,
                         evidence=provider_evidence(
                             script,

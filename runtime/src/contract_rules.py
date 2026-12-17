@@ -372,7 +372,7 @@ class ProvenTypeMismatchRule(CoreQualityRule[TypeProbeRuleContext]):
         ):
             return []
         disjoint = relation == "disjoint_builtin"
-        parent = parent_nodes(facts.tree).get(item)
+        parent = parent_nodes(facts.tree)[item]
         if (
             not disjoint
             and isinstance(parent, ast.IfExp)

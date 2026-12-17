@@ -188,7 +188,7 @@ def reflection_member_contracts(
                 active_fields = {
                     name: typ
                     for name, typ in known.items()
-                    if name in members.get(class_id, {})
+                    if name in members[class_id]
                     and members[class_id][name][0] < call.lineno
                 }
             resolved = receiver_class(
@@ -204,7 +204,7 @@ def reflection_member_contracts(
                 and expression.value.id == receiver
                 and declared.get(expression.attr) != resolved
             ):
-                origin = members.get(class_id, {}).get(expression.attr)
+                origin = members[class_id].get(expression.attr)
                 if origin is not None:
                     origin_parameter = origin[1]
                     observed_injection = (
@@ -229,7 +229,7 @@ def reflection_member_contracts(
                     continue
             if resolved not in classes:
                 continue
-            field = members.get(resolved, {}).get(selector)
+            field = members[resolved].get(selector)
             method_id = graph.resolve_authored_method(resolved, selector)
             if (
                 field is not None

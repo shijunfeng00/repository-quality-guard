@@ -493,16 +493,16 @@ def _change_notes(change: InterfaceChange) -> list[str]:
     notes: list[str] = []
     parameters = change.details.get("parameters")
     if isinstance(parameters, dict):
-        added = _parameter_names(parameters.get("added", []))
-        removed = _parameter_names(parameters.get("removed", []))
-        modified = [str(item["name"]) for item in parameters.get("modified", [])]
+        added = _parameter_names(parameters["added"])
+        removed = _parameter_names(parameters["removed"])
+        modified = [str(item["name"]) for item in parameters["modified"]]
         if added:
             notes.append("新增参数: " + ", ".join(added))
         if removed:
             notes.append("删除参数: " + ", ".join(removed))
         if modified:
             notes.append("修改参数: " + ", ".join(modified))
-        if parameters.get("order_changed"):
+        if parameters["order_changed"]:
             notes.append("参数顺序变化")
     for field_name, label in (
         ("return_type", "返回类型"),
@@ -516,7 +516,7 @@ def _change_notes(change: InterfaceChange) -> list[str]:
     ):
         field = change.details.get(field_name)
         if isinstance(field, dict):
-            notes.append(f"{label}: {field.get('before')!r} -> {field.get('after')!r}")
+            notes.append(f"{label}: {field['before']!r} -> {field['after']!r}")
     return notes or ["接口声明变化"]
 
 

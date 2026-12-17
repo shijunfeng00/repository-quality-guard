@@ -321,7 +321,7 @@ def side_effect_facts(
             contract = _contract_for_call(api_id, call)
             if contract is not None:
                 if contract.requires_await:
-                    parent = parents.get(call)
+                    parent = parents[call]
                     if isinstance(parent, ast.Expr) and parent.value is call:
                         # Calling an async API only creates a coroutine. A discarded
                         # coroutine never enters the API operation.

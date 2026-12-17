@@ -200,10 +200,34 @@ class MappingGetSemantics:
             if not self.owner.function_node_stack:
                 return None
             function = self.owner.function_node_stack[-1]
-            parent = self._parent_index().get(node)
+            parent = self._parent_index()[node]
             if not isinstance(parent, ast.Return) or parent not in function.body:
                 return None
             index = function.body.index(parent)
+            if (
+                index
+                and parent.value is node
+                and isinstance(node.args[1], ast.Constant)
+            ):
+                previous = function.body[index - 1]
+                annotation = self._formal_annotation(receiver.id)
+                if (
+                    isinstance(previous, ast.Assign)
+                    and len(previous.targets) == 1
+                    and isinstance(annotation, ast.Name)
+                    and annotation.id == "dict"
+                    and not self.rebound_formal_receiver(receiver.id)
+                    and self.local_get_owner(receiver.id) == "mapping"
+                ):
+                    item = previous.targets[0]
+                    if (
+                        isinstance(item, ast.Subscript)
+                        and isinstance(item.value, ast.Name)
+                        and item.value.id == receiver.id
+                        and isinstance(item.slice, ast.Constant)
+                        and item.slice.value == selector
+                    ):
+                        return f"field_write:{receiver.id}:{previous.lineno}"
             if not index or self._local_index(function)[0][receiver.id] != 1:
                 return None
             prior = function.body[index - 1]
@@ -220,7 +244,7 @@ class MappingGetSemantics:
         ):
             return None
         parents = self._parent_index()
-        scope = parents.get(node)
+        scope = parents[node]
         while scope is not None:
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 args = scope.args

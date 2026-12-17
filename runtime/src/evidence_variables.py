@@ -717,9 +717,11 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
         )
     from .evidence_lookup import confirm_graph_snapshot
 
+    if path.endswith(".py") and document["bindings"]:
+        document["mapping_returns"] = _mapping_returns(repository, raw, document)
     confirm_graph_snapshot(repository, declarations)
     document["open_reasons"] = sorted(set(reasons))
-    if getattr(parsed, "json", False):
+    if parsed.json:
         return json.dumps(
             document, ensure_ascii=False
         ) + "\n", 2 if result.query_failed else 0
@@ -745,3 +747,92 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
         "```",
     ]
     return "\n".join(output) + "\n", 2 if result.query_failed else 0
+
+
+def _mapping_returns(repository, raw, document):
+    """Join exact native assignment and return ranges without new Graph queries."""
+    from .mapping_returns import return_shape
+
+    outgoing = document["indexed_calls"].get("outgoing")
+    if not outgoing or outgoing["query_failed"] or len(document["bindings"]) != 1:
+        return []
+    starts = {
+        event["source_range"]["start_byte"]
+        for event in document["bindings"][0]["events"]
+        if event["event_class"] == "establish"
+    }
+    if not starts or not outgoing["return_sources"]:
+        return []
+    offsets = _line_offsets(raw)
+
+    def bounds(node):
+        """Convert UTF-8 AST coordinates to half-open native byte ranges.
+
+        Args:
+            node: Caller expression or assignment target in the parsed source.
+
+        Returns:
+            Start and exclusive end offsets used to match the native event.
+        """
+        return (
+            offsets[node.lineno - 1] + node.col_offset,
+            offsets[node.end_lineno - 1] + node.end_col_offset,
+        )
+
+    assigned = set()
+    for node in ast.walk(ast.parse(raw)):
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.value, ast.Call)
+        ):
+            target = node.targets[0]
+            if (
+                isinstance(target, ast.Name)
+                and bounds(target)[0] in starts
+                and target.id == document["variable"]
+            ):
+                assigned.add(bounds(node.value))
+    paths = {}
+    results = []
+    seen = set()
+    for edge in outgoing["return_sources"]:
+        call = _span(edge["call_range"])
+        if (
+            call not in assigned
+            or not edge["snapshot_match"]
+            or edge["dispatch_open"]
+            or edge["port"] != "normal_return"
+        ):
+            continue
+        path = edge["callee_path"]
+        key = (call, edge["relation_callee_id"])
+        if key in seen or not path.endswith(".py"):
+            continue
+        seen.add(key)
+        if path not in paths:
+            file = (repository / path).resolve()
+            if not file.is_relative_to(repository.resolve()):
+                continue
+            content = file.read_bytes()
+            if hashlib.sha256(content).hexdigest() != edge["callee_sha256"]:
+                raise RuntimeError("变量查询期间生产者源码发生变化")
+            paths[path] = ast.parse(content)
+        for decl in paths[path].body:
+            if (
+                isinstance(decl, ast.FunctionDef)
+                and decl.name == edge["callee_declaration_segments"][-1]
+                and decl.lineno <= edge["return_range"]["start_line"] <= decl.end_lineno
+            ):
+                shape = return_shape(decl)
+                if shape is not None:
+                    results.append(
+                        {
+                            **shape,
+                            "path": path,
+                            "producer": decl.name,
+                            "call_line": edge["call_range"]["start_line"],
+                            "source_sha256": edge["callee_sha256"],
+                        }
+                    )
+    return results

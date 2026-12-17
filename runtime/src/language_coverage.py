@@ -271,7 +271,7 @@ def _observed_script_paths(
         and str(row.get("path")) in target.language_units
         and row["language"] == target.language_units[str(row["path"])].language
         and script_fact_identity(row, target.language_units[str(row["path"])].source)
-        and not row.get("diagnostics")
+        and not row["diagnostics"]
     }
 
 

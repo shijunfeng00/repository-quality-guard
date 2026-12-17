@@ -85,14 +85,14 @@ def path_summary(result):
     ]
     for step in result["witness"]:
         rows.append(
-            f"{step['source_symbol']} → {step['target_symbol']}  {step['source_path']}:{step['source_range']['start_line']}  [路径边 {step['certainty']} · 调用点 {step.get('proof', 'UNKNOWN')}]"
+            f"{step['source_symbol']} → {step['target_symbol']}  {step['source_path']}:{step['source_range']['start_line']}  [路径边 {step['certainty']} · 调用点 {step['proof']}]"
         )
     for boundary in result["frontiers"]:
         if boundary.get("termination") == "budget_exhausted":
             rows.append(
                 f"搜索中止 · {boundary['reason']} · {boundary['file']} · 剩余 {boundary['remaining']}"
             )
-        elif boundary.get("reason") in ("edge_budget", "depth_budget"):
+        elif boundary["reason"] in ("edge_budget", "depth_budget"):
             rows.append(f"搜索中止 · {boundary['reason']}")
     if not result["witness"]:
         rows.append("当前没有路径见证")
@@ -130,7 +130,7 @@ def variable_summary(repo, document, limit):
         包含变量绑定、读写和上下游关系的摘要文本。
     """
     name = document["variable"]
-    source = (document.get("target") or {}).get("source", {})
+    source = (document["target"] or {}).get("source", {})
     owner = ".".join(source.get("declaration_segments", [])[1:])
     rows = [
         f"{owner} · {name} · {document['flow_status']} · OPEN_WORLD",
@@ -149,6 +149,12 @@ def variable_summary(repo, document, limit):
             )
     if not document["bindings"]:
         rows.append("没有可确认的绑定，使用 --full 检查覆盖范围")
+    for item in document.get("mapping_returns", ())[:limit]:
+        required = ", ".join(item["required"][:limit]) or "∅"
+        optional = ", ".join(item["optional"][:limit]) or "∅"
+        rows.append(
+            f"  L{item['call_line']} ← {item['path']} · {item['producer']}() 返回时必有 [{required}] · 可选 [{optional}]"
+        )
     traces = document.get("parameter_trace", {})
     if any(traces.values()):
         bands = {}

@@ -1243,7 +1243,7 @@ def _certified_direct_receiver_accesses(
                 ):
                     receiver = parameters[0].arg
                     _, _, _, _, writes = function_scope_facts(method_node)
-                    if writes.get(receiver) == 1:
+                    if writes[receiver] == 1:
                         safe_receiver = receiver
             safe_methods[key] = safe_receiver
         receiver = safe_methods[key]

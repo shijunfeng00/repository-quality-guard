@@ -175,8 +175,7 @@ def _scope_bindings(
     if isinstance(
         scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     ):
-        body = getattr(scope, "body", ())
-        for statement in body:
+        for statement in scope.body:
             scan_declarations(statement)
 
     def bind(

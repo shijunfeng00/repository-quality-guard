@@ -204,7 +204,7 @@ python scripts/quality_guard.py evidence --rule QG033
 | `QG023` | 捕获 AttributeError、KeyError 或 TypeError 后以默认结果掩盖契约错误。返回相同格式、却用未经转换的原值替代失败的数值转换时，提示审阅合法降级边界。 | 恢复精确异常/错误合同，非法内部输入应暴露 | 不可捕获 KeyError/TypeError 后返回空值伪装成功 |
 | `QG024` | 使用 `contextlib.suppress()` 完全隐藏异常。 | 让异常可观察或在合法忽略路径记明边界与证据 | 不可用 `suppress` 掩盖内部错误 |
 | `QG025` | 映射 `pop(key, default)` 的缺失处理候选；复用声明的 requiredness 与同接收者 Guard；明确可缺清理保留原语义，其余候选以 Warning/Info 和 SEM 记录默认值及删除后的消费者义务，不经 QG179 放大为确定 Critical。已证必需字段违约仍由对应合同规则阻断。 | 必需字段移除时使用正式存在性合同；合法缺失显式分支 | 不可继续 `pop(key, default)` 默默吞缺失 |
-| `QG026` | 接收者类型无法确认的 `.get()` 候选，需要核对是否为内部映射契约。 | 先识别调用者和 Mapping owner，能确定必需契约才归入 QG003 | 不可把未知类型一律判成错误或安全 |
+| `QG026` | 接收者或键契约未闭合的 `.get()` 需要审阅。确定的 Python 字典生产者按全部正常出口取字段交集，必有键的冗余默认值归 QG004，部分出口缺失的键允许兜底。 | 先识别调用者和 Mapping owner，核实返回分支、写入、别名和失效路径 | 不可把未知类型一律判成错误或安全 |
 | `QG027` | 单个生产类、函数或方法缺少 docstring；按 ERROR 修复，测试代码独立审计。**已证明的 Python `@abstractmethod` 覆写且父方法 docstring 完整、签名契约相符时，子类方法可不重复写 docstring**，其缺失不产生 QG027，也不计入文档覆盖率分母；子类主动写了不完整文档仍受 QG028–030 约束。多继承必须确认实际领先的父方法，不得凭同名、模糊继承或外部未知父类猜测。property/cached_property/setter/deleter 由接口审查账本逐项说明，不重复生成本规则。 | 给生产定义补上解释职责的 docstring，认证继承例外不重复 | 不可填无信息模板或要求测试代码机械补充 |
 | `QG028` | 公开接口 docstring 过短；生产代码单项按 Error 处理。property 类接口由 QG180 的必要性与同步字段审查，不强制机械扩写 Args/Returns。 | 让公开 API 文档准确陈述作用及必要边界 | 不可机械加废话凑字符或强迫 property 增加 Args |
 | `QG029` | 公开接口 `Args:` 未覆盖全部非 `self/cls` 参数；生产代码单项按 Error 处理。 | 准确列出公开 API 的实际参数语义 | 不可写与签名不符或遗漏的 Args |

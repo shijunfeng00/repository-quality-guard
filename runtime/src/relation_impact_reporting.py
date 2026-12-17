@@ -574,8 +574,8 @@ def attach_failure_consumer_evidence(
                 if kind is not UsageKind.DIRECT_CALL:
                     continue
                 caller_node = graph.nodes[caller]
-                caller_unit = units.get(caller_node.path)
-                if caller_unit is None or caller_unit.tree is None:
+                caller_unit = units[caller_node.path]
+                if caller_unit.tree is None:
                     continue
                 caller_parents = parent_nodes(caller_unit.tree)
                 call = caller_parents.get(expression)

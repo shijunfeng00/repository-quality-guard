@@ -43,7 +43,7 @@ python .agents/skills/repository-quality-guard/scripts/quality_guard.py graph st
 | 这一行属于哪个声明，上下游是谁？ | `rqg graph show --file src/order.py --line 42` |
 | 哪些地方引用了这个声明？ | `rqg graph show --symbol refund --references` |
 | 从退款到计价是否存在调用路径？ | `rqg graph path --symbol refund --to price` |
-| 金额来自哪个绑定？ | `rqg graph variable --symbol refund --variable amount` |
+| 金额来自哪个绑定？返回字典有哪些必有和可选键？ | `rqg graph variable --symbol refund --variable amount` |
 | 参数受哪些契约约束？ | `rqg graph contract --symbol refund --json` |
 
 检索无结果时试用符号原名、用户语言和英文关键词，再读源码。检索默认在项目外刷新索引，显式导出用 `rqg api build --output DIR`，检索时传相同的 `--output DIR`。

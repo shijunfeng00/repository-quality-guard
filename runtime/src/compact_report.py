@@ -353,7 +353,7 @@ def _report_digest(
             "files": {
                 path: row
                 for path, row in view.get("files", {}).items()
-                if row.get("sha256") or row.get("git_object")
+                if row["sha256"] or row["git_object"]
             },
         }
         for view in views
@@ -1165,7 +1165,7 @@ def _append_semantic_and_questions(
         )
         delta_rows.append(
             f"| {item.item_id} | `{finding.code}` | `{finding.severity.upper()}` | `{finding.evidence['semantic_review_kind']}` | "
-            f"`{finding.evidence.get('semantic_review_question', '')}` | `{escape(finding.path)}:{finding.line}` | "
+            f"`{finding.evidence['semantic_review_question']}` | `{escape(finding.path)}:{finding.line}` | "
             f"{escape(relation)} | {escape(message)} |"
         )
     if len(delta_rows) == _TABLE_HEADER_ROWS:

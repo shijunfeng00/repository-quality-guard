@@ -101,7 +101,7 @@ def populate_framework_registrations(
                 if not factory:
                     continue
                 if identity in _VALIDATORS and "pydantic" not in shadowed:
-                    owner = parents.get(node)
+                    owner = parents[node]
                     if not isinstance(owner, ast.ClassDef) or not any(
                         resolve_lexical_expression_identity(
                             base, base, tree, parents, frozenset()

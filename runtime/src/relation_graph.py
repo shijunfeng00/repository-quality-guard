@@ -408,8 +408,8 @@ class _Collector(ast.NodeVisitor):
             self.imports[local] = target
             self.import_lines[local] = line
             return
-        self.imports.pop(local, None)
-        self.import_lines.pop(local, None)
+        del self.imports[local]
+        del self.import_lines[local]
         self.ambiguous_imports.add(local)
 
     def _record_module_rebindings(
@@ -1388,11 +1388,10 @@ class RepositoryRelationGraph:
             for module, caller, destination, source, line in self._pending_callable_aliases
         }
 
-        def alias_target(module, caller, expr):
+        def alias_target(caller, expr):
             """Resolve a previously assigned callable alias without following cycles.
 
             Args:
-                module: Module containing the caller expression.
                 caller: Resolved caller symbol identifier.
                 expr: Call expression to resolve through prior assignments.
 
@@ -1436,7 +1435,7 @@ class RepositoryRelationGraph:
             if key not in answers:
                 target = self._resolve_expr(module, caller, expr)
                 if target is None and call:
-                    target = alias_target(module, caller, expr)
+                    target = alias_target(caller, expr)
                 answers[key] = target
             return answers[key]
 
@@ -1646,8 +1645,8 @@ class RepositoryRelationGraph:
         outer = self.nodes.get(next(iter(capturers)))
         if outer is None or outer.kind != "method":
             return None
-        unit = self.snapshot.units.get(outer.path)
-        if unit is None or unit.tree is None:
+        unit = self.snapshot.units[outer.path]
+        if unit.tree is None:
             return None
         outer_method = next(
             (

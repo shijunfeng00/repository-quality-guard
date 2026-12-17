@@ -280,7 +280,7 @@ def _identity_blocked_locals(function, nodes, parents, parameters):
             uncertain.add(node.target.id)
     for node in nodes:
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            parent = parents.get(node)
+            parent = parents[node]
             simple_assignment = isinstance(node.ctx, ast.Store) and (
                 isinstance(parent, ast.Assign)
                 and len(parent.targets) == 1

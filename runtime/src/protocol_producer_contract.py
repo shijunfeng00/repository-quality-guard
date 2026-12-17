@@ -102,13 +102,13 @@ def _fallback_consumers(graph, caller, loop, read):
     """记录默认表达式所在赋值及其后续条件使用，不猜测运行时返回。"""
     path = graph.nodes[caller].path
     parents = graph.source_parents(path)
-    parent = parents.get(read)
+    parent = parents[read]
     if (
         isinstance(parent, ast.Call)
         and len(parent.args) == 1
         and parent.args[0] is read
     ):
-        parent = parents.get(parent)
+        parent = parents[parent]
     if not (
         isinstance(parent, ast.Assign)
         and len(parent.targets) == 1
@@ -245,7 +245,7 @@ def _list_payloads(declaration, name):
                 if isinstance(value, ast.Tuple) and len(value.elts) == 2:
                     payload = value.elts[1]
                     if isinstance(payload, ast.Name):
-                        stmt = parents.get(part)
+                        stmt = parents[part]
                         owner = parents.get(stmt)
                         block = next(
                             (
@@ -271,7 +271,7 @@ def _list_payloads(declaration, name):
                     if _fields(payload):
                         rows.append(payload)
                 elif isinstance(value, ast.Name):
-                    parent = parents.get(part)
+                    parent = parents[part]
                     while parent is not None:
                         if (
                             isinstance(parent, ast.For)

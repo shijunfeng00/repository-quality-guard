@@ -100,7 +100,7 @@ class GraphQueryResult:
                     continue
                 states.append(termination.get("status"))
         if self.native_document is not None:
-            states.append(self.native_document.get("status"))
+            states.append(self.native_document["status"])
         native = self.coverage.get("native_semantics")
         native_stopped = False
         if isinstance(native, dict):
@@ -1630,7 +1630,7 @@ def _validate_arguments(
     graph_query = (
         parsed.symbol is not None or parsed.file is not None or parsed.graph_stats
     )
-    if getattr(parsed, "contract_evidence", False) and (
+    if parsed.contract_evidence and (
         not (
             parsed.symbol is not None
             or (parsed.file is not None and parsed.line is not None)
@@ -2810,7 +2810,7 @@ def _render_native_evidence(
                 relative_file,
                 parsed.line,
             )
-        if getattr(parsed, "contract_evidence", False):
+        if parsed.contract_evidence:
             if target["kind"] not in {"function", "method"}:
                 raise ValueError("契约证据目标必须是函数或方法")
             contract_input = build_contract_evidence_input(
@@ -3036,9 +3036,9 @@ def _render_native_evidence(
             return compact(output), 0
         output.extend(["", "## Graph ProviderRun 记录", ""])
         for run in provider_runs:
-            run_sha = run.get("sha256")
+            run_sha = run["sha256"]
             identity = f"`{run_sha}`" if isinstance(run_sha, str) else "[UNKNOWN]"
-            version = run.get("bifrost_version") or "unknown"
+            version = run["bifrost_version"] or "unknown"
             output.append(
                 f"- `{run['operation']}/{run['direction']}` "
                 f"target=`{run['target']}` · ProviderRun={identity} · "

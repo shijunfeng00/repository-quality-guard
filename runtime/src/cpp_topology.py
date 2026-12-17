@@ -1233,9 +1233,7 @@ def _cpp_provider_identity(
         return None
     provider_version, binary_digest = compiler_identity
     provider = (
-        "clang-ast-gcc-compatible"
-        if getattr(spec, "family", None) is not None and str(spec.family.value) == "gcc"
-        else "clang-ast"
+        "clang-ast-gcc-compatible" if str(spec.family.value) == "gcc" else "clang-ast"
     )
     toolchain_id = (
         f"native={spec.family.value}:{spec.compiler};semantic={provider_version};"
@@ -1325,7 +1323,7 @@ def _attach_cpp_source_evidence(
                 invocation_digest,
                 capability,
                 unknown_reason,
-                column=facts.symbol_columns.get(symbol_id, 1),
+                column=facts.symbol_columns[symbol_id],
                 source_sha256=(source_hashes or {}).get(symbol.path.as_posix()),
             ),
         )
@@ -1570,7 +1568,7 @@ def cpp_topology(
                 if (
                     partial_symbols is not None
                     and result["status"] == "PARTIAL"
-                    and result.get("native_family") == "gcc"
+                    and result["native_family"] == "gcc"
                 ):
                     partial_symbols.extend(
                         symbol
@@ -1685,8 +1683,8 @@ def _compiled_call_inventory(snapshot, path, build_root):
         raise ValueError("C++ compilation database changed during scan")
     if (
         len(results) != 1
-        or results[0].get("status") != "PASS"
-        or results[0].get("native_family") != "clang"
+        or results[0]["status"] != "PASS"
+        or results[0]["native_family"] != "clang"
         or not topology.edges
     ):
         return None

@@ -290,10 +290,20 @@ def _task_scheduling(
         ):
             continue
         call = indexed.get(scheduler_site)
+        if call is None:
+            continue
+        # 调度声明和调用记录必须同时提供同一文件的来源，双缺失不构成匹配。
+        match call:
+            case {
+                "source": {"source_path": path, "source_range": {"start_line": line}}
+            }:
+                if path != caller.path.as_posix() or type(line) is not int or line < 1:
+                    continue
+            case _:
+                continue
         if (
-            call is None
-            or call.get("source") != scheduler.get("source")
-            or indexed[origin_site].get("source") != construction.get("source")
+            call["source"] != scheduler.get("source")
+            or indexed[origin_site]["source"] != construction.get("source")
             or not isinstance(call.get("arguments"), list)
             or position >= len(call["arguments"])
             or not isinstance(call["arguments"][position], dict)

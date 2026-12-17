@@ -810,12 +810,8 @@ def _annotate_interface_changes(
             and original.kind in {"function", "method"}
             and isinstance(decorator_change, dict)
         ):
-            before = {
-                item.rsplit(".", 1)[-1] for item in decorator_change.get("before", [])
-            }
-            after = {
-                item.rsplit(".", 1)[-1] for item in decorator_change.get("after", [])
-            }
+            before = {item.rsplit(".", 1)[-1] for item in decorator_change["before"]}
+            after = {item.rsplit(".", 1)[-1] for item in decorator_change["after"]}
             if (before | after) & property_decorators:
                 policy["property_decorator_changed"] = True
         if policy:
@@ -1060,7 +1056,7 @@ def _apply_git_quality_baseline(
         for finding in report.findings
         if finding.code == "QG168"
         and isinstance(finding.evidence.get("native_cpp_calls"), dict)
-        and finding.evidence["native_cpp_calls"].get("source_path") == finding.path
+        and finding.evidence["native_cpp_calls"]["source_path"] == finding.path
     }
     undecided = native_paths - production_baseline.native_cpp_qg168_coverage.keys()
     if undecided:

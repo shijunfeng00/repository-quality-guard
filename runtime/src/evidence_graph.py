@@ -441,7 +441,7 @@ def _lexical_body_walk(node):
             super().generic_visit(item)
 
     visit = Walk()
-    for body in getattr(node, "body", []):
+    for body in node.body:
         visit.visit(body)
     return visit.nodes
 
@@ -522,7 +522,7 @@ def _bindings(snapshot, symbol, name: str, before: int, budget: int):
             statement, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
         ):
             continue
-        if not getattr(statement, "lineno", 0) <= before:
+        if statement.lineno > before:
             continue
         targets = (
             statement.targets
@@ -580,7 +580,7 @@ def _parameter_assignment_sources(
     for assignment in _bindings(
         snapshot, caller, actual.id, edge["line"], min(budget, 6)
     ):
-        rhs = getattr(assignment, "value", None)
+        rhs = assignment.value
         result.append(
             f"  - 上游候选赋值 `{edge['path']}:{assignment.lineno}`: `{ast.unparse(assignment)[:240]}`"
         )
@@ -632,7 +632,7 @@ def _param_sources(
         return []
     seen.add(marker)
     function = find_node(snapshot, symbol)
-    if function is None or not hasattr(function, "args"):
+    if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return ["- 无法解析此函数的形参，继续人工查找"]
     formals = _formals(function)
     if formal not in formals:
@@ -909,7 +909,7 @@ def lineage(snapshot, graph: dict, anchor: dict, variable: str, line: int, budge
     if variable.startswith("self.") or variable.startswith("_"):
         search = variable.split(".")[-1]
         refs = []
-        unit = snapshot.units.get(anchor["path"])
+        unit = snapshot.units[anchor["path"]]
         for i, row in enumerate(unit.source.splitlines(), 1):
             if search in row and i != line and i != anchor["line"]:
                 refs.append((i, row))

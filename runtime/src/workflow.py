@@ -675,7 +675,7 @@ def _issue_summary(validation, details=False):
 
 def _run_audit(options: argparse.Namespace) -> int:
     """生成机器事实与人工语义字段分离的紧凑审计报告。"""
-    reuse = getattr(options, "semantic_cache", False)
+    reuse = options.semantic_cache
     if reuse and (
         options.mode != "ignore-diff" or options.targets_manifest is not None
     ):

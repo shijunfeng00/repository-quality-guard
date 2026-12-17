@@ -32,7 +32,7 @@ class ReleaseIdentityPolicyCase(TestCase):
                 yield ((arguments,), {})
 
     def get_output_data(self):
-        """原有 Profile 等级声明继续生效，普通审计默认审阅版本身份。"""
+        """仅路径触发审阅，依赖锁与版本约束不属于正文发布身份。"""
         for staged, levels, _disabled, expected in RELEASE_POLICY_SCENARIOS:
             yield staged, expected, levels or {}
 

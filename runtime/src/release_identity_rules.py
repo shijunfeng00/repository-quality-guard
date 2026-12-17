@@ -15,6 +15,27 @@ from .model import Finding
 
 _SOURCE = "quality-guard-release-identity"
 _README_EXEMPT_FILENAMES = frozenset({"readme.md", "readme_zh.md"})
+_DEPENDENCY_FILES = frozenset(
+    {
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-test.txt",
+        "constraints.txt",
+        "uv.lock",
+        "poetry.lock",
+        "pdm.lock",
+        "pipfile.lock",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "cargo.lock",
+        "go.sum",
+        "gemfile.lock",
+        "composer.lock",
+        "dependencies.lock.json",
+    }
+)
 _TEXT_LIMIT_BYTES = 2 * 1024 * 1024
 _SKIP_DIRS = frozenset(
     {
@@ -439,7 +460,7 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
                 )
             )
 
-        if "QG205" not in selected:
+        if "QG205" not in selected or path.name.lower() in _DEPENDENCY_FILES:
             continue
         text = _read_text(path)
         if text is None:

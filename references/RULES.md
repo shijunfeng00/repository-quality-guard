@@ -374,7 +374,7 @@ python scripts/quality_guard.py evidence --repo /path/to/repo \
 | `QG201` | **Info**：CSS selector 存在 >=3 条完全相同 declaration block。只有语义 owner 一致时才建议合并；声明值巧合相同不构成错误。 | 只有 selector owner 和语义一致才提取共享 CSS 声明 | 不可把碰巧同值的声明强制耦合 |
 | `QG202` | **Error**：同一 HTML 文档出现重复 `id`。 | 为每个 HTML 元素分配唯一 id 并同步锚点引用 | 不可保留重复 id 依赖选择器优先级 |
 | `QG203` | 默认语义审阅路径中的发布标识，区分部署清单与重复版本副本。Profile 可指定等级。 | 移除运行目录中多余项目发行身份，保留必要稳定名字 | 不可删除 README、API 或合法依赖版本 |
-| `QG205` | 默认语义审阅非 README 正文中的版本、Git 标签、提交哈希和摘要，识别合法依赖、协议及完整性契约。Profile 可指定等级。 | 区分合法协议/依赖版本与项目自身发行沿革；清理非稳定后者 | 不可把 SHA、Schema 版本一概删掉 |
+| `QG205` | 默认语义审阅一般正文中的版本、Git 标签、提交哈希和摘要，识别合法依赖、协议及完整性契约。README、标准依赖清单 requirements.txt 及 uv.lock 等锁文件不进入正文审阅。Profile 可指定等级。 | 区分合法协议/依赖版本与项目自身发行沿革；清理非稳定后者 | 不可把 SHA、Schema 版本一概删掉 |
 | `QG204` | C/C++ 的历史差分编号。对唯一可匹配的 C++ 函数优先使用 Tree-sitter 结构事实，无法消歧时使用既有编译器证据。函数长度、分支、嵌套分别比较，结构证据不代表编译或调用绑定成功。 | 按 Clang AST 证据缩减真实 C/C++ 结构复杂度 | 不可只调整格式或编译开关掩盖过长函数 |
 | `QG208` | 已退役。缺编译命令及工具不可用仅记入原生覆盖信息，保留文件、数量和未测状态。 | 查看编译覆盖信息，必要时补充构建上下文 | 不要把缺少工具链当成质量违规 |
 | `QG207` | **Info**：JS/TS 显式 `any` JSDoc 逃逸数量较多，提醒 `checkJs PASS` 不能代替动态 owner contract 证明。 | 逐处核实 any 的类型边界，能明确类型则收紧 | 不可认为 `checkJs PASS` 已证明动态合同安全 |
@@ -587,3 +587,7 @@ python scripts/quality_guard.py evidence --repo <repo> --rule QG004 \
 共同提供合法未命中的证据；若未找到调用者，必须报告 provider 可能缺失，禁止把未知当作零调用。
 QG033 的 `bool(set)` 正例须结合集合生产路径；不能把集合长度判定误报成字符串布尔解析。
 CLI 只提供源码事实，不自动推断 QG003/QG004/QG033 的 CODE_BUG/RULE_BUG 结论。
+
+### 测试输入边界
+
+fixture、fixtures、__fixtures__ 目录和测试根目录下的 cases/ 保存输入数据。审计时排除这些目录，测试执行器仍可读取样本；实际测试代码、数据加载器及普通源码中的 cases/ 保留检查。

@@ -6,12 +6,12 @@ from contextlib import contextmanager
 from test_support.native_schema_support import audit_workspace, prepare_git
 
 RELEASE_POLICY_SCENARIOS = (
-    (False, None, (), frozenset({"QG203", "QG205"})),
-    (True, None, (), frozenset({"QG203", "QG205"})),
-    (False, {"QG203": "BLOCKER"}, (), frozenset({"QG203", "QG205"})),
-    (True, {"QG203": "BLOCKER"}, (), frozenset({"QG203", "QG205"})),
-    (False, {"QG205": "SEMANTIC"}, (), frozenset({"QG203", "QG205"})),
-    (True, {"QG205": "SEMANTIC"}, (), frozenset({"QG203", "QG205"})),
+    (False, None, (), frozenset({"QG203"})),
+    (True, None, (), frozenset({"QG203"})),
+    (False, {"QG203": "BLOCKER"}, (), frozenset({"QG203"})),
+    (True, {"QG203": "BLOCKER"}, (), frozenset({"QG203"})),
+    (False, {"QG205": "SEMANTIC"}, (), frozenset({"QG203"})),
+    (True, {"QG205": "SEMANTIC"}, (), frozenset({"QG203"})),
     (False, {"QG203": "BLOCKER", "QG205": "SEMANTIC"},
      ("QG203", "QG205"), frozenset()),
 )

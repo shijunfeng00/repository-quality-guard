@@ -278,6 +278,8 @@ def _apply_rule_level(
     disabled_codes = (
         disabled if disabled is not None else frozenset(config.disabled_rules)
     )
+    if config.is_sample_data(item.path):
+        return None
     if item.code in disabled_codes or (
         matcher is not None and matcher.matches(item.code, item.path, item.line)
     ):

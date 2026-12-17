@@ -173,6 +173,18 @@ _TEST_DIR_PARTS = frozenset(
 )
 
 
+_INPUT_PATTERNS = tuple(
+    prefix + directory + "/**"
+    for directory in (
+        "fixture",
+        "fixtures",
+        "__fixtures__",
+        *(root + "/cases" for root in sorted(_TEST_DIR_PARTS)),
+    )
+    for prefix in ("", "**/")
+)
+
+
 def is_test_source_path(path: str | Path, test_roots: tuple[str, ...] = ()) -> bool:
     """Prove test provenance from a directory boundary, independent of basename.
 
@@ -385,6 +397,27 @@ class GuardConfig:
         *_GENERATED_TOOL_PATTERNS,
     )
     ignored_names: tuple[str, ...] = ("main",)
+
+    def __post_init__(self) -> None:
+        """Keep sample data outside every source scan, including explicit profiles."""
+        samples = tuple(
+            root.rstrip("/") + "/cases/**"
+            for root in self.test_roots
+            if root and not any(ch in root for ch in "*?[]")
+        )
+        patterns = tuple(dict.fromkeys((*self.exclude, *_INPUT_PATTERNS, *samples)))
+        object.__setattr__(self, "exclude", patterns)
+
+    def is_sample_data(self, path: str) -> bool:
+        """Recognize inert fixture directories and case data under test roots."""
+        parts = Path(path.replace(chr(92), "/")).parts[:-1]
+        if any(name in {"fixture", "fixtures", "__fixtures__"} for name in parts):
+            return True
+        return any(
+            name == "cases"
+            and is_test_source_path(Path(*parts[: index + 1]), self.test_roots)
+            for index, name in enumerate(parts)
+        )
 
     @classmethod
     def load(cls, root: Path, explicit_path: Path | None = None) -> GuardConfig:

@@ -2,7 +2,7 @@
 name: repository-quality-guard
 description: 审计 Git 与源码目录的代码质量、接口契约和真实测试行为。用于代码新增、重构、质量治理及合并交付前的证据审计与验收。
 metadata:
-  version: "0.22.7"
+  version: "0.22.8"
   status: stable
 ---
 

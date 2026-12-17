@@ -270,7 +270,7 @@ python3 -m venv "$HOME/.venvs/rqg"
 内存受限的机器可以在下面的 GitHub 安装命令末尾加 `--build_type=thin-lto`，无需指定 Profile。若默认构建因内存耗尽而中止，也可用此参数重试。
 
 ```sh
-npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.8 rqg-bootstrap --github .agents/skills/repository-quality-guard
 ```
 
 **已有本地源码**。在目标项目根目录执行，将路径换成本地 RQG 源码目录。
@@ -288,7 +288,7 @@ python "$RQG/runtime/deploy.py" "$RQG" .agents/skills/repository-quality-guard
 例如，同时选择项目审计策略和 Thin LTO。
 
 ```sh
-npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.8 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
 ```
 
 **验证安装**。在目标项目根目录运行。

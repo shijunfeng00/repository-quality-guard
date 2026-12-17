@@ -270,7 +270,7 @@ python3 -m venv "$HOME/.venvs/rqg"
 On machines with limited memory, append `--build_type=thin-lto` to the GitHub installation command below. This also works for retrying after an out-of-memory failure. No profile is required.
 
 ```sh
-npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.8 rqg-bootstrap --github .agents/skills/repository-quality-guard
 ```
 
 **Local checkout**. From the target project root, substitute your local RQG checkout path.
@@ -288,7 +288,7 @@ The installer builds the rqgtest wheel, fetches and patches the pinned Bifrost r
 To select an audit Profile and Thin LTO together, run the following command.
 
 ```sh
-npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.7 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
+npx --yes --package=github:shijunfeng00/repository-quality-guard#v0.22.8 rqg-bootstrap --github .agents/skills/repository-quality-guard --profile ./my-profile --build_type=thin-lto
 ```
 
 **Verify the installation** from the target project root.

@@ -10,7 +10,9 @@ from .flow_ir import ProcedureFlowIR
 
 @dataclass(frozen=True, slots=True)
 class ReachingDefinitionsResult:
-    """Per-program-point reaching definitions and definition-to-use witnesses."""
+    """Per-program-point reaching definitions and definition-to-use witnesses.
+    各映射以稳定的程序点标识索引。
+    """
 
     dominators: dict[str, frozenset[str]]
     in_definitions: dict[str, frozenset[str]]
@@ -19,6 +21,13 @@ class ReachingDefinitionsResult:
 
 
 def _predecessors(flow: ProcedureFlowIR) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """从控制流边构建每个程序点的前驱与后继索引。
+    Args:
+        flow: 已验证的过程控制流事实。
+
+    Returns:
+        包含前驱和后继集合的两个索引字典。
+    """
     points = {point.point_id for point in flow.points}
     predecessors = {point_id: set() for point_id in points}
     successors = {point_id: set() for point_id in points}
@@ -29,7 +38,13 @@ def _predecessors(flow: ProcedureFlowIR) -> tuple[dict[str, set[str]], dict[str,
 
 
 def compute_dominators(flow: ProcedureFlowIR) -> dict[str, frozenset[str]]:
-    """Compute classic iterative dominators from the procedure entry point."""
+    """Compute classic iterative dominators from the procedure entry point.
+    Args:
+        flow: 单个过程的控制流图事实。
+
+    Returns:
+        按程序点标识索引的支配点集合。
+    """
     if not flow.points:
         return {}
     predecessors, _ = _predecessors(flow)
@@ -52,7 +67,13 @@ def compute_dominators(flow: ProcedureFlowIR) -> dict[str, frozenset[str]]:
 
 
 def compute_reaching_definitions(flow: ProcedureFlowIR) -> ReachingDefinitionsResult:
-    """Solve forward may-reaching definitions to a fixed point over the CFG."""
+    """Solve forward may-reaching definitions to a fixed point over the CFG.
+    Args:
+        flow: 单个过程的控制流事实与定义、使用节点。
+
+    Returns:
+        各程序点入集、出集及定义使用关联结果。
+    """
     if not flow.points:
         return ReachingDefinitionsResult({}, {}, {}, {})
     predecessors, successors = _predecessors(flow)

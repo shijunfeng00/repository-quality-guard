@@ -38,7 +38,16 @@ def _literal_membership(node: ast.expr, receivers: set[str]):
 def positive_membership_guards(
     expression: ast.expr, receivers: set[str]
 ) -> dict[tuple[str, str], int]:
-    """提取条件真分支共同要求的字面键存在检查，不将 OR 某条分支当作共同事实。"""
+    """提取条件表达式中可证明为真的字面键存在检查。
+    Args:
+        expression: 待分析的条件 AST。
+        receivers: 已绑定的映射接收者名称集合。
+
+    Returns:
+        映射接收者和字面键到检查行号的映射。
+
+    布尔 AND 各项均可提供事实。OR 不会把单独分支的事实提升为共同事实。
+    """
     if isinstance(expression, ast.BoolOp) and isinstance(expression.op, ast.And):
         return {
             key: line

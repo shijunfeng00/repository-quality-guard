@@ -104,7 +104,10 @@ class EvidenceCapability(StrEnum):
 
 
 class SideEffectState(StrEnum):
-    """Describe API-contract outcomes independently from callsite proof status."""
+    """表示副作用合同中的调用结果状态。
+    ATTEMPT、COMMIT、FAILURE 和 CANCEL 描述观察到的结果阶段，
+    UNKNOWN 表示当前证据无法确定状态。
+    """
 
     ATTEMPT = "ATTEMPT"
     COMMIT = "COMMIT"
@@ -417,7 +420,13 @@ class DeferredAsyncCallFact:
     task_scheduling: tuple[DeferredTaskSchedulingFact, ...] = ()
 
     def __setstate__(self, state: list[object]) -> None:
-        """旧构造/交付缓存没有 Task 证明；只接受两种已知字段布局。"""
+        """恢复延期异步调用事实的两个已知序列化版本。
+        Args:
+            state: 按旧字段顺序或新增 Task 字段顺序序列化的对象状态。
+
+        Raises:
+            ValueError: 状态字段数量不属于已支持的布局时抛出。
+        """
         if len(state) == 11:
             restored = [*state, ()]
         elif len(state) == 12:

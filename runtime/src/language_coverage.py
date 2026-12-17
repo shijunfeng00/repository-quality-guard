@@ -64,13 +64,13 @@ def language_coverage_rows(
     parser_facts: list[dict[str, object]] | None = None,
 ) -> list[dict[str, str | int]]:
     """Report observed source ownership and actual provider capability, never proof of safety.
-
     Args:
         target: Single shared repository snapshot, including unsupported candidates.
         config: Authored test directory and exclusion contract.
         cpp_translation_units: Real C/C++ translation units in scan scope.
         cpp_build_specs: Native build commands supplied by the actual project.
         native_states: Results of native compiler checks, keyed by source path.
+        parser_facts: Optional parser-provider observations for the same snapshot.
 
     Returns:
         Stable rows with language counts, provider and explicit coverage uncertainty.
@@ -234,7 +234,14 @@ def _native_provider_status(
 
 
 def script_fact_identity(row: dict[str, object], source: str) -> bool:
-    """校验当前脚本源码及完整 compiler invocation，纯语法材料不具备此身份。"""
+    """检查脚本事实是否绑定到当前源码和完整编译调用。
+    Args:
+        row: 待验证的脚本事实记录。
+        source: 当前脚本源码文本。
+
+    Returns:
+        源码摘要、编译调用及事实字段均有效时返回 True。
+    """
     return (
         row.get("source_sha256") == hashlib.sha256(source.encode("utf-8")).hexdigest()
         and all(

@@ -472,7 +472,13 @@ class QualityBaseline:
     nesting_by_fingerprint: dict[str, int] = field(default_factory=dict)
 
     def nesting_increased(self, finding: Finding) -> bool:
-        """仅比较同一已超限问题的实测深度，保留跨语言稳定指纹。"""
+        """判断同一问题的嵌套深度是否较基线上升。
+        Args:
+            finding: 当前扫描发现的问题。
+
+        Returns:
+            指纹存在于基线且当前最大嵌套深度更高时返回 True。
+        """
         if finding.code != "QG016":
             return False
         previous = self.nesting_by_fingerprint.get(finding.fingerprint)

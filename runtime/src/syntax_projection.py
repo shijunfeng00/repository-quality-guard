@@ -463,7 +463,17 @@ def _node_id(path: str, digest: str, kind: str, start: int, end: int, raw: str) 
 
 
 def offline_parser(grammar: str, path: str):
-    """Load a cached grammar and keep its shared library alive alongside its parser."""
+    """从本地语法缓存加载 Tree-sitter parser 和对应动态库。
+    Args:
+        grammar: 缓存中的 Tree-sitter 语法名称。
+        path: 出错时用于报告的源码路径。
+
+    Returns:
+        持有动态库引用的 parser，确保解析期间库仍处于加载状态。
+
+    Raises:
+        RuntimeError: Tree-sitter 依赖或指定语法缓存缺失时抛出。
+    """
     try:
         from tree_sitter import Language, Parser
         from tree_sitter_language_pack import cache_dir

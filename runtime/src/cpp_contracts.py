@@ -142,6 +142,13 @@ def source_call_inventory(
 
 
 def _nodes(root):
+    """按树结构顺序迭代根节点及其全部后代。
+    Args:
+        root: 遍历的 Tree-sitter 根节点。
+
+    Returns:
+        逐个产出根节点和后代节点。
+    """
     pending = [root]
     while pending:
         node = pending.pop()
@@ -150,6 +157,13 @@ def _nodes(root):
 
 
 def _defaults(declarator):
+    """从函数声明符中读取默认实参的参数位置。
+    Args:
+        declarator: Tree-sitter 函数声明符节点。
+
+    Returns:
+        默认实参对应的参数索引集合。
+    """
     params = declarator.child_by_field_name("parameters")
     if params is not None:
         index = 0
@@ -190,6 +204,14 @@ def _dependent_forward(definition):
 
 
 def _observe_open(path, root):
+    """记录解析树中可见的函数声明及尚未闭合的观察边界。
+    Args:
+        path: 仓库内的源文件相对路径。
+        root: 该文件的 Tree-sitter 语法树根节点。
+
+    Returns:
+        函数声明观察结果与开放边界的组合。
+    """
     for node in _nodes(root):
         if node.type != "function_declarator" or node.has_error:
             continue
@@ -316,7 +338,14 @@ def _local_candidates(path, source, root, topology, config):
 
 
 def cpp_contracts(snapshot, config):
-    """返回独立的源码审阅项及开放边界，不改变编译覆盖状态。"""
+    """返回独立的源码审阅项及开放边界，不改变编译覆盖状态。
+    Args:
+        snapshot: 本次审计的不可变源码分析快照。
+        config: 决定语言、文件范围和规则行为的有效配置。
+
+    Returns:
+        独立的 Finding 与观察边界集合，不改变编译覆盖结论。
+    """
 
     findings, observations = [], []
     parser = None

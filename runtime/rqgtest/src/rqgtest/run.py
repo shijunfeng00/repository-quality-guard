@@ -25,7 +25,12 @@ _CASES = ()
 
 
 def _cpu_slots() -> int:
-    """Count CPUs available to the current process, respecting affinity."""
+    """Count CPUs available to the current process, respecting affinity.
+    Container CPU quotas further limit the affinity count when configured.
+
+    Returns:
+        At least one available execution slot.
+    """
     available = (
         len(os.sched_getaffinity(0))
         if hasattr(os, "sched_getaffinity")
@@ -43,7 +48,12 @@ def _cpu_slots() -> int:
 def _worker_init(
     root: str, case_names: tuple[str, ...], selected_files: tuple[str, ...]
 ) -> None:
-    """Load Case definitions once per worker on spawn-only platforms."""
+    """Load selected Case definitions once in a spawned process worker.
+    Args:
+        root: Filesystem path to the configured test root.
+        case_names: Ordered Case identities assigned to this worker.
+        selected_files: Exact source paths selected for discovery, if any.
+    """
     global _CASES
     if not _CASES:
         collected, _ = discover(
@@ -59,6 +69,14 @@ def _worker_init(
 def _execute(
     index: int, max_samples: int
 ) -> tuple[int, list[SampleResult], str | None]:
+    """Execute one discovered Case and retain any partial observations.
+    Args:
+        index: Position of the Case in the worker's immutable case table.
+        max_samples: Maximum number of input/oracle pairs accepted for the Case.
+
+    Returns:
+        The Case index, its observations, and an optional invalidity detail.
+    """
     name, case = _CASES[index]
     try:
         return index, TestUnit.run(case, name, max_samples), None
@@ -71,7 +89,17 @@ def _execute(
 
 
 def _source_snapshot(root: Path) -> dict[str, str]:
-    """Hash tracked and non-ignored project sources, not generated artifacts."""
+    """Hash relevant project sources to detect changes during test execution.
+    Git-tracked and non-ignored files are preferred. A directory walk is used
+    when the project has no available Git index; generated directories are
+    omitted from that fallback.
+
+    Args:
+        root: Test root located inside the project.
+
+    Returns:
+        SHA-256 values keyed by project-relative source path.
+    """
     project = root.parent
     git = subprocess.run(
         ["git", "ls-files", "-co", "--exclude-standard", "-z"],
@@ -115,7 +143,17 @@ def _source_snapshot(root: Path) -> dict[str, str]:
 
 
 def _resolved_file(root: Path, requested: Path) -> Path:
-    """Resolve a requested test file inside the configured test root."""
+    """Resolve a requested test path and enforce its location and name.
+    Args:
+        root: Absolute configured test root.
+        requested: User-supplied relative or absolute test path.
+
+    Returns:
+        The resolved test module path contained by ``root``.
+
+    Raises:
+        ValueError: The path escapes the root, is missing, or is not test_*.py.
+    """
     current = (Path.cwd() / requested).resolve()
     path = current if current.is_relative_to(root) else (root / requested).resolve()
     if not path.is_relative_to(root) or not path.is_file():
@@ -128,7 +166,19 @@ def _resolved_file(root: Path, requested: Path) -> Path:
 def _resolve_selected_files(
     root: Path, file: Path | None, files: list[Path] | None, name: str | None
 ) -> tuple[Path, ...] | None:
-    """Explicit file and Case selections restrict discovery before importing."""
+    """Resolve mutually consistent file and Case filters before discovery.
+    Args:
+        root: Absolute configured test root.
+        file: Optional single-file selector.
+        files: Optional list of file selectors.
+        name: Optional exact ``path/to/test.py::Case`` selector.
+
+    Returns:
+        Resolved unique module paths, or None when no filter was requested.
+
+    Raises:
+        ValueError: Selectors are malformed, duplicated, or identify different files.
+    """
     requested = [file] if file is not None else list(files or ())
     if name is not None:
         normalized = name.replace("\\", "/")
@@ -155,7 +205,19 @@ def _resolve_selected_files(
 def _select(
     cases, root: Path, selected_files: tuple[Path, ...] | None, name: str | None
 ):
-    """Select exact Case identities; a missing match is an error."""
+    """Filter discovered instances by exact module and Case identity.
+    Args:
+        cases: Discovered ordered ``(identity, instance)`` entries.
+        root: Configured test root used for relative module names.
+        selected_files: Optional resolved module filter.
+        name: Optional exact ``module::Case`` identity.
+
+    Returns:
+        Matching Case entries in their original discovery order.
+
+    Raises:
+        ValueError: No discovered Case matches the requested filters.
+    """
     selected = cases
     if selected_files is not None:
         wanted = {path.relative_to(root).as_posix() for path in selected_files}
@@ -180,6 +242,14 @@ def _select(
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Discover, run, and report selected test Cases from command-line options.
+    Args:
+        argv: Optional argument vector, excluding the executable name. When
+            omitted, arguments are read from the process command line.
+
+    Returns:
+        Exit code zero when every sample passes, otherwise a nonzero code.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m rqgtest.run",
         description="Discover and execute standard TestCase modules.",

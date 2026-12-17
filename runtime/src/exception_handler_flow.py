@@ -406,7 +406,13 @@ def _handler_sequence(
 
 
 def function_path_outcomes(declaration: ast.FunctionDef) -> set[HandlerPathOutcome]:
-    """复用有限结构化路径结果，供生产者正常返回合同消费。"""
+    """复用有限结构化路径结果，供生产者正常返回合同消费。
+    Args:
+        declaration: 待分析的函数 AST 声明。
+
+    Returns:
+        可确认路径上的异常处理结果集合。
+    """
     return _handler_sequence(declaration.body, {None})
 
 
@@ -486,9 +492,16 @@ def try_return_contract(
     handler: ast.ExceptHandler,
 ) -> dict[str, object]:
     """比较正常路径与指定异常路径的源码出口，不把相同返回推断为业务失败。
+        仅在顶层 try 无 finally 时使用共享路径传播；生成器、复杂控制流及运行时
+        异常效果保持开放。相同结果只证明条件性的返回值歧义，不证明恢复无效。
 
-    仅在顶层 try 无 finally 时使用共享路径传播；生成器、复杂控制流及运行时
-    异常效果保持开放。相同结果只证明条件性的返回值歧义，不证明恢复无效。
+    Args:
+        declaration: 包含目标 try 语句的函数声明。
+        block: 待审查的 try 或 try* 语句。
+        handler: 与 try 语句关联的异常处理器。
+
+    Returns:
+        包含两侧返回合同与适用边界的结果字典。
     """
     if (
         block not in declaration.body

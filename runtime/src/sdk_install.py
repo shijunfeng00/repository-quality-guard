@@ -13,7 +13,13 @@ import tomllib
 
 
 def sdk_ready(version):
-    """检查已安装包的版本和运行协议。"""
+    """确认已安装的 rqgtest 版本及其结果协议可用。
+    Args:
+        version: 依赖锁中要求的 rqgtest 版本。
+
+    Returns:
+        版本一致且结果协议验证器可调用时返回 True。
+    """
     try:
         if importlib.metadata.version("rqgtest") != version:
             return False
@@ -24,7 +30,19 @@ def sdk_ready(version):
 
 
 def ensure_sdk(root, source_override=None, no_build_isolation=False):
-    """仅在缺失、版本不对或指定源目录时构建临时 wheel。"""
+    """校验 rqgtest 源码后构建 wheel 并安装到当前 Python 环境。
+    Args:
+        root: RQG 仓库根目录。
+        source_override: 可选的 rqgtest 源码目录，用于指定源码版本。
+        no_build_isolation: 为 True 时要求 pip 使用当前环境构建。
+
+    Returns:
+        安装完成后返回 None；已满足锁定版本时直接返回。
+
+    Raises:
+        ValueError: 源码项目名、版本或锁定摘要不匹配时抛出。
+        subprocess.CalledProcessError: wheel 安装失败时抛出。
+    """
     lock = json.loads(
         (root / "runtime/dependencies.lock.json").read_text(encoding="utf8")
     )

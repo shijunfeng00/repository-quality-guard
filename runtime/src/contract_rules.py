@@ -327,12 +327,20 @@ class TypeProbeRuleContext:
 
 
 class ProvenTypeMismatchRule(CoreQualityRule[TypeProbeRuleContext]):
-    """QG060：区分声明合同冲突、重复检查和合法子类型分派。"""
+    """分析由真实类型证据支持的声明合同冲突。
+    仅报告不兼容的已知类型关系，保留合法子类型和重复检查的边界。
+    """
 
     code = "QG060"
 
     def evaluate(self, context: TypeProbeRuleContext) -> list[Finding]:
-        """只消费真实内置判别与仍有效的形参声明证据。"""
+        """只消费真实内置判别与仍有效的形参声明证据。
+        Args:
+            context: 当前函数、AST 节点及其类型证据上下文。
+
+        Returns:
+            通过 QG060 规则验证的 Finding 列表。
+        """
         facts, function, item = context.module, context.function, context.item
         if not (
             isinstance(item, ast.Call)
@@ -401,12 +409,20 @@ class ProvenTypeMismatchRule(CoreQualityRule[TypeProbeRuleContext]):
 
 
 class ProbeBasedContainerWrappingRule(CoreQualityRule[TypeProbeRuleContext]):
-    """QG061：同一内部值的固定容器合同被类型包装重复修补。"""
+    """识别固定容器合同下对同一内部值的重复类型包装。
+    按证据区分冗余包装与合法联合类型适配。
+    """
 
     code = "QG061"
 
     def evaluate(self, context: TypeProbeRuleContext) -> list[Finding]:
-        """先核同一值与原始声明，真实联合类型适配保留其合法边界。"""
+        """先核同一值与原始声明，真实联合类型适配保留其合法边界。
+        Args:
+            context: 当前函数、AST 节点及其类型证据上下文。
+
+        Returns:
+            通过 QG060 规则验证的 Finding 列表。
+        """
         facts, item = context.module, context.item
         if not (
             isinstance(item, ast.IfExp)

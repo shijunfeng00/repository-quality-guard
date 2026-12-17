@@ -14,7 +14,10 @@ from .git_utils import run_readonly_git_bytes
 
 @dataclass(slots=True, frozen=True)
 class SourceInput:
-    """同一快照中唯一文件的选择、职责、内容身份及其证据。"""
+    """描述单个快照输入的路径、选择结果、职责和内容身份。
+    `role` 记录源码选择器赋予文件的职责，`selection_reason` 与
+    `role_reason` 说明该分类依据，摘要仅在捕获到正文时提供。
+    """
 
     path: str
     role: str
@@ -26,7 +29,10 @@ class SourceInput:
     git_object: str | None = None
 
     def to_dict(self) -> dict[str, object]:
-        """返回可直接进入公开 Audit JSON 的完整输入项。"""
+        """将输入记录转换为公开 Audit JSON 使用的字段映射。
+        Returns:
+            包含路径、角色、选择理由及可用内容身份的字典。
+        """
         return asdict(self)
 
 

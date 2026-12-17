@@ -1415,7 +1415,13 @@ def cpp_topology(
         def analyze_unit(
             relative_path: str,
         ) -> tuple[_CppTopologyFacts, dict[str, Any]]:
-            """Analyze one translation unit without mutating the shared merge target."""
+            """Analyze one translation unit without mutating the shared merge target.
+            Args:
+                relative_path: 快照中编译单元的仓库相对路径。
+
+            Returns:
+                该单元的拓扑事实及其来源信息。
+            """
             spec = build_specs.get(relative_path)
             invocation = cpp_semantic_invocation(
                 relative_path,
@@ -1530,7 +1536,13 @@ def cpp_topology(
             analyzed = list(pool.map(analyze_unit, requested_paths))
 
         def evidence_rank(item: SourceEvidence | None) -> tuple[int, str]:
-            """Prefer compiler-bound facts over partial/unknown observations."""
+            """Prefer compiler-bound facts over partial/unknown observations.
+            Args:
+                item: 待排序的源码证据，可为空。
+
+            Returns:
+                稳定的优先级及展示标识元组。
+            """
             if item is None:
                 return (0, "")
             rank = {
@@ -1541,6 +1553,13 @@ def cpp_topology(
             return rank, item.invocation_digest
 
         def confidence_rank(value: str) -> int:
+            """将已知置信等级映射到可排序整数。
+            Args:
+                value: 低、中或高置信等级名称。
+
+            Returns:
+                置信等级对应的排序值，未知等级返回零。
+            """
             return {"low": 1, "medium": 2, "high": 3}.get(value, 0)
 
         edge_index: dict[tuple[object, ...], UsageEdge] = {}

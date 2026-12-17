@@ -42,10 +42,18 @@ if TYPE_CHECKING:
 
 
 class LocalReturnDomains:
-    """沿同源 Graph 调用与正常出口传播有限值域，未闭合的行为保持 UNKNOWN。"""
+    """沿同源 Graph 调用与正常出口传播有限值域，未闭合的行为保持 UNKNOWN。
+    跨引用传播只接受已绑定调用与正常出口，未知行为保持 UNKNOWN。
+    """
 
     def __init__(self, graph: RepositoryRelationGraph) -> None:
-        """保存本次快照的唯一 Graph，跨引用复用已完成的出口值域。"""
+        """保存本次快照的唯一 Graph，跨引用复用已完成的出口值域。
+        Args:
+            graph: 当前源码快照对应的关系图。
+
+        Returns:
+            无返回值。
+        """
         self.graph = graph
         self.active: set[str] = set()
         self.results: dict[ast.Call, str] = {}
@@ -53,7 +61,15 @@ class LocalReturnDomains:
         self.active_origins: set[ast.Name] = set()
 
     def resolve(self, expression: ast.expr, path: str, context=None) -> str:
-        """消费现有目标绑定及原生值身份；传播当前调用的已知参数值域。"""
+        """消费现有目标绑定及原生值身份；传播当前调用的已知参数值域。
+        Args:
+            expression: 待解析的 Python AST 表达式。
+            path: 表达式所属的仓库相对源码路径。
+            context: 可选的当前调用形参值域解析函数。
+
+        Returns:
+            可证明的值域标识；证据不足时返回 UNKNOWN。
+        """
         if isinstance(expression, ast.Name):
             contextual = context(expression) if context is not None else "UNKNOWN"
             if contextual != "UNKNOWN":
@@ -162,7 +178,13 @@ class LocalReturnDomains:
             body = set(direct_body_nodes(declaration))
 
             def formal_domain(node: ast.Name) -> str:
-                """只向当前真实调用的直接函数体投影未重绑定形参。"""
+                """只向当前真实调用的直接函数体投影未重绑定形参。
+                Args:
+                    node: 待解析的形参名称 AST 节点。
+
+                Returns:
+                    绑定到当前实际实参的值域，无法证明时返回 UNKNOWN。
+                """
                 if (
                     node in body
                     and node.id in parameters
@@ -173,7 +195,13 @@ class LocalReturnDomains:
                 return "UNKNOWN"
 
             def result_domain(node: ast.expr) -> str:
-                """正常出口及其内部调用继续消费本次实际入口值域。"""
+                """正常出口及其内部调用继续消费本次实际入口值域。
+                Args:
+                    node: 待解析的 AST 表达式节点。
+
+                Returns:
+                    可确定的结果值域，无法确定时返回 UNKNOWN。
+                """
                 return self.resolve(node, self.graph.nodes[target].path, formal_domain)
 
             values = []
@@ -597,7 +625,14 @@ def local_default_contract_findings(
     graph: RepositoryRelationGraph,
     selected_paths: set[str] | frozenset[str] | None = None,
 ) -> list[Finding]:
-    """按原 Graph 的新旧依赖闭包复用局部参数合同并合并当前完整发现。"""
+    """按原 Graph 的新旧依赖闭包复用局部参数合同并合并当前完整发现。
+    Args:
+        graph: 本次审计的仓库关系图。
+        selected_paths: 需审查的仓库相对路径集合，None 表示完整范围。
+
+    Returns:
+        QG 参数合同对应的 Finding 列表。
+    """
     partitions = RelationPartitions(
         graph.snapshot,
         "local-parameter-contracts",

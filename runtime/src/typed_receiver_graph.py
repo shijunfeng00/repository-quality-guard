@@ -30,7 +30,13 @@ def _local_calls(body, *, include_comprehension_bindings=True):
             self.writes = Counter()
 
         def visit_FunctionDef(self, node):
-            """记录嵌套声明及显式闭包写入，函数体调用保留其独立归属。"""
+            """记录嵌套函数声明和 nonlocal 写入，保留独立函数体的调用归属。
+            Args:
+                node: 当前作用域中的函数或异步函数 AST 节点。
+
+            Returns:
+                None；更新访问器的写入计数。
+            """
             self.writes[node.name] += 1
             nonlocal_names = {
                 name
@@ -56,13 +62,25 @@ def _local_calls(body, *, include_comprehension_bindings=True):
         visit_ClassDef = visit_FunctionDef
 
         def visit_Lambda(self, node):
-            """默认实参属于当前作用域，lambda 函数体拥有自己的绑定。"""
+            """访问 lambda 默认实参，不遍历其独立函数体。
+            Args:
+                node: 当前 lambda 表达式 AST 节点。
+
+            Returns:
+                None；访问并记录默认表达式中的调用。
+            """
             for default in (*node.args.defaults, *node.args.kw_defaults):
                 if default is not None:
                     self.visit(default)
 
         def visit_ListComp(self, node):
-            """迭代目标属于推导式；赋值表达式仍按外层写入处理。"""
+            """根据配置访问推导式迭代目标、迭代器和结果表达式。
+            Args:
+                node: 列表、集合、字典推导式或生成器表达式节点。
+
+            Returns:
+                None；收集当前词法域中的调用与写入。
+            """
             for generator in node.generators:
                 if include_comprehension_bindings:
                     self.visit(generator.target)
@@ -80,23 +98,47 @@ def _local_calls(body, *, include_comprehension_bindings=True):
         visit_GeneratorExp = visit_ListComp
 
         def visit_Import(self, node):
-            """导入也会替换当前参数或局部变量的绑定。"""
+            """将 import 引入的本地名称记录为当前作用域写入。
+            Args:
+                node: 当前 import 语句 AST 节点。
+
+            Returns:
+                None；更新访问器的写入计数。
+            """
             for alias in node.names:
                 self.writes[alias.asname or alias.name.split(".")[0]] += 1
 
         def visit_ImportFrom(self, node):
-            """保留显式导入覆盖的真实本地名称。"""
+            """将 from-import 引入的本地名称记录为当前作用域写入。
+            Args:
+                node: 当前 from-import 语句 AST 节点。
+
+            Returns:
+                None；更新访问器的写入计数。
+            """
             for alias in node.names:
                 self.writes[alias.asname or alias.name] += 1
 
         def visit_ExceptHandler(self, node):
-            """异常处理变量在进入和退出分支时都会改写绑定。"""
+            """记录异常目标名称，并访问处理器体内的表达式。
+            Args:
+                node: 当前异常处理器 AST 节点。
+
+            Returns:
+                None；更新写入计数并继续访问子节点。
+            """
             if node.name:
                 self.writes[node.name] += 1
             self.generic_visit(node)
 
         def visit_MatchAs(self, node):
-            """模式匹配捕获属于当前词法作用域。"""
+            """记录模式匹配捕获到的名称，并访问其子模式。
+            Args:
+                node: 当前模式捕获 AST 节点。
+
+            Returns:
+                None；更新写入计数并继续访问子节点。
+            """
             if node.name:
                 self.writes[node.name] += 1
             self.generic_visit(node)
@@ -104,7 +146,13 @@ def _local_calls(body, *, include_comprehension_bindings=True):
         visit_MatchStar = visit_MatchAs
 
         def visit_MatchMapping(self, node):
-            """记录映射模式的剩余成员绑定。"""
+            """记录映射模式 rest 名称的绑定并访问键和值模式。
+            Args:
+                node: 当前映射模式 AST 节点。
+
+            Returns:
+                None；更新写入计数并继续访问子节点。
+            """
             if node.rest:
                 self.writes[node.rest] += 1
             self.generic_visit(node)
@@ -143,7 +191,13 @@ def _local_calls(body, *, include_comprehension_bindings=True):
 def function_binding_writes(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> Counter[str]:
-    """复用接收者分析的词法写入证据，包含闭包 nonlocal 写入。"""
+    """统计函数词法域内的绑定写入，供参数身份解析复用。
+    Args:
+        function: 要分析的函数或异步函数定义。
+
+    Returns:
+        每个绑定名称对应的写入次数，包含闭包中的 nonlocal 写入。
+    """
     return _local_calls(function.body, include_comprehension_bindings=False)[1]
 
 
@@ -152,7 +206,15 @@ def declared_parameter_annotation(
     expression: ast.expr,
     parents: dict[ast.AST, ast.AST],
 ) -> ast.expr | None:
-    """取仍指向原形参的声明；重绑定和推导式同名变量保持未知。"""
+    """解析名称是否仍绑定到函数原始形参的注解。
+    Args:
+        function: 名称所属的函数或异步函数定义。
+        expression: 使用该名称的 AST 表达式。
+        parents: AST 节点到父节点的映射。
+
+    Returns:
+        原形参的注解；发生重绑定或作用域歧义时返回 None。
+    """
     if not isinstance(expression, ast.Name):
         return None
     name = expression.id
@@ -212,7 +274,14 @@ DECLARED_BUILTIN_TYPES = frozenset(
 
 
 def declared_builtin_type(tree: ast.Module, expression: ast.expr) -> str | None:
-    """消费既有词法绑定，解析明确内置声明的容器根或简单类型。"""
+    """解析表达式根是否绑定到 Python 内置类型。
+    Args:
+        tree: 表达式所在模块的 AST。
+        expression: 要解析的表达式节点。
+
+    Returns:
+        已确认的内置类型名称；其他绑定返回 None。
+    """
     from .ast_utils import parent_nodes
     from .state_boundary_rules import resolve_lexical_expression_identity
 
@@ -226,7 +295,14 @@ def declared_builtin_type(tree: ast.Module, expression: ast.expr) -> str | None:
 
 
 def builtin_contract_accepts(actual: str, formal: str) -> bool:
-    """保留 Python 的 bool 子类型及静态声明的数值兼容合同。"""
+    """判断实际类型是否满足已支持的 Python 内置类型合同。
+    Args:
+        actual: 源码证据确定的实际类型名。
+        formal: 形参声明要求的类型名。
+
+    Returns:
+        类型相同或属于已列出的子类型关系时返回 True。
+    """
     return (
         actual == formal
         or formal == "object"
@@ -654,5 +730,11 @@ def typed_receiver_projection(graph):
 
 
 def typed_receiver_edges(graph):
-    """返回既有接收者调用边，保持公开投影入口的结果合同。"""
+    """获取关系图中由既有声明推导出的接收者调用边。
+    Args:
+        graph: 已构建的仓库关系图。
+
+    Returns:
+        接收者投影中的边元组。
+    """
     return typed_receiver_projection(graph)[0]

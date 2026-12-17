@@ -40,7 +40,19 @@ _PartialCaseError = PartialCaseError
 
 
 def _safe_next(iterator, label, source, samples):
-    """Differentiate a failed iterator from ordinary end-of-stream."""
+    """Advance an input or oracle iterator while retaining prior observations.
+    Args:
+        iterator: Iterator whose next value is requested.
+        label: Public Case identity used in error reporting.
+        source: Whether the iterator supplies input or oracle rows.
+        samples: Samples completed before this iterator step.
+
+    Returns:
+        The next item, or a private sentinel at ordinary end-of-stream.
+
+    Raises:
+        PartialCaseError: Advancing the iterator raised an exception.
+    """
     try:
         return next(iterator, _MISSING)
     except Exception as exc:
@@ -48,11 +60,15 @@ def _safe_next(iterator, label, source, samples):
 
 
 def _await_observation(value, loop=None):
-    """Await coroutine, Future or custom awaitable; reuse the case loop when given."""
+    """Resolve an awaitable observation, reusing the Case event loop when supplied.
+    Ordinary values are returned unchanged. Awaitable values run on the provided
+    loop or on a temporary loop managed by ``asyncio.run``.
+    """
     if not inspect.isawaitable(value):
         return value
 
     async def observe():
+        """Await the supplied observation and return its resolved value."""
         return await value
 
     return (
@@ -62,7 +78,10 @@ def _await_observation(value, loop=None):
 
 @contextmanager
 def _stateful_loop():
-    """Preserve background tasks between transitions, then cancel at Case end."""
+    """Keep background tasks available across transitions and close at Case end.
+    Yields:
+        The event loop shared by initialization and operation observations.
+    """
     loop = asyncio.new_event_loop()
     try:
         asyncio.set_event_loop(loop)
@@ -80,7 +99,17 @@ def _stateful_loop():
 
 
 def _invocation(value):
-    """Normalize positional-only and positional/keyword invocation records."""
+    """Normalize positional-only and positional/keyword invocation records.
+    Args:
+        value: A tuple containing positional arguments, optionally followed by
+            a keyword-argument dictionary.
+
+    Returns:
+        Positional and keyword arguments as an ``(args, kwargs)`` pair.
+
+    Raises:
+        TypeError: The invocation record has an unsupported shape.
+    """
     if not isinstance(value, tuple):
         raise TypeError("Each invocation must be (args,) or (args, kwargs)")
     if len(value) == 1 and isinstance(value[0], tuple):
@@ -91,13 +120,38 @@ def _invocation(value):
 
 
 class TestUnit:
-    """Final executor: no subclasses, no project-supplied scheduler."""
+    """Final executor for Case invocations and independent oracle comparisons.
+    The runner owns scheduling. This class validates each observation and keeps
+    stateful transitions on one event loop for the duration of their Case.
+    """
 
     def __init_subclass__(cls, **kwargs):
+        """Keep execution semantics fixed at the public TestUnit boundary.
+        Args:
+            cls: Proposed subclass created by Python's class statement.
+            **kwargs: Metaclass options accepted by the class declaration.
+
+        Raises:
+            TypeError: TestUnit is a final runner class.
+        """
         raise TypeError("TestUnit is final; use python -m rqgtest.run")
 
     @staticmethod
     def run(case: ITestCase, name: str, max_samples: int = 10000) -> list[SampleResult]:
+        """Execute a Case and compare every observation with its oracle.
+        Args:
+            case: Concrete independent or stateful Case instance.
+            name: Stable public identity used to label each sample.
+            max_samples: Maximum accepted rows in an input/oracle stream.
+
+        Returns:
+            Ordered sample results, including FAIL and INVALID outcomes.
+
+        Raises:
+            TypeError: The Case, invocation shape, or oracle stream is invalid.
+            ValueError: A sample limit is invalid or a stream is empty.
+            PartialCaseError: Inputs and oracles end unevenly or iteration fails.
+        """
         if not isinstance(case, (TestCase, StatefulTestCase)):
             raise TypeError("Expected a concrete TestCase or StatefulTestCase")
         if not isinstance(max_samples, int) or max_samples < 1:
@@ -166,7 +220,10 @@ class TestUnit:
 
     @staticmethod
     def _invoke(case, entry, args, kwargs, expected, name, outcome=None, loop=None):
-        """Execute once, preserving the difference between target and oracle exceptions."""
+        """Execute once and compare its observation with an independent oracle.
+        Target exceptions and oracle exceptions are evaluated as distinct outcomes.
+        Oracle errors and non-boolean comparisons are reported as INVALID samples.
+        """
         expected_type = case.type if outcome is None else outcome
         if not isinstance(expected_type, Outcome):
             return SampleResult(name, "INVALID", "Unrecognized expected outcome")
@@ -198,12 +255,31 @@ class TestUnit:
 
     @staticmethod
     def require_pass(report: BatchResult) -> None:
-        """Reject an unsuccessful batch without discarding its failure ledger."""
+        """Raise when the batch is invalid or any sample failed.
+        Args:
+            report: Complete batch ledger to evaluate.
+
+        Returns:
+            None when every sample passes.
+
+        Raises:
+            TestRunFailure: The ledger is unsuccessful and is attached to the error.
+        """
         if not report.succeeded:
             raise TestRunFailure(report)
 
     @staticmethod
     def _stateful(case, entry, name, max_samples):
+        """Run an ordered stateful Case inside one managed event loop.
+        Args:
+            case: Stateful Case supplying initialization and ordered operations.
+            entry: Callable or class returned by the Case entry point.
+            name: Stable public Case identity.
+            max_samples: Maximum number of measured operations.
+
+        Returns:
+            One result for each operation and its corresponding oracle.
+        """
         # One loop for the entire ordered case, including an async factory.
         with _stateful_loop() as loop:
             return TestUnit._stateful_sequence(case, entry, name, max_samples, loop)
@@ -211,11 +287,25 @@ class TestUnit:
     @staticmethod
     def _stateful_sequence(case, entry, name, max_samples, loop):
         """Read only get_input_data(), retaining a target across ordered calls.
-
         Initialization: a leading (args, kwargs) row, if present, constructs
         a class or calls a function factory. It is not a measured operation.
         Operations: (method_or_None, args, kwargs), or (receiver, args[, kwargs])
         for a declared unbound method. Every operation has one oracle.
+
+        Args:
+            case: Stateful Case instance supplying operations and expected values.
+            entry: Production callable or unbound method under test.
+            name: Stable public Case identity.
+            max_samples: Maximum number of measured operations.
+            loop: Event loop shared by initialization and every operation.
+
+        Returns:
+            Ordered sample results for all validated state transitions.
+
+        Raises:
+            TypeError: Input rows or callable targets violate the stateful contract.
+            ValueError: The operation stream is empty.
+            PartialCaseError: An iterator fails, is too long, or has no paired oracle.
         """
         inputs = case.get_input_data()
         if isinstance(inputs, (str, bytes, Mapping)) or not isinstance(

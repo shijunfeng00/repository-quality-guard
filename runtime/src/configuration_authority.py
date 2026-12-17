@@ -244,7 +244,13 @@ def _request_merges(graph, method, producer, path):
             updates[stmt.func.value.id].append(stmt)
 
     def is_dict_copy(value):
-        """复用既有词法绑定，认证实际 dict 复制及单一名称来源。"""
+        """复用既有词法绑定，认证实际 dict 复制及单一名称来源。
+        Args:
+            value: 待检查的 AST 表达式。
+
+        Returns:
+            认证为字典复制时返回 True，否则返回 False。
+        """
         return (
             isinstance(value, ast.Call)
             and len(value.args) == 1
@@ -257,7 +263,13 @@ def _request_merges(graph, method, producer, path):
         )
 
     def unique_binding(name):
-        """重新赋值或多个路径写入保持未知。"""
+        """重新赋值或多个路径写入保持未知。
+        Args:
+            name: 待解析的词法变量名。
+
+        Returns:
+            唯一绑定及其事实，无法唯一确认时返回空值。
+        """
         if writes[name] == 1 and len(bindings[name]) == 1:
             return bindings[name][0]
         return None, None
@@ -391,7 +403,14 @@ def _guarded_mode(graph, method, receiver, mode, constructor, merge, path, metho
 def configuration_authority_findings(
     graph: RepositoryRelationGraph, selected_paths
 ) -> list[Finding]:
-    """给出请求覆盖均一配置模式的 QG145 业务审阅候选；不推断配置授权。"""
+    """给出请求覆盖均一配置模式的 QG145 业务审阅候选；不推断配置授权。
+    Args:
+        graph: 当前仓库的调用及依赖关系图。
+        selected_paths: 本次审计选中的仓库相对路径。
+
+    Returns:
+        符合该候选条件的 Finding 列表。
+    """
     classes = defaultdict(list)
     for symbol, node in graph.nodes.items():
         if node.path not in selected_paths or node.kind != "method":

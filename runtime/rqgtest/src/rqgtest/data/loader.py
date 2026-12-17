@@ -28,14 +28,35 @@ class DataLoader(ABC, Iterable):
     _suffix = ""
 
     def __init__(self, path: str | Path):
+        """Bind this loader to one serialized data file.
+        Args:
+            path: Existing file to read or preprocess when iteration begins.
+        """
         self.source = Path(path)
 
     def preprocessing(self, source: Path, output: Path) -> None:
-        """Optional conversion hook. Write a complete file to ``output``."""
+        """Convert a source file into the loader's serialized format.
+        Args:
+            source: Original fixture file.
+            output: Temporary destination that must contain the complete result.
+
+        Returns:
+            None after writing the converted file.
+
+        Raises:
+            NotImplementedError: The concrete loader does not support conversion.
+        """
         raise NotImplementedError("This loader does not require preprocessing")
 
     def filename(self) -> Path:
-        """Return source or materialize a reusable file in sibling .cache/."""
+        """Resolve the file consumed by the loader.
+        Returns:
+            The source path directly, or a preprocessed cache path beside it.
+
+        Raises:
+            FileNotFoundError: The source is missing or conversion made no file.
+            ValueError: A conversion loader has no declared cache suffix.
+        """
         source = self.source
         if not source.is_file():
             raise FileNotFoundError(f"Expected one data source file: {source}")
@@ -69,29 +90,61 @@ class DataLoader(ABC, Iterable):
         return target
 
     def __iter__(self) -> Iterator[Any]:
+        """Iterate over records deserialized from the resolved source.
+        Yields:
+            Each record returned by the concrete loader.
+        """
         return self._iter(self.filename())
 
     @abstractmethod
     def _iter(self, path: Path) -> Iterator[Any]:
-        """Deserialize and yield complete records from one prepared file."""
+        """Deserialize complete records from one prepared file.
+        Args:
+            path: Source or preprocessed file selected by ``filename``.
+
+        Yields:
+            One serialized record at a time.
+        """
 
 
 class JSONDataLoader(DataLoader):
-    """One JSON document is one record, even when it contains a list."""
+    """Read one JSON document as a single record, including list values.
+    The document's decoded value is yielded intact rather than expanding its
+    contained list into multiple test records.
+    """
 
     _suffix = ".json"
 
     def _iter(self, path: Path) -> Iterator[Any]:
+        """Load the complete JSON document as one record.
+        Args:
+            path: JSON file to read as UTF-8.
+
+        Yields:
+            The value decoded from the document.
+        """
         with path.open("r", encoding="utf-8") as stream:
             yield json.load(stream)
 
 
 class JSONLDataLoader(DataLoader):
-    """Yield one complete JSON value per non-empty line."""
+    """Read one JSON value per nonempty line, preserving nested containers.
+    Blank lines are skipped and each nonempty line is decoded independently.
+    """
 
     _suffix = ".jsonl"
 
     def _iter(self, path: Path) -> Iterator[Any]:
+        """Decode each nonblank line independently.
+        Args:
+            path: UTF-8 JSON Lines file to read.
+
+        Yields:
+            The decoded value from each nonempty line.
+
+        Raises:
+            ValueError: A nonempty line is not valid JSON.
+        """
         with path.open("r", encoding="utf-8") as stream:
             for line_no, line in enumerate(stream, 1):
                 if not line.strip():
@@ -103,11 +156,24 @@ class JSONLDataLoader(DataLoader):
 
 
 class CSVDataLoader(DataLoader):
-    """Yield CSV rows as mappings; no automatic type coercion."""
+    """Read CSV rows as mappings without automatic type coercion.
+    Cell values remain strings so test expectations can state conversions
+    explicitly.
+    """
 
     _suffix = ".csv"
 
     def _iter(self, path: Path) -> Iterator[Any]:
+        """Validate the header and yield each row as a mapping.
+        Args:
+            path: CSV file encoded as UTF-8, optionally with a BOM.
+
+        Yields:
+            A dictionary mapping each header to its cell text.
+
+        Raises:
+            ValueError: The header is absent or repeated, or a row has extra cells.
+        """
         with path.open("r", encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)
             if not reader.fieldnames or len(reader.fieldnames) != len(
@@ -130,6 +196,16 @@ class PickleDataLoader(DataLoader):
     _suffix = ".pkl"
 
     def _iter(self, path: Path) -> Iterator[Any]:
+        """Read consecutive trusted pickle objects until clean end-of-file.
+        Args:
+            path: Trusted binary file containing one or more pickle objects.
+
+        Yields:
+            Each object decoded from the file.
+
+        Raises:
+            pickle.UnpicklingError: A serialized object is malformed.
+        """
         with path.open("rb") as stream:
             while True:
                 # EOF must be distinguished from a truncated/incomplete record.

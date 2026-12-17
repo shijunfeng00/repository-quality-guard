@@ -43,9 +43,18 @@ def populate_framework_registrations(
     edges: set[UsageEdge],
 ) -> None:
     """记录装饰器对真实回调的消费，不声称回调必执行或目标运行时有效。
+        使用冻结 AST、统一词法绑定及依赖声明；本仓同名包、未知包装器、未解析
+        依赖或无已认证模型基类均保留未知。边的位置是实际装饰器，不是函数名。
 
-    使用冻结 AST、统一词法绑定及依赖声明；本仓同名包、未知包装器、未解析
-    依赖或无已认证模型基类均保留未知。边的位置是实际装饰器，不是函数名。
+    Args:
+        graph: 本次分析的仓库关系图。
+        resolver: 解析静态 Python 依赖声明的解析器。
+        owners: 按稳定身份索引的定义所有者。
+        symbols: 按稳定身份索引的符号事实。
+        edges: 用于接收确认的使用关系边。
+
+    Returns:
+        无返回值；将已确认关系写入 edges。
     """
     shadowed = set()
     for source_path in graph.snapshot.paths:

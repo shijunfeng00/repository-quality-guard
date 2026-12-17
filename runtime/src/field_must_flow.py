@@ -629,7 +629,14 @@ def _evaluate_field_initialization_facts(
 def field_initialization_facts(
     snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopology
 ) -> tuple[FieldInitializationFact, ...]:
-    """复用字段读取证明，构造生命周期和字段访问变化使对应分区失效。"""
+    """复用字段读取证明，构造生命周期和字段访问变化使对应分区失效。
+    Args:
+        snapshot: 本次不可变源码分析快照。
+        topology: 由原生 Graph 构建的仓库拓扑。
+
+    Returns:
+        通过边界验证的字段初始化事实元组。
+    """
     inputs = defaultdict(list)
     for fact in topology.instance_field_accesses:
         inputs[fact.path.as_posix()].append(

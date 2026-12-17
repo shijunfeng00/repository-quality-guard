@@ -107,7 +107,17 @@ def _walk(repo, target, direction, parsed, snapshot, runs, issues):
 
 
 def hierarchy_stack(repo, target, parsed, snapshot, current):
-    """输出基类到派生类的路径及目标的去重直接度数。"""
+    """输出基类到派生类的路径及目标的去重直接度数。
+    Args:
+        repo: 待分析仓库根目录。
+        target: 用户指定的目标符号。
+        parsed: 已解析的命令查询参数。
+        snapshot: 本次查询使用的源码快照。
+        current: 当前目标的原生分析结果。
+
+    Returns:
+        供 CLI 展示的继承关系摘要及覆盖说明。
+    """
     sections = {}
     degrees = {}
     issues = []

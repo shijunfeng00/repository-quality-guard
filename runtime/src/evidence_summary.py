@@ -6,7 +6,13 @@ from pathlib import Path
 
 
 def compact(lines):
-    """控制终端上下文预算，保留开头的覆盖边界。"""
+    """控制终端上下文预算，保留开头的覆盖边界。
+    Args:
+        lines: 按重要顺序排列的证据文本行。
+
+    Returns:
+        带换行符的压缩摘要。
+    """
     result = []
     remaining = 6000
     for line in lines:
@@ -22,7 +28,16 @@ def compact(lines):
 
 
 def definition(lines, line, path, radius):
-    """优先保留紧邻定义的注释、函数签名与 Python 文档首行。"""
+    """优先保留紧邻定义的注释、函数签名与 Python 文档首行。
+    Args:
+        lines: 源码分行文本。
+        line: 定义在源码中的一基行号。
+        path: 源码相对路径，用于选择语言处理方式。
+        radius: 目标定义之后需展示的上下文行数。
+
+    Returns:
+        带行号前缀的上下文行列表。
+    """
     start = line - 1
     for index in range(line - 2, max(-1, line - 6), -1):
         if not lines[index].lstrip().startswith(("#", "//", "/*", "*", "///")):
@@ -58,7 +73,13 @@ def definition(lines, line, path, radius):
 
 
 def path_summary(result):
-    """按见证顺序显示实际边，保留路径确定性与未展开边界。"""
+    """按见证顺序显示实际边，保留路径确定性与未展开边界。
+    Args:
+        result: Graph 返回的路径结果记录。
+
+    Returns:
+        压缩后的路径摘要文本。
+    """
     rows = [
         f"{result['source_symbol']} → {result['target_symbol']} · 状态 {result['status']} · 确定性 {result['certainty']} · OPEN_WORLD · 未闭合边界 {len(result['frontiers'])}"
     ]
@@ -79,7 +100,15 @@ def path_summary(result):
 
 
 def argument_text(repo: Path, call, argument):
-    """只从与调用记录摘要一致的源码中提取实参。"""
+    """只从与调用记录摘要一致的源码中提取实参。
+    Args:
+        repo: 源码快照所在仓库根目录。
+        call: 已验证的调用位置与源码摘要。
+        argument: 调用结果中该实参的字节区间。
+
+    Returns:
+        规范化后的实参源码文本；身份不符时抛出异常。
+    """
     path = (repo / call["source_path"]).resolve()
     if not path.is_relative_to(repo):
         return "UNKNOWN"
@@ -91,7 +120,15 @@ def argument_text(repo: Path, call, argument):
 
 
 def variable_summary(repo, document, limit):
-    """用原生绑定区分读写位置和有形参映射的调用点。"""
+    """用原生绑定区分读写位置和有形参映射的调用点。
+    Args:
+        repo: 查询目标所在仓库根目录。
+        document: Graph 返回的变量证据文档。
+        limit: 摘要展示的最大调用关系数量。
+
+    Returns:
+        包含变量绑定、读写和上下游关系的摘要文本。
+    """
     name = document["variable"]
     source = (document.get("target") or {}).get("source", {})
     owner = ".".join(source.get("declaration_segments", [])[1:])
@@ -157,7 +194,14 @@ def variable_summary(repo, document, limit):
 
 
 def reference_summary(result, limit):
-    """将原生引用压缩到一行一处，不把未判定的引用视为调用。"""
+    """将原生引用压缩到一行一处，不把未判定的引用视为调用。
+    Args:
+        result: Graph 返回的引用查询结果。
+        limit: 最多展示的引用数量。
+
+    Returns:
+        引用摘要行列表。
+    """
     hits = result.records[0]["hits"]
     rows = [f"── 引用 {len(hits)} · {result.status} · OPEN_WORLD ──"]
     for index, hit in enumerate(hits[:limit]):
@@ -173,14 +217,30 @@ def reference_summary(result, limit):
 
 
 def degree_label(degrees):
-    """按不同直接邻居计数。未查询的一侧不能记作零。"""
+    """按不同直接邻居计数。未查询的一侧不能记作零。
+    Args:
+        degrees: 包含已查询方向邻居数量的映射。
+
+    Returns:
+        终端显示的度数标签；未查询方向保持未知标记。
+    """
     return (
         f"已见入度 {degrees.get('callers', '?')} · 出度 {degrees.get('callees', '?')}"
     )
 
 
 def stack_section(direction, frames, depth, *, inheritance=False, full=False):
-    """先保留靠近当前帧的调用点，再按阅读方向排列。每侧独立限制字符开销。"""
+    """先保留靠近当前帧的调用点，再按阅读方向排列。每侧独立限制字符开销。
+    Args:
+        direction: 调用者或被调用者方向。
+        frames: 按层级分组的调用帧及其文本。
+        depth: 允许展示的最大追踪层数。
+        inheritance: 是否用继承关系标签展示。
+        full: 是否保留帧的完整文本。
+
+    Returns:
+        带层级和截断提示的栈关系行列表。
+    """
     up = direction == "callers"
     label = "上游 callers" if up else "下游 callees"
     if inheritance:
@@ -218,7 +278,18 @@ def stack_section(direction, frames, depth, *, inheritance=False, full=False):
 
 
 def call_stack(repo, target, parsed, snapshot, status, current):
-    """展示每一层到当前帧的完整路径和新加入的调用点。"""
+    """展示每一层到当前帧的完整路径和新加入的调用点。
+    Args:
+        repo: 查询目标所在仓库根目录。
+        target: 用户指定的函数或符号。
+        parsed: 已解析的命令查询参数。
+        snapshot: 本次调用查询使用的源码快照。
+        status: 仓库快照的覆盖状态。
+        current: 目标当前层级的原生查询结果。
+
+    Returns:
+        供终端展示的上下游调用关系摘要。
+    """
     from .evidence_lookup import native_call_edges, source_excerpt
 
     sections = {}

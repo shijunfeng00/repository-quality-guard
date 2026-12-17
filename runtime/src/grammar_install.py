@@ -95,7 +95,13 @@ def _unpack(archive, stage, names):
 
 
 def main(languages):
-    """在安装阶段下载指定平台的发布包，校验长度、版本、摘要。"""
+    """在安装阶段下载指定平台的发布包，校验长度、版本、摘要。
+    Args:
+        languages: 需要安装的语言名称集合。
+
+    Returns:
+        成功时返回进程状态码；下载或校验失败时报告错误。
+    """
     from tree_sitter_language_pack import cache_dir
 
     if importlib.metadata.version("tree-sitter-language-pack") != VERSION:

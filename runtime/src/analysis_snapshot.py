@@ -124,7 +124,11 @@ class RepositoryAnalysisSnapshot:
         return is_test_path(path, project_name)
 
     def input_manifest(self) -> dict[str, object]:
-        """公开实际源码子集与完整已枚举输入清单，保留覆盖边界。"""
+        """公开实际源码子集与完整已枚举输入清单，保留覆盖边界。
+
+        Returns:
+            包含 schema 标识、各输入路径及其来源信息的字典。
+        """
         rows = {path: self.inputs[path].to_dict() for path in sorted(self.inputs)}
         return {
             "schema": "rqg.source-inputs.v1",

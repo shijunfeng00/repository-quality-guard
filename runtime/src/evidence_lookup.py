@@ -185,7 +185,9 @@ def native_source_bytes(
 
 @dataclass(frozen=True, slots=True)
 class ContractSchemaFieldInput:
-    """One source-bound TypedDict field contract passed to native Graph."""
+    """One source-bound TypedDict field contract passed to native Graph.
+    字段身份由原生声明和源码快照确认，供 Graph 请求使用。
+    """
 
     schema_symbol_id: str
     path: str
@@ -198,7 +200,9 @@ class ContractSchemaFieldInput:
 
 @dataclass(frozen=True, slots=True)
 class ContractProducerInput:
-    """One source-bound producer declaration, not a Python-derived flow edge."""
+    """One source-bound producer declaration, not a Python-derived flow edge.
+    该结构仅传递生产者声明，不包含 Python 推导的调用边。
+    """
 
     schema_symbol_id: str
     producer_symbol_id: str
@@ -210,7 +214,9 @@ class ContractProducerInput:
 
 @dataclass(frozen=True, slots=True)
 class ContractConsumerBindingInput:
-    """One TypedDict-annotated consumer parameter, even when it has no field read."""
+    """One TypedDict-annotated consumer parameter, even when it has no field read.
+    即便形参没有读取字段，也保留其声明身份。
+    """
 
     schema_symbol_id: str
     consumer_symbol_id: str
@@ -224,7 +230,9 @@ class ContractConsumerBindingInput:
 
 @dataclass(frozen=True, slots=True)
 class ContractConsumerInput:
-    """One source-bound consumer field read, without Python guard/path verdicts."""
+    """One source-bound consumer field read, without Python guard/path verdicts.
+    此输入不携带 Python 守卫分析或路径判定。
+    """
 
     schema_symbol_id: str
     consumer_symbol_id: str
@@ -239,7 +247,9 @@ class ContractConsumerInput:
 
 @dataclass(frozen=True, slots=True)
 class ContractEvidenceInput:
-    """Stable domain DTO; Bifrost independently revalidates every source fact."""
+    """Stable domain DTO; Bifrost independently revalidates every source fact.
+    Graph 会重新验证输入中每项源代码事实。
+    """
 
     source_snapshot_sha256: str
     schema_fields: tuple[ContractSchemaFieldInput, ...]
@@ -252,7 +262,10 @@ class ContractEvidenceInput:
     schema: str = "rqg.graph.contract_evidence.request.v1"
 
     def to_payload(self) -> dict[str, object]:
-        """Return the exact JSON request contract without legacy solver facts."""
+        """Return the exact JSON request contract without legacy solver facts.
+        Returns:
+            不包含旧求解器事实的 JSON 兼容请求对象。
+        """
         return {
             "schema": self.schema,
             "source_snapshot_sha256": self.source_snapshot_sha256,
@@ -321,9 +334,16 @@ def build_contract_evidence_input(
     target: dict[str, object],
 ) -> ContractEvidenceInput:
     """Project only TypedDict domain contracts from one native declaration snapshot.
+        No RepositoryRelationGraph, Python call graph, guard solver, parameter
+        forwarding facts, or side-effect facts are built or passed to Rust.
 
-    No RepositoryRelationGraph, Python call graph, guard solver, parameter
-    forwarding facts, or side-effect facts are built or passed to Rust.
+    Args:
+        repository: 待分析仓库根目录。
+        declarations: 同一源码快照的原生声明查询结果。
+        target: 选定的 TypedDict 字段、生产者和消费者合同。
+
+    Returns:
+        交由原生 Graph 复核的 ContractEvidenceInput。
     """
     if (
         declarations.operation != "declarations"
@@ -2136,7 +2156,14 @@ _CALL_SEMANTIC_DIAGNOSTIC_CODES = frozenset(
 
 
 def confirm_graph_snapshot(repository, declarations):
-    """Revalidate the session source and models, keeping the actual receipt."""
+    """Revalidate the session source and models, keeping the actual receipt.
+    Args:
+        repository: 本次查询的仓库根目录。
+        declarations: 需要复核快照身份的原生声明结果。
+
+    Returns:
+        快照一致时正常返回，否则抛出异常。
+    """
     snapshot = declarations.snapshot["sha256"]
     if (
         _ACTIVE_GRAPH_SESSION.get() is not None

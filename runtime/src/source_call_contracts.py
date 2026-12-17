@@ -98,7 +98,14 @@ def source_function_signature(
 
 
 def join_none_domains(domains: list[str]) -> str:
-    """合并实际值域；未知覆盖保持开放，NONE 与 NON_NONE 合并为 MAYBE。"""
+    """合并调用观察到的值域，并保留不确定性。
+    Args:
+        domains: 各个调用点推导出的值域名称。
+
+    Returns:
+        全部相同时返回该值域；包含 UNKNOWN 时返回 UNKNOWN；
+        其余混合情况返回 MAYBE。
+    """
     values = set(domains)
     if not values or "UNKNOWN" in values:
         return "UNKNOWN"
@@ -108,7 +115,13 @@ def join_none_domains(domains: list[str]) -> str:
 
 
 def none_identity_test(test: ast.expr) -> tuple[ast.Name, bool] | None:
-    """只识别 Python 身份比较的单个 None 分支，返回被读名字及真分支非空性。"""
+    """识别单个名称与 None 之间的 `is` 或 `is not` 比较。
+    Args:
+        test: 待分析的条件表达式。
+
+    Returns:
+        被比较的名称及条件为真时名称是否非空；不符合形式时返回 None。
+    """
     if not isinstance(test, ast.Compare) or len(test.ops) != 1:
         return None
     op = test.ops[0]

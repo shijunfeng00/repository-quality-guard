@@ -143,7 +143,13 @@ class WorktreeReader:
     """
 
     def __init__(self, root: Path):
-        """Resolve the repository root and locate its private input store."""
+        """初始化工作树读取器及其进程私有内容数据库。
+        Args:
+            root: 需要读取的 Git 工作树根目录。
+
+        Raises:
+            FileNotFoundError: 根目录不存在时抛出。
+        """
         self.root = root.resolve(strict=True)
         self.stats = WorktreeReadStats()
         self._boot, self._mounts = _mounts()
@@ -156,7 +162,13 @@ class WorktreeReader:
         self._connection: sqlite3.Connection
 
     def __enter__(self) -> WorktreeReader:
-        """Open the input store and begin its serialized capture transaction."""
+        """打开内容数据库并开始一次串行捕获事务。
+        Returns:
+            当前读取器，可用于检查路径并读取经身份验证的文件内容。
+
+        Raises:
+            sqlite3.Error: 数据库初始化或事务开始失败时抛出。
+        """
         connection = sqlite3.connect(self._database, timeout=300)
         try:
             connection.executescript(
@@ -181,7 +193,12 @@ class WorktreeReader:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback) -> None:
-        """Finish the capture transaction and release the database connection."""
+        """按上下文执行结果提交或回滚，并关闭数据库连接。
+        Args:
+            exc_type: 上下文中异常的类型；正常退出时为 None。
+            exc_value: 上下文中异常实例；正常退出时为 None。
+            traceback: 异常回溯对象；正常退出时为 None。
+        """
         try:
             if exc_type is None:
                 self._connection.commit()

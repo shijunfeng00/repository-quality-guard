@@ -56,7 +56,9 @@ class GitRootLookup:
 
 @dataclass(slots=True, frozen=True)
 class GitComparisonPlan:
-    """Bind a Git baseline to one immutable commit and comparison target."""
+    """Bind a Git baseline to one immutable commit and comparison target.
+    比较计划供审计阶段共享，避免后续阶段重新解析可变引用。
+    """
 
     base_revision: str
     target_label: str
@@ -435,9 +437,15 @@ def _relevant_worktree_changes(status_output: str) -> list[str]:
 
 def resolve_git_commit(root: Path, revision: str) -> str:
     """Resolve any commit-ish to one immutable full Git object ID.
+        Symbolic refs are accepted only at the boundary. All downstream audit
+        stages receive the resulting object ID, never the caller's mutable alias.
 
-    Symbolic refs are accepted only at the boundary. All downstream audit
-    stages receive the resulting object ID, never the caller's mutable alias.
+    Args:
+        root: 项目仓库根目录。
+        revision: 提交哈希、分支名、标签或其他可解析的 revision 表达式。
+
+    Returns:
+        对应提交的完整 Git 对象 ID。
     """
     result = run_readonly_git(
         root,
@@ -454,9 +462,15 @@ def git_comparison_plan(
     target: AuditTarget, args: argparse.Namespace
 ) -> GitComparisonPlan:
     """Resolve the selected baseline once and bind the audit to its commit ID.
+        The original user expression is retained only in the human-readable
+        provenance. ``base_revision`` is always the immutable full commit ID.
 
-    The original user expression is retained only in the human-readable
-    provenance. ``base_revision`` is always the immutable full commit ID.
+    Args:
+        target: 已解析的审计目标及其 Git 范围。
+        args: 审计命令解析得到的选项。
+
+    Returns:
+        包含基线提交 ID 与比较目标的 GitComparisonPlan。
     """
     requested_target = "STAGED" if args.staged else "WORKTREE"
     if not target.git_enabled:

@@ -11,7 +11,10 @@ from typing import Any, Callable, Literal
 
 
 class Outcome(Enum):
-    """Expected observable result of a production invocation."""
+    """Expected observable result of a production invocation.
+    RETURN records a returned value as the observation. EXCEPTION records a
+    raised exception as the observation for comparison with the oracle.
+    """
 
     RETURN = "return"
     EXCEPTION = "exception"
@@ -28,6 +31,10 @@ class CaseConfig:
     process: Literal["pool", "main"] = "pool"
 
     def __post_init__(self) -> None:
+        """Reject scheduling modes that the runner does not implement.
+        Raises:
+            ValueError: The process field is neither ``pool`` nor ``main``.
+        """
         if self.process not in ("pool", "main"):
             raise ValueError("CaseConfig.process must be 'pool' or 'main'")
 
@@ -61,6 +68,19 @@ class _DirectLeafMeta(ABCMeta):
     """
 
     def __new__(mcls, name, bases, namespace, **kwargs):
+        """Create a concrete Case leaf and register it during module discovery.
+        Args:
+            name: Class declaration name.
+            bases: Direct base classes from the class statement.
+            namespace: Class attributes and methods being defined.
+            **kwargs: Metaclass options forwarded to ``ABCMeta``.
+
+        Returns:
+            The validated class object.
+
+        Raises:
+            TypeError: The class violates the direct-leaf or abstract-method contract.
+        """
         result = super().__new__(mcls, name, bases, namespace, **kwargs)
         if result.__module__ == __name__ and name == "ITestCase":
             return result
@@ -85,20 +105,34 @@ class _DirectLeafMeta(ABCMeta):
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class _CaseMetadata:
-    """Store validated execution policy without adding value equality to Cases."""
+    """Store validated execution policy without adding value equality to Cases.
+    The metadata is frozen separately so concrete Case equality retains normal
+    object identity semantics.
+    """
 
     type: Outcome
     config: CaseConfig
 
 
 class ITestCase(_CaseMetadata, ABC, metaclass=_DirectLeafMeta):
-    """Sole abstract contract, including immutable execution metadata."""
+    """Sole abstract contract, including immutable execution metadata.
+    Concrete cases inherit directly from TestCase or StatefulTestCase and
+    provide an invocation target, inputs, an independent oracle, and comparison.
+    """
 
     __slots__ = ()
 
     def __init__(
         self, *, type: Outcome = Outcome.RETURN, config: CaseConfig | None = None
     ) -> None:
+        """Initialize immutable outcome and scheduling metadata.
+        Args:
+            type: Whether the oracle expects a returned value or raised exception.
+            config: Optional process scheduling policy, defaulting to the pool.
+
+        Raises:
+            TypeError: Either metadata value has an unsupported type.
+        """
         if not isinstance(type, Outcome):
             raise TypeError("Case type must be Outcome.RETURN or Outcome.EXCEPTION")
         if config is not None and not isinstance(config, CaseConfig):
@@ -106,29 +140,57 @@ class ITestCase(_CaseMetadata, ABC, metaclass=_DirectLeafMeta):
         super().__init__(type, config or CaseConfig())
 
     def __setattr__(self, name: str, value: object) -> None:
+        """Prevent mutation of Case metadata and instance state.
+        Args:
+            name: Attribute whose assignment was attempted.
+            value: Proposed attribute value.
+
+        Raises:
+            AttributeError: Case objects are immutable after construction.
+        """
         raise AttributeError(
             "Case metadata and state are immutable; use super().__init__"
         )
 
     @abstractmethod
     def get_enterpoint(self) -> Callable[..., Any]:
-        """Return the real production callable or class, without invoking it."""
+        """Return the production callable or class without invoking it.
+        Returns:
+            The callable that receives each input sample.
+        """
 
     @abstractmethod
     def get_input_data(self) -> Any:
-        """Return an invocation or iterable of independent/ordered invocations."""
+        """Return one invocation or the case's invocation sequence.
+        Returns:
+            A direct invocation tuple, an iterable of invocation tuples, or the
+            ordered iterable consumed by StatefulTestCase.
+        """
 
     @abstractmethod
     def get_output_data(self) -> Any:
-        """Provide independently determined expected outputs or exceptions."""
+        """Provide independently determined expected outputs or exceptions.
+        Returns:
+            One oracle value, or an iterable aligned with the input samples.
+        """
 
     @abstractmethod
     def equals(self, expected: Any, actual: Any) -> bool:
-        """Compare each independently specified oracle with one observation."""
+        """Compare an oracle with one production observation.
+        Args:
+            expected: Independently specified value or expected exception.
+            actual: Value returned or exception raised by the production callable.
+
+        Returns:
+            True when this observation satisfies the oracle.
+        """
 
 
 class TestCase(ITestCase):
-    """Execute independent inputs; classes/constructors are normal callables."""
+    """Execute independent inputs and compare each with its own oracle.
+    A class or constructor can be the entry point like any other callable. Each
+    sample is invoked independently without retaining instance state.
+    """
 
 
 class StatefulTestCase(ITestCase):

@@ -4,6 +4,13 @@ from collections import deque
 
 
 def _span(row):
+    """读取来源范围中的起始行号并校验位置记录。
+    Args:
+        row: Graph 返回的来源范围映射。
+
+    Returns:
+        有效起始行号，无法确定时返回未知值。
+    """
     source = row["source_range"]
     return source["start_byte"], source["end_byte"]
 
@@ -50,7 +57,19 @@ def _ports(result, owner):
 def parameter_trace(
     repository, root, document, parsed, snapshot, initial, *, parameter_ports=False
 ):
-    """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。"""
+    """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。
+    Args:
+        repository: 仓库根目录。
+        root: 本次隔离查询使用的工作树。
+        document: 目标函数及参数的原生证据。
+        parsed: 已解析的查询参数。
+        snapshot: 固定的源码快照身份。
+        initial: 初始目标记录。
+        parameter_ports: 按符号身份索引的参数端口。
+
+    Returns:
+        已验证的上下游参数关系及开放边界。
+    """
     from .evidence_lookup import query_graph
     from .evidence_summary import argument_text
 
@@ -62,6 +81,13 @@ def parameter_trace(
     reasons = document["open_reasons"]
 
     def checked(operation, **options):
+        """查询 Graph 并核对结果仍属于当前源码快照。
+        Args:
+            operation: 要执行的 Graph 查询操作。
+
+        Returns:
+            符合快照身份的查询结果；失败或变化时抛出异常。
+        """
         result = query_graph(repository, operation, **options)
         if result.snapshot.get("sha256") != snapshot:
             raise RuntimeError("跨函数追踪期间源码快照变化")
@@ -72,6 +98,13 @@ def parameter_trace(
         return result
 
     def lookup(owner):
+        """按声明所有者取得或缓存其参数端口。
+        Args:
+            owner: 原生声明所有者记录。
+
+        Returns:
+            该声明对应的参数端口集合。
+        """
         key = owner["declaration_id"]
         if key not in ports:
             path = owner["source_path"]

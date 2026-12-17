@@ -24,6 +24,17 @@ _LOADER_BASES = frozenset(
 
 
 def _inspect_module(path: Path) -> set[str]:
+    """Validate one test module's top-level layout without importing it.
+    Args:
+        path: Python source file expected to contain direct Case classes.
+
+    Returns:
+        Names of concrete Case classes declared in the module.
+
+    Raises:
+        SyntaxError: The source cannot be parsed.
+        ValueError: The module contains unsupported top-level declarations.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names = set()
     loader_count = 0
@@ -78,6 +89,13 @@ def _inspect_module(path: Path) -> set[str]:
 
 
 def _imported_loader_bases(tree: ast.Module) -> set[str]:
+    """Collect recognized DataLoader names imported by a parsed module.
+    Args:
+        tree: Parsed test-module syntax tree.
+
+    Returns:
+        Local names that refer to built-in rqgtest loader classes.
+    """
     bases: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module in (
@@ -132,15 +150,46 @@ def _inspect_dataloader_module(path: Path) -> None:
 
 
 def _is_data_file(path: Path, root: Path) -> bool:
-    """Data fixtures can include deliberately invalid Python source samples."""
+    """Identify data-only roots that discovery must not import as test modules.
+    Args:
+        path: Candidate file beneath the configured test root.
+        root: Root used to interpret the candidate's relative directory.
+
+    Returns:
+        True when the first relative directory is reserved for test data.
+    """
     return path.relative_to(root).parts[0] in _DATA_DIRS
 
 
 def _is_loader_file(path: Path, root: Path) -> bool:
+    """Identify loader modules that use their restricted discovery contract.
+    Args:
+        path: Candidate file beneath the configured test root.
+        root: Root used to interpret the candidate's relative directory.
+
+    Returns:
+        True when the file is in the dedicated ``dataloaders`` directory.
+    """
     return path.relative_to(root).parts[0] == "dataloaders"
 
 
 def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
+    """Validate and import Case modules under a test root.
+    Args:
+        root: Directory containing test modules and any permitted package markers.
+        selected_files: Optional exact module paths to import. Each selected file
+            is validated with the same top-level Case contract.
+
+    Returns:
+        A pair containing ordered ``(module::Case, instance)`` entries and
+        SHA-256 hashes keyed by root-relative module path.
+
+    Raises:
+        ValueError: The root, selected files, module declarations, or discovered
+            Case set violates the test layout contract.
+        SyntaxError: A selected Python source file cannot be parsed.
+        ImportError: A discovered module cannot be loaded.
+    """
     if not root.is_dir():
         raise ValueError(f"Test root missing: {root}")
     # Targeted discovery imports only selected modules, retaining full

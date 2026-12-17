@@ -32,7 +32,22 @@ def to_result_v1(
     runtime: str | None = None,
     platform_id: str | None = None,
 ) -> dict:
-    """Project existing sample evidence without serializing target-language objects."""
+    """Project an execution report into the versioned cross-language format.
+    Args:
+        report: Completed sample ledger produced by rqgtest.
+        target: Repository-relative identity of the audited production target.
+        case_sha256: Source hashes keyed by discovered Case path.
+        language: Target language identifier supported by protocol v1.
+        executor: Name of the runner that produced the report.
+        runtime: Optional runtime identity; defaults to the active Python version.
+        platform_id: Optional platform identity; defaults to the current host.
+
+    Returns:
+        A protocol-v1 mapping containing environment and per-sample evidence.
+
+    Raises:
+        ValueError: The projected payload violates protocol-v1 invariants.
+    """
     payload = {
         "protocol_version": PROTOCOL_VERSION,
         "executor": executor,
@@ -55,12 +70,27 @@ def to_result_v1(
 
 def validate_result_v1(payload: object) -> None:
     """Validate protocol-v1 fields plus cross-field ledger invariants.
-
     Zero dependencies for a Python consumer. The JSON Schema under protocol/
     is the cross-language structural contract; this enforces its semantic
     invariants without requiring a network-accessible schema resolver.
+
+    Args:
+        payload: Decoded object expected to follow the protocol-v1 schema.
+
+    Returns:
+        None when every structural and semantic invariant is satisfied.
+
+    Raises:
+        ValueError: A field, type, hash, or ledger invariant is invalid.
     """
     def fail(reason: str) -> None:
+        """Raise the protocol's consistent validation exception.
+        Args:
+            reason: Description of the failed structural or semantic check.
+
+        Raises:
+            ValueError: Always, with the protocol identifier and reason.
+        """
         raise ValueError(f"Invalid rqgtest/result/v1: {reason}")
 
     if not isinstance(payload, dict):

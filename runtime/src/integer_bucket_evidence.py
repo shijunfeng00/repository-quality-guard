@@ -17,7 +17,16 @@ def integer_bucket_origins(
     call: ast.Call,
     parents: dict[ast.AST, ast.AST],
 ) -> tuple[int, ...]:
-    """证明遍历自建整数桶时的第二次转换；未知容器用途不形成证明。"""
+    """识别遍历自建整数桶时的冗余整数转换。
+    Args:
+        facts: 包含函数源码与符号信息的模块事实。
+        function: 正在检查的函数定义。
+        call: 候选的整数转换调用。
+        parents: AST 节点到其直接父节点的映射。
+
+    Returns:
+        可证明冗余转换的位置行号；无法确认时返回空元组。
+    """
     if (
         len(call.args) != 1
         or call.keywords

@@ -682,7 +682,11 @@ def _read_graph_session_responses(
 
 
 def _stop_graph_session(
-    process: subprocess.Popen[str], stderr: TextIO, reader: threading.Thread | None
+    process: subprocess.Popen[str],
+    stderr: TextIO,
+    reader: threading.Thread | None,
+    *,
+    grace_seconds: float = 2,
 ) -> tuple[int | None, str]:
     """Close a Graph JSONL process and return its exit diagnostics."""
     close_error = ""
@@ -694,7 +698,7 @@ def _stop_graph_session(
                 close_error = f"Graph Session stdin close failed: {exc}"
     if process.poll() is None:
         try:
-            process.wait(timeout=2)
+            process.wait(timeout=grace_seconds)
         except subprocess.TimeoutExpired:
             process.terminate()
             try:
@@ -849,7 +853,9 @@ def _graph_process(
         raise
     else:
         if not state["closed"]:
-            return_code, detail = _stop_graph_session(process, stderr, reader)
+            return_code, detail = _stop_graph_session(
+                process, stderr, reader, grace_seconds=10
+            )
             if return_code != 0:
                 raise RuntimeError(f"Graph Session 退出码异常: {return_code}: {detail}")
 

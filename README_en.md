@@ -29,6 +29,9 @@ Repository Quality Guard (RQG) is a cross-language code quality audit skill for 
 | Excessive defensive checks | Where is external input validated? Which checks still serve a purpose after that boundary? |
 | Silent fallbacks | Can callers distinguish malformed results from a genuine empty search? Which test catches a dropped batch? |
 | Redundant code | Does a shared parser already exist? Could another compatibility branch give different answers for the same input? |
+| Tests pass despite lost results | A query with three known matches returns an empty list. Does the test check all three IDs or only HTTP 200? |
+
+**RQG also audits the tests.** The [rqgtest protocol](references/TEST.md) separates the production entry point, input samples and independently defined expectations. For recognized cases, RQG can block empty input sets, comparisons that ignore the actual output or always pass, and tests that call the function under test to generate expected results.
 
 ## Install
 

@@ -20,7 +20,8 @@ The macros require a real `TestCase` / `StatefulTestCase` implementation at comp
 Rust SDK is verified with edition 2021 and Rust 1.99.1; earlier versions are not claimed.
 
 For a fixed-version offline consumer, unpack the distributable `.crate` archive
-and set the dependency to the unpacked directory with `version = "=0.2.8-dev.0"`.
+and use the unpacked directory as the dependency path. Set the exact version
+requirement to the `package.version` in that directory’s `Cargo.toml`.
 After calling `run_case`, use `to_result_v1(&batch, case_id, target, &[source_path])`
 to generate a `rqgtest/result/v1` JSON ledger. The SDK reads each source file
 and computes its SHA-256; no supplied digest is trusted. The report includes the

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
 
+from .report_schema import REPORT_FILENAME
 from .config import (
     PROJECT_CONFIG_FILES,
     GuardConfig,
@@ -586,7 +587,7 @@ def worktree_analysis_snapshot(
     inputs = gitlink_source_inputs(root, config, records=index_records)
     with WorktreeReader(root) as reader:
         for relative in paths:
-            if relative in inputs:
+            if relative == REPORT_FILENAME or relative in inputs:
                 continue
             status = reader.inspect(relative)
             boundary = ""
@@ -717,6 +718,8 @@ def directory_analysis_snapshot(
         if not candidate.is_file():
             continue
         relative = candidate.relative_to(root).as_posix()
+        if relative == REPORT_FILENAME:
+            continue
         inputs[relative] = source_input(relative, config)
         language = source_language(relative, config)
         is_project_config = script_project_config(relative, config)
@@ -883,7 +886,11 @@ def _git_analysis_snapshot(
     unsupported = []
     selected = []
     for relative, mode, object_id in _git_entries(records, indexed):
-        if relative in inputs or (not indexed and mode not in {"100644", "100755"}):
+        if (
+            relative == REPORT_FILENAME
+            or relative in inputs
+            or (not indexed and mode not in {"100644", "100755"})
+        ):
             continue
         inputs[relative] = source_input(relative, config)
         language = source_language(relative, config)

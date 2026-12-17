@@ -22,7 +22,7 @@ FLOW = """找复用 → 追影响 → 运行测试 → 审计 → 复核
 HELP = {
     "rule": "rule CODE [CODE ...] [--json]\n例如 rqg rule QG195 QG004。离线按序查修复卡，修复后重跑 audit。",
     "test": "test [--tests-root DIR] [--list] [--file PATH | --files PATH ...] [--case ID] [--report FILE]\n例如 rqg test --file tests/test_api.py。保留 rqgtest 原回执和退出码，之后运行 audit。",
-    "audit": "audit [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--json-output FILE] [--mode MODE] [--targets-manifest FILE]\n例如 rqg audit --staged。3 表示报告待补全，按报告填写后执行相同范围的 verify。",
+    "audit": "audit [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--json-output FILE] [--mode MODE] [--targets-manifest FILE] [--semantic-cache]\n--mode ignore-diff --semantic-cache 复用单项目旧报告，跨快照草稿需复核。\n例如 rqg audit --staged。3 表示报告待补全，按报告填写后执行相同范围的 verify。",
     "verify": "verify [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--mode MODE] [--details]\n例如 rqg verify --staged。0 通过，1 拒绝，3 报告不完整，5 需复核。用 --details 展开问题。",
     "api": "api {search,build} [--repo PATH] [--output DIR] [--json]\n多语言检索示例 rqg api search 订单金额 'order amount'。search 默认在项目外建索引，build 显式导出。用 rqg api search --help 查看参数。",
     "api search": "api search QUERY [QUERY ...] [--terms TEXT] [--limit N] [--output DIR] [--profile PROFILE] [--json]\n多语言示例 rqg api search 订单金额 'order amount'。每个查询独立评分，合并排名。含空格的查询请加引号。默认返回前 10 项，用 graph show 查影响。空结果不代表能力不存在。注释可能缺失或语言不同，试用用户语言和英文关键词分别检索，已知符号时直接搜原名。",

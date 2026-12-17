@@ -79,6 +79,33 @@ done
 """
 
 
+def _exclude_report(root: Path) -> None:
+    """将根目录的生成报告加入项目 .gitignore。"""
+    report = "代码质量审计报告.md"
+    tracked = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", report],
+        capture_output=True,
+        check=False,
+    )
+    if tracked.returncode == 0:
+        print(
+            f"pre-push: {report} 已被 Git 跟踪，忽略规则不会移除已有跟踪。",
+            file=sys.stderr,
+        )
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--no-index", "-q", "--", report],
+        check=False,
+    )
+    if ignored.returncode == 0:
+        return
+    ignore_file = root / ".gitignore"
+    content = ignore_file.read_text(encoding="utf-8") if ignore_file.exists() else ""
+    line = "/" + report
+    separator = "\n" if content and not content.endswith("\n") else ""
+    with ignore_file.open("a", encoding="utf-8") as handle:
+        handle.write(separator + line + "\n")
+
+
 def main() -> int:
     """安装当前版本的托管 pre-push hook。\n\n    Returns:\n        安装成功返回 0；目标无效或已有非托管 hook 时返回 1。\n"""
     default_repo = Path(__file__).resolve().parents[4]
@@ -122,6 +149,7 @@ def main() -> int:
             hook_path.chmod(
                 hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
             )
+            _exclude_report(root)
             print("Repository Quality Guard pre-push hook: READY")
             return 0
     hook_path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,6 +157,7 @@ def main() -> int:
     hook_path.chmod(
         hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
     )
+    _exclude_report(root)
     print("Repository Quality Guard pre-push hook: READY")
     return 0
 

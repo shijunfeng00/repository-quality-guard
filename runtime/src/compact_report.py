@@ -1450,6 +1450,77 @@ def render_compact_report(
     )
 
 
+def reuse_semantic_review(previous: str, current: str) -> str:
+    """按完整发现证据复用旧报告中的人工说明，跨快照保留待复核状态。
+
+    Args:
+        previous: 项目本地的上一次报告。
+        current: 本轮重新生成的报告。
+    Returns:
+        仅补入人工列的报告。旧快照的证据绑定和放行结论不会转移。
+    """
+    old = front_matter(previous)
+    new = front_matter(current)
+    digest = old.get("change_digest", "")
+    if (
+        not digest
+        or digest == new["change_digest"]
+        or old.get("report_schema") != REPORT_SCHEMA
+        or old.get("audit_mode") != new["audit_mode"]
+    ):
+        return current
+    before = {m["name"]: m["body"] for m in AUTO_BLOCK.finditer(previous)}
+    after = {m["name"]: m["body"] for m in AUTO_BLOCK.finditer(current)}
+
+    def context(blocks: dict[str, str]) -> list[str]:
+        """提取项目及策略标识，允许发现数量变化。
+
+        Args:
+            blocks: 报告的自动事实区块。
+        Returns:
+            项目路径、快照类型、策略来源及接口审批要求。
+        """
+        return [
+            line
+            for section in ("metadata", "source_inputs")
+            for line in blocks.get(section, "").splitlines()
+            if line.startswith(("- Profile", "- 接口新增审批", "- 源码根"))
+        ]
+
+    if not context(before) or context(before) != context(after):
+        return current
+    evidence = {
+        line.rpartition(" | `")[0]
+        for line in before.get("review_evidence", "").splitlines()
+    }
+    comparable = {
+        line.split(" | ", 1)[0][2:]
+        for line in after["review_evidence"].splitlines()
+        if line.startswith("| SEM-") and line.rpartition(" | `")[0] in evidence
+    }
+    answers = _existing_sem_rows(previous)
+
+    def restore(row: re.Match[str]) -> str:
+        """恢复有旧证据绑定的说明，保留当前待复核状态。
+
+        Args:
+            row: 当前语义裁决表中的一行匹配结果。
+        Returns:
+            预填旧说明的待审行，证据不匹配时保留原行。
+        """
+        key = row["id"]
+        if key not in comparable or key not in answers or row["verdict"] != "PENDING":
+            return row[0]
+        verdict, reason, action, proof = answers[key]
+        token = _review_binding(digest, key)
+        if verdict not in VALID_SEMANTIC_VERDICTS or token not in proof.split():
+            return row[0]
+        proof = proof.replace(token, "").strip()
+        return f"| {key} | PENDING | 上次 {verdict}，待复核：{reason} | {action} | {proof} |"
+
+    return _SEM_ROW.sub(restore, current)
+
+
 def _has_placeholder(value: str) -> bool:
     """判断模型字段是否仍是占位或空话，避免误伤合法标识符与说明文本。"""
     normalized = value.strip()

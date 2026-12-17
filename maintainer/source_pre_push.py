@@ -103,7 +103,7 @@ def main() -> int:
                 return 2
             command.extend(["--diff-base", base.stdout.strip().splitlines()[0]])
         code = subprocess.run(command, cwd=root, check=False).returncode
-        if code not in ((0,) if mode == "ignore-diff" else (0, 5)):
+        if code not in (0, 5):
             print(
                 f"RQG source pre-push: quality gate rejected push (exit={code})",
                 file=sys.stderr,

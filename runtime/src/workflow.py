@@ -23,6 +23,7 @@ from .api_catalog import (
 from .compact_report import (
     REPORT_FILENAME,
     render_compact_report,
+    reuse_semantic_review,
     semantic_items,
     validate_compact_report,
 )
@@ -94,7 +95,14 @@ def build_parser() -> argparse.ArgumentParser:
     audit = subparsers.add_parser("audit", help="扫描当前修改并生成紧凑语义审计报告。")
     _common_target_options(audit)
     audit.add_argument(
-        "--report-output", default=None, help="报告路径；默认仓库根 代码质量审计报告.md。"
+        "--semantic-cache",
+        action="store_true",
+        help="单目标 ignore-diff 复用本地报告。快照变化后仅预填证据一致的审阅草稿，须复核。",
+    )
+    audit.add_argument(
+        "--report-output",
+        default=None,
+        help="报告路径；默认仓库根 代码质量审计报告.md。",
     )
     audit.add_argument(
         "--json-output",
@@ -120,7 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common_target_options(verify)
     verify.add_argument("--details", action="store_true")
     verify.add_argument(
-        "--report-output", default=None, help="报告路径；默认仓库根 代码质量审计报告.md。"
+        "--report-output",
+        default=None,
+        help="报告路径；默认仓库根 代码质量审计报告.md。",
     )
     verify.add_argument(
         "--mode",
@@ -665,6 +675,11 @@ def _issue_summary(validation, details=False):
 
 def _run_audit(options: argparse.Namespace) -> int:
     """生成机器事实与人工语义字段分离的紧凑审计报告。"""
+    reuse = getattr(options, "semantic_cache", False)
+    if reuse and (
+        options.mode != "ignore-diff" or options.targets_manifest is not None
+    ):
+        raise ValueError("--semantic-cache 仅用于单目标 audit --mode ignore-diff")
     if options.targets_manifest is not None:
         return _run_audit_batch(options)
     options = _resolve_audit_mode(options)
@@ -680,6 +695,8 @@ def _run_audit(options: argparse.Namespace) -> int:
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
     )
+    if reuse and existing:
+        text = reuse_semantic_review(existing, text)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(text, encoding="utf-8")
     validation = validate_compact_report(

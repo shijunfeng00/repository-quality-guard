@@ -685,32 +685,30 @@ def _extract_api_records(
     }
     if not selected:
         return [], {}, {}, work
-    with WorktreeReader(root) as reader:
-
-        def source_for(relative: str) -> bytes:
-            """Supply captured bytes while the catalog input digest still matches.
-
-            Args:
-                relative: Repository path selected by the native declaration inventory.
-
-            Returns:
-                Verified source bytes for the requested file.
-            """
-            status = reader.inspect(relative)
-            if status is None or not status.regular:
-                raise ValueError(f"API Catalog 源码已删除: {relative}")
-            digest, content = reader.read(relative, status, include_body=True)
-            if content is None or digest != states[relative].digest:
-                raise ValueError(f"API Catalog 刷新期间源码发生变化: {relative}")
-            return content
-
-        with graph_session(
-            root, timeout_seconds=120, cache_root=private_cache_directory("api-graph")
-        ):
-            result = query_graph(root, "declarations", timeout_seconds=120)
-            sources = native_source_bytes(
-                root, result, selected, source_reader=source_for
-            )
+    with graph_session(
+        root, timeout_seconds=120, cache_root=private_cache_directory("api-graph")
+    ):
+        result = query_graph(root, "declarations", timeout_seconds=120)
+        # Keep Graph requests outside the serialized worktree capture.
+        captured: dict[str, bytes] = {}
+        with WorktreeReader(root) as reader:
+            for row in result.coverage["files"]:
+                relative = row["path"]
+                if relative not in selected:
+                    continue
+                if not (root / relative).resolve(strict=True).is_relative_to(root):
+                    raise ValueError(f"Graph 快照源码路径无效: {relative}")
+                status = reader.inspect(relative)
+                if status is None or not status.regular:
+                    raise ValueError(f"API Catalog 源码已删除: {relative}")
+                digest, content = reader.read(relative, status, include_body=True)
+                if content is None or digest != states[relative].digest:
+                    raise ValueError(f"API Catalog 刷新期间源码发生变化: {relative}")
+                captured[relative] = content
+        sources = native_source_bytes(
+            root, result, selected, source_reader=captured.__getitem__
+        )
+        del captured
     work["native_declarations_queries"] = 2
     work["enrichment_worktree_reads"] = reader.stats.content_files
     work["enrichment_worktree_bytes"] = reader.stats.content_bytes

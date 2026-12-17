@@ -920,6 +920,7 @@ def _read_graph_document(
             raise GraphSessionUnusableError("Graph Session 响应身份或协议不匹配")
         if response.get("error") is not None:
             raise RuntimeError(f"Graph Session 查询失败: {response['error']}")
+        state["flow_batch"] = response.get("flow_batch") is True
         document = response.get("result")
         if not isinstance(document, dict):
             _poison_graph_session(process, stderr, reader, state)
@@ -1175,6 +1176,46 @@ def query_graph(
         if len(image.answers) > 64:
             image.answers.popitem(last=False)
     return result
+
+
+def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
+    """在同一原生会话中按输入顺序请求 Python 参数流，逐份校验来源。
+
+    Args:
+        root: 会话绑定的源码根目录。
+        paths: 尚未查询的相对路径，首项决定单文件请求目标。
+
+    Returns:
+        本次已完成的文件及其证据。未声明批量能力的会话只处理首项。
+    """
+    session = _ACTIVE_GRAPH_SESSION.get()
+    if len(paths) == 1 or session is None or not session[-1].get("flow_batch"):
+        path = paths[0]
+        return {path: query_graph(root, "flow-state", file=path, language="python")}
+    request = ["flow-state-batch", json.dumps(paths)]
+    reply = _read_graph_document(root, "flow-state-batch", request, None)
+    if reply.get("schema") != "rqg.graph.flow_batch.v1":
+        raise ValueError("Graph 参数流批次协议不符")
+    results = {}
+    identities = set()
+    for path, item in zip(paths, reply["items"], strict=True):
+        result = _decode_graph(item, "flow-state", file=path, language="python")
+        if (
+            item["query"]["file"] != path
+            or result.provider_run.get("query_scope")
+            != f"flow-state:file:{path}:language:python"
+        ):
+            raise ValueError("Graph 参数流文件或范围不匹配")
+        identities.add(
+            (
+                result.snapshot.get("sha256"),
+                result.provider_run.get("semantic_model_sha256"),
+            )
+        )
+        results[path] = result
+    if len(identities) != 1 or not next(iter(identities))[0]:
+        raise ValueError("Graph 参数流快照或模型不一致")
+    return results
 
 
 def _decode_graph(

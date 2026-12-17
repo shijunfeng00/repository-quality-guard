@@ -17,6 +17,7 @@ from .evidence_lookup import (
     GraphSessionUnusableError,
     graph_session,
     query_graph,
+    query_python_flows,
 )
 from .model import Finding
 from .native_schema_references import native_query_root
@@ -665,19 +666,20 @@ def parameter_flow_proofs(
             native_query_root(snapshot) as root,
             graph_session(root),
         ):
-            for path, calls in selected.items():
+            paths = list(selected)
+            pending_results = {}
+            for position, (path, calls) in enumerate(selected.items()):
                 unit = snapshot.units[path]
                 source = unit.source.encode()
                 digest = hashlib.sha256(source).hexdigest()
                 if (root / path).read_bytes() != source:
                     raise ValueError(f"Native boolean call source changed: {path}")
                 try:
-                    result = query_graph(
-                        root,
-                        "flow-state",
-                        file=path,
-                        language="python",
-                    )
+                    if not pending_results:
+                        pending_results = query_python_flows(
+                            root, paths[position : position + 8]
+                        )
+                    result = pending_results.pop(path)
                 except GraphSessionUnusableError as exc:
                     unavailable(path, calls, f"原生会话失败：{exc}")
                     for remaining, pending in selected.items():

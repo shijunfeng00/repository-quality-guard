@@ -587,300 +587,337 @@ fn procedure_record(
 }
 
 pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool) -> Result<Value, Box<dyn Error>> {
-    validate_relative_path(&arguments.file)?;
-    let project = FilesystemProject::new(arguments.repository.clone())?;
-    let (files, omissions) = project.all_files_with_omissions()?;
-    let file = files
-        .iter()
-        .find(|file| file.rel_path() == arguments.file)
-        .ok_or_else(|| {
-            format!(
-                "source file not found in workspace: {}",
-                arguments.file.display()
-            )
-        })?;
-    if arguments.python_only && file.language() != brokk_bifrost_core::analyzer::model::Language::Python {
-        return Err("Python analysis scope requires a Python source file".into());
+    let mut results = run_files(arguments.repository, vec![arguments.file], arguments.python_only, local_origins, parameter_ports)?;
+    Ok(results.remove(0))
+}
+
+/// Evaluate independent files against one verified session workspace.
+pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>) -> Result<Value, Box<dyn Error>> {
+    if paths.is_empty() || paths.len() > 32 {
+        return Err("flow-state batch requires 1..32 files".into());
     }
+    let results = run_files(repository, paths, true, false, false)?;
+    let model = &results[0]["provider_run"]["semantic_model_sha256"];
+    if results.iter().any(|r| &r["provider_run"]["semantic_model_sha256"] != model)
+        || !provider_panic_diagnostics().is_empty() {
+        return Err("flow-state batch lost provider consistency".into());
+    }
+    let mut reply = json!({"schema":"rqg.graph.flow_batch.v1","provider_run":{"semantic_model_sha256":model}});
+    reply["items"] = Value::Array(results);
+    Ok(reply)
+}
+
+fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_origins: bool, parameter_ports: bool) -> Result<Vec<Value>, Box<dyn Error>> {
+    for path in &paths { validate_relative_path(path)?; }
+    let project = FilesystemProject::new(repository)?;
+    let (files, omissions) = project.all_files_with_omissions()?;
     let store = crate::query_store(project.root());
     let project: Arc<dyn Project> = Arc::new(project);
     let workspace = open_workspace_with_language_scope(
         Arc::clone(&project),
         AnalyzerConfig::default(),
-        arguments.python_only,
+        python_only,
     )?;
-    let analyzer = workspace.analyzer();
-    let adapter = FactsAdapter::new(analyzer);
     let source_snapshot = source_snapshot_for_query(project.as_ref())?;
-    let cancellation = CancellationToken::default();
-    let flow_state = catch_unwind(AssertUnwindSafe(|| {
-        let mut semantic_budget =
-            SemanticBudget::new(SemanticWork::default_limits()).expect("valid semantic budget");
-        let outcome = workspace.materialize_program_semantics(
-            file,
-            &mut SemanticRequest::new(&mut semantic_budget, &cancellation),
-        )?;
-        // Keep this exact artifact allocation alive: ProcedureHandle equality
-        // and FlowStateDerivation deliberately reject same-key rematerialized
-        // artifacts. The alias proof must use the handle minted by this very
-        // outcome, not a second lookup by durable procedure ID.
-        let materialization = outcome.label();
-        let artifact = outcome.available_value().cloned();
-        let mut request = FlowStateRequest::new(&cancellation);
-        if local_origins {
-            request = request.for_local_origins();
+    let evaluate = |path: &Path| -> Result<Value, Box<dyn Error>> {
+        let file = files.iter().find(|file| file.rel_path() == path)
+            .ok_or_else(|| format!("source file not found in workspace: {}", path.display()))?;
+        if python_only && file.language() != brokk_bifrost_core::analyzer::model::Language::Python {
+            return Err("Python analysis scope requires a Python source file".into());
         }
-        let state = flow_state_for_materialized_artifact(&workspace, file, outcome, &mut request);
-        Ok::<_, Box<dyn Error>>((state, artifact, materialization))
-    }));
-
-    let analyzed = analyzer.is_analyzed(file);
-    let parse_completeness = if analyzed {
-        adapter.parse_completeness(file).label()
-    } else {
-        "unsupported"
-    };
-    let omission_rows = omissions
-        .iter()
-        .map(|omission| {
-            json!({
-                "path": omission.path.to_string_lossy(),
-                "reason": format!("{:?}", omission.reason),
-            })
-        })
-        .collect::<Vec<_>>();
-    let source_snapshot_record = json!({
-        "sha256": source_snapshot.sha256,
-        "root_kind": source_snapshot.root_kind,
-        "git_head": source_snapshot.git_head,
-        "git_tree": source_snapshot.git_tree,
-        "analysis_generation": source_snapshot.analysis_generation,
-        "files": source_snapshot.files.len(),
-        "coverage": source_snapshot.coverage,
-    });
-
-    let source_hashes = source_snapshot
-        .files
-        .iter()
-        .map(|file| (file.path.clone(), file.sha256.clone()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut native_semantics = json!({"outcome": "unavailable"});
-    let execution_failure;
-    let (procedures, mut status, mut diagnostics) = match flow_state {
-        Ok(Ok((flow_state, artifact, materialization))) => {
-            execution_failure = crate::native_semantics_cli::flow_query_termination(&flow_state, &cancellation);
-            native_semantics = catch_unwind(AssertUnwindSafe(|| {
-                use crate::native_semantics_cli::Projection;
-                let projection = if parameter_ports {
-                    Projection::ParameterPorts
-                } else if local_origins {
-                    Projection::LocalOrigins
-                } else {
-                    Projection::Full
-                };
-                crate::native_semantics_cli::inventory(
-                    &workspace, artifact.as_ref(), materialization, &flow_state,
-                    &source_hashes, &cancellation, projection,
-                )
-            })).unwrap_or_else(|_| json!({"outcome": "error", "diagnostic": "native semantic provider panicked"}));
-            if artifact.is_none() {
-                // 无值 Unknown/Unsupported 仍属于本次固定文件；这里只
-                // 附来源身份，不为任何 witness 补造 artifact 匹配。
-                native_semantics["source_sha256"] = json!(source_hashes
-                    .get(arguments.file.to_string_lossy().as_ref()));
+        let analyzer = workspace.analyzer();
+        let adapter = FactsAdapter::new(analyzer);
+        let cancellation = CancellationToken::default();
+        let flow_state = catch_unwind(AssertUnwindSafe(|| {
+            let mut semantic_budget =
+                SemanticBudget::new(SemanticWork::default_limits()).expect("valid semantic budget");
+            let outcome = workspace.materialize_program_semantics(
+                file,
+                &mut SemanticRequest::new(&mut semantic_budget, &cancellation),
+            )?;
+            // Keep this exact artifact allocation alive: ProcedureHandle equality
+            // and FlowStateDerivation deliberately reject same-key rematerialized
+            // artifacts. The alias proof must use the handle minted by this very
+            // outcome, not a second lookup by durable procedure ID.
+            let materialization = outcome.label();
+            let artifact = outcome.available_value().cloned();
+            let mut request = FlowStateRequest::new(&cancellation);
+            if local_origins {
+                request = request.for_local_origins();
             }
-            let procedures = flow_state
-                .procedures
-                .iter()
-                .enumerate()
-                .map(|(index, derivation)| {
-                    let procedure = artifact
-                        .as_ref()
-                        .and_then(|artifact| artifact.procedure_handle(derivation.procedure))
-                        .expect("flow derivation retains its exact semantic artifact");
-                    procedure_record(
-                        derivation,
-                        &procedure,
-                        index,
-                        &source_hashes,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let statuses = procedures
-                .iter()
-                .map(|procedure| procedure["status"].as_str().expect("status string"))
-                .collect::<BTreeSet<_>>();
-            let object_identity_statuses = procedures
-                .iter()
-                .flat_map(|procedure| {
-                    procedure["object_identities"]
-                        .as_array()
-                        .expect("object identities array")
-                })
-                .map(|identity| {
-                    identity["identity_status"]
-                        .as_str()
-                        .expect("identity status")
-                })
-                .collect::<BTreeSet<_>>();
-            let status = if !analyzed {
-                "unsupported"
-            } else if procedures.is_empty()
-                || statuses.contains("partial")
-                || statuses.contains("unsupported")
-                || object_identity_statuses.contains("partial")
-                || object_identity_statuses.contains("unknown")
-            {
-                "partial"
-            } else {
-                "complete"
-            };
-            let diagnostics = flow_state
-                .completeness
-                .reasons()
-                .iter()
-                .map(|reason| format!("{reason:?}"))
-                .collect::<Vec<_>>();
-            (procedures, status, diagnostics)
-        }
-        Ok(Err(error)) => {
-            execution_failure = Some(QueryTermination::Failed(error.to_string()));
-            (Vec::new(), "failed", vec![format!("Bifrost semantic materialization failed: {error}")])
-        }
-        Err(_) => {
-            execution_failure = Some(QueryTermination::Failed("native flow-state provider panicked".to_owned()));
-            (Vec::new(), "failed", vec!["Bifrost flow-state provider panicked; no property proof is claimed.".to_owned()])
-        }
-    };
-    let provider_panics = provider_panic_diagnostics();
-    if !provider_panics.is_empty() {
-        status = "partial";
-        diagnostics.extend(provider_panics.iter().cloned());
-    }
-    let native_failure = crate::native_semantics_cli::query_failure(&native_semantics);
-    let termination = if !provider_panics.is_empty() {
-        QueryTermination::Failed("native flow-state provider panicked".to_owned())
-    } else if let Some(failure) = execution_failure {
-        diagnostics.push(format!("native flow query failed: {failure:?}"));
-        failure
-    } else if let Some(failure) = native_failure {
-        diagnostics.push(format!("native semantic subquery failed: {failure:?}"));
-        failure
-    } else if status == "complete" {
-        QueryTermination::Complete
-    } else {
-        QueryTermination::Partial(format!("flow_state_{status}"))
-    };
-    status = match &termination {
-        QueryTermination::Failed(_) => "failed",
-        QueryTermination::Cancelled => "cancelled",
-        QueryTermination::BudgetExhausted(_) => "budget_exhausted",
-        QueryTermination::Partial(_) | QueryTermination::Complete => status,
-    };
-    let file_path = arguments.file.to_string_lossy();
-    let query_scope = if parameter_ports {
-        format!("flow-state:parameter-ports:file:{file_path}")
-    } else if local_origins {
-        format!("flow-state:local-origins:file:{file_path}:language:python")
-    } else if arguments.python_only {
-        format!("flow-state:file:{file_path}:language:python")
-    } else {
-        format!("flow-state:file:{file_path}")
-    };
-    let provider_run = ProviderRun::capture(
-        project.as_ref(),
-        &AnalyzerConfig::default(),
-        store,
-        query_scope,
-        QueryBudget::default(),
-        termination,
-        None,
-        None,
-    ).with_semantic_models(&workspace);
-    let property_events = procedures
-        .iter()
-        .map(|procedure| {
-            procedure["property_events"]
-                .as_array()
-                .expect("events array")
-                .len()
-        })
-        .sum::<usize>();
-    let property_relations = procedures
-        .iter()
-        .map(|procedure| {
-            procedure["property_relations"]
-                .as_array()
-                .expect("relations array")
-                .len()
-        })
-        .sum::<usize>();
-    let property_path_proofs = procedures
-        .iter()
-        .map(|procedure| {
-            procedure["property_path_proofs"]
-                .as_array()
-                .expect("property path proofs array")
-                .len()
-        })
-        .sum::<usize>();
-    let object_allocations = procedures
-        .iter()
-        .map(|procedure| {
-            procedure["object_identities"]
-                .as_array()
-                .expect("object identities array")
-                .len()
-        })
-        .sum::<usize>();
-    let object_aliases = procedures
-        .iter()
-        .flat_map(|procedure| {
-            procedure["object_identities"]
-                .as_array()
-                .expect("object identities array")
-        })
-        .map(|identity| identity["aliases"].as_array().expect("aliases array").len())
-        .sum::<usize>();
-    let object_property_uses = procedures
-        .iter()
-        .flat_map(|procedure| {
-            procedure["object_identities"]
-                .as_array()
-                .expect("object identities array")
-        })
-        .map(|identity| {
-            identity["property_uses"]
-                .as_array()
-                .expect("property uses array")
-                .len()
-        })
-        .sum::<usize>();
+            let state = flow_state_for_materialized_artifact(&workspace, file, outcome, &mut request);
+            Ok::<_, Box<dyn Error>>((state, artifact, materialization))
+        }));
 
-    Ok(json!({
-        "schema": "rqg.graph.flow_state.v1",
-        "provider": "bifrost-native-flow-state",
-        "provider_version": rqg_graph::provenance::BIFROST_VERSION,
-        "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
-        "status": status,
-        "query": {
-            "scope": "single_file",
-            "file": arguments.file.to_string_lossy(),
-            "parse_completeness": parse_completeness,
-            "procedures": procedures.len(),
-            "property_events": property_events,
-            "property_relations": property_relations,
-            "property_path_proofs": property_path_proofs,
-            "object_allocations": object_allocations,
-            "object_aliases": object_aliases,
-            "object_property_uses": object_property_uses,
-        },
-        "procedures": procedures,
-        "native_semantics": native_semantics,
-        "diagnostics": diagnostics,
-        "provider_run": provider_run,
-        "source_snapshot": source_snapshot_record,
-        "provider_panics": provider_panics,
-        "omissions": omission_rows,
-    }))
+        let analyzed = analyzer.is_analyzed(file);
+        let parse_completeness = if analyzed {
+            adapter.parse_completeness(file).label()
+        } else {
+            "unsupported"
+        };
+        let omission_rows = omissions
+            .iter()
+            .map(|omission| {
+                json!({
+                    "path": omission.path.to_string_lossy(),
+                    "reason": format!("{:?}", omission.reason),
+                })
+            })
+            .collect::<Vec<_>>();
+        let source_snapshot_record = json!({
+            "sha256": source_snapshot.sha256,
+            "root_kind": source_snapshot.root_kind,
+            "git_head": source_snapshot.git_head,
+            "git_tree": source_snapshot.git_tree,
+            "analysis_generation": source_snapshot.analysis_generation,
+            "files": source_snapshot.files.len(),
+            "coverage": source_snapshot.coverage,
+        });
+
+        let source_hashes = source_snapshot
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.sha256.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut native_semantics = json!({"outcome": "unavailable"});
+        let execution_failure;
+        let (procedures, mut status, mut diagnostics) = match flow_state {
+            Ok(Ok((flow_state, artifact, materialization))) => {
+                execution_failure = crate::native_semantics_cli::flow_query_termination(&flow_state, &cancellation);
+                native_semantics = catch_unwind(AssertUnwindSafe(|| {
+                    use crate::native_semantics_cli::Projection;
+                    let projection = if parameter_ports {
+                        Projection::ParameterPorts
+                    } else if local_origins {
+                        Projection::LocalOrigins
+                    } else {
+                        Projection::Full
+                    };
+                    crate::native_semantics_cli::inventory(
+                        &workspace, artifact.as_ref(), materialization, &flow_state,
+                        &source_hashes, &cancellation, projection,
+                    )
+                })).unwrap_or_else(|_| json!({"outcome": "error", "diagnostic": "native semantic provider panicked"}));
+                if artifact.is_none() {
+                    // 无值 Unknown/Unsupported 仍属于本次固定文件；这里只
+                    // 附来源身份，不为任何 witness 补造 artifact 匹配。
+                    native_semantics["source_sha256"] = json!(source_hashes
+                        .get(path.to_string_lossy().as_ref()));
+                }
+                let procedures = flow_state
+                    .procedures
+                    .iter()
+                    .enumerate()
+                    .map(|(index, derivation)| {
+                        let procedure = artifact
+                            .as_ref()
+                            .and_then(|artifact| artifact.procedure_handle(derivation.procedure))
+                            .expect("flow derivation retains its exact semantic artifact");
+                        procedure_record(
+                            derivation,
+                            &procedure,
+                            index,
+                            &source_hashes,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let statuses = procedures
+                    .iter()
+                    .map(|procedure| procedure["status"].as_str().expect("status string"))
+                    .collect::<BTreeSet<_>>();
+                let object_identity_statuses = procedures
+                    .iter()
+                    .flat_map(|procedure| {
+                        procedure["object_identities"]
+                            .as_array()
+                            .expect("object identities array")
+                    })
+                    .map(|identity| {
+                        identity["identity_status"]
+                            .as_str()
+                            .expect("identity status")
+                    })
+                    .collect::<BTreeSet<_>>();
+                let status = if !analyzed {
+                    "unsupported"
+                } else if procedures.is_empty()
+                    || statuses.contains("partial")
+                    || statuses.contains("unsupported")
+                    || object_identity_statuses.contains("partial")
+                    || object_identity_statuses.contains("unknown")
+                {
+                    "partial"
+                } else {
+                    "complete"
+                };
+                let diagnostics = flow_state
+                    .completeness
+                    .reasons()
+                    .iter()
+                    .map(|reason| format!("{reason:?}"))
+                    .collect::<Vec<_>>();
+                (procedures, status, diagnostics)
+            }
+            Ok(Err(error)) => {
+                execution_failure = Some(QueryTermination::Failed(error.to_string()));
+                (Vec::new(), "failed", vec![format!("Bifrost semantic materialization failed: {error}")])
+            }
+            Err(_) => {
+                execution_failure = Some(QueryTermination::Failed("native flow-state provider panicked".to_owned()));
+                (Vec::new(), "failed", vec!["Bifrost flow-state provider panicked; no property proof is claimed.".to_owned()])
+            }
+        };
+        let provider_panics = provider_panic_diagnostics();
+        if !provider_panics.is_empty() {
+            status = "partial";
+            diagnostics.extend(provider_panics.iter().cloned());
+        }
+        let native_failure = crate::native_semantics_cli::query_failure(&native_semantics);
+        let termination = if !provider_panics.is_empty() {
+            QueryTermination::Failed("native flow-state provider panicked".to_owned())
+        } else if let Some(failure) = execution_failure {
+            diagnostics.push(format!("native flow query failed: {failure:?}"));
+            failure
+        } else if let Some(failure) = native_failure {
+            diagnostics.push(format!("native semantic subquery failed: {failure:?}"));
+            failure
+        } else if status == "complete" {
+            QueryTermination::Complete
+        } else {
+            QueryTermination::Partial(format!("flow_state_{status}"))
+        };
+        status = match &termination {
+            QueryTermination::Failed(_) => "failed",
+            QueryTermination::Cancelled => "cancelled",
+            QueryTermination::BudgetExhausted(_) => "budget_exhausted",
+            QueryTermination::Partial(_) | QueryTermination::Complete => status,
+        };
+        let file_path = path.to_string_lossy();
+        let query_scope = if parameter_ports {
+            format!("flow-state:parameter-ports:file:{file_path}")
+        } else if local_origins {
+            format!("flow-state:local-origins:file:{file_path}:language:python")
+        } else if python_only {
+            format!("flow-state:file:{file_path}:language:python")
+        } else {
+            format!("flow-state:file:{file_path}")
+        };
+        let provider_run = ProviderRun::capture(
+            project.as_ref(),
+            &AnalyzerConfig::default(),
+            store.clone(),
+            query_scope,
+            QueryBudget::default(),
+            termination,
+            None,
+            None,
+        ).with_semantic_models(&workspace);
+        let property_events = procedures
+            .iter()
+            .map(|procedure| {
+                procedure["property_events"]
+                    .as_array()
+                    .expect("events array")
+                    .len()
+            })
+            .sum::<usize>();
+        let property_relations = procedures
+            .iter()
+            .map(|procedure| {
+                procedure["property_relations"]
+                    .as_array()
+                    .expect("relations array")
+                    .len()
+            })
+            .sum::<usize>();
+        let property_path_proofs = procedures
+            .iter()
+            .map(|procedure| {
+                procedure["property_path_proofs"]
+                    .as_array()
+                    .expect("property path proofs array")
+                    .len()
+            })
+            .sum::<usize>();
+        let object_allocations = procedures
+            .iter()
+            .map(|procedure| {
+                procedure["object_identities"]
+                    .as_array()
+                    .expect("object identities array")
+                    .len()
+            })
+            .sum::<usize>();
+        let object_aliases = procedures
+            .iter()
+            .flat_map(|procedure| {
+                procedure["object_identities"]
+                    .as_array()
+                    .expect("object identities array")
+            })
+            .map(|identity| identity["aliases"].as_array().expect("aliases array").len())
+            .sum::<usize>();
+        let object_property_uses = procedures
+            .iter()
+            .flat_map(|procedure| {
+                procedure["object_identities"]
+                    .as_array()
+                    .expect("object identities array")
+            })
+            .map(|identity| {
+                identity["property_uses"]
+                    .as_array()
+                    .expect("property uses array")
+                    .len()
+            })
+            .sum::<usize>();
+
+        Ok(json!({
+            "schema": "rqg.graph.flow_state.v1",
+            "provider": "bifrost-native-flow-state",
+            "provider_version": rqg_graph::provenance::BIFROST_VERSION,
+            "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
+            "status": status,
+            "query": {
+                "scope": "single_file",
+                "file": path.to_string_lossy(),
+                "parse_completeness": parse_completeness,
+                "procedures": procedures.len(),
+                "property_events": property_events,
+                "property_relations": property_relations,
+                "property_path_proofs": property_path_proofs,
+                "object_allocations": object_allocations,
+                "object_aliases": object_aliases,
+                "object_property_uses": object_property_uses,
+            },
+            "procedures": procedures,
+            "native_semantics": native_semantics,
+            "diagnostics": diagnostics,
+            "provider_run": provider_run,
+            "source_snapshot": source_snapshot_record,
+            "provider_panics": provider_panics,
+            "omissions": omission_rows,
+        }))
+    };
+    if paths.len() == 1 { return Ok(vec![evaluate(&paths[0])?]); }
+    let workers = std::thread::available_parallelism()?.get().div_ceil(2).min(4).min(paths.len());
+    let mut results = vec![Value::Null; paths.len()];
+    std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
+        let mut tasks = Vec::new();
+        for (chunk, output) in paths.chunks(paths.len().div_ceil(workers))
+            .zip(results.chunks_mut(paths.len().div_ceil(workers))) {
+            let evaluate = &evaluate;
+            tasks.push(scope.spawn(move || -> Result<(), String> {
+                for (path, slot) in chunk.iter().zip(output) {
+                    *slot = evaluate(path).map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            }));
+        }
+        for task in tasks {
+            task.join().map_err(|_| "flow-state worker panicked")??;
+        }
+        Ok(())
+    })?;
+    Ok(results)
 }

@@ -246,7 +246,9 @@ def resolve_native_type_references(
             )
             if answer.query_failed:
                 raise RuntimeError(
-                    f"Native Graph references failed for {schema}: {answer.diagnostics}"
+                    f"Native Graph references failed for {schema}: {answer.status}, "
+                    f"termination={answer.provider_run.get('termination')}, "
+                    f"diagnostics={answer.diagnostics}"
                 )
             if answer.snapshot.get("sha256") != declarations.snapshot.get("sha256"):
                 raise ValueError("Native schema reference SourceSnapshot changed")

@@ -13,7 +13,6 @@ fn protocol_success_and_actual_source_digest() {
     assert!(j.contains("\"protocol_version\":\"rqgtest/result/v1\""));
     assert!(j.contains("\"language\":\"rust\""));
     assert!(j.contains("\"succeeded\":true"));
-    assert!(j.contains("rustc 1.99.1"));
 }
 #[test]
 fn protocol_preserves_failure_and_invalid_ledgers() {

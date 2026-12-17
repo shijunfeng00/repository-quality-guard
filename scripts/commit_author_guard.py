@@ -34,12 +34,16 @@ def main() -> int:
             return 2
         if not isinstance(policy, dict) or "profile_name" not in policy:
             print(
-                "pre-push author: missing installed Profile selection", file=sys.stderr
+                "pre-push author: invalid installed Profile selection: missing profile_name",
+                file=sys.stderr,
             )
             return 2
         profile_name = policy["profile_name"]
         if not isinstance(profile_name, str):
-            print("pre-push author: profile_name must be a string", file=sys.stderr)
+            print(
+                "pre-push author: invalid installed Profile selection: profile_name must be a string",
+                file=sys.stderr,
+            )
             return 2
         if not profile_name:
             return 0  # Generic RQG has no project-specific author constraint.

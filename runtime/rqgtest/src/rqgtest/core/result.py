@@ -78,6 +78,9 @@ class TestRunFailure(AssertionError):
         """Create an assertion error linked to its original batch report.
         Args:
             report: Complete result ledger for the failed or invalid batch.
+
+        Returns:
+            None. The instance stores the supplied constructor arguments.
         """
         self.report = report
         super().__init__(f"TestUnit: {report.passed}/{len(report.samples)} PASS")

@@ -248,7 +248,7 @@ def _worktree_fingerprint(
     auxiliary_text = bool(
         config.project_name or "QG205" in release_identity_policy_codes(config)
     )
-    with WorktreeReader(root) as reader:
+    with WorktreeReader(root, shared_reads=True) as reader:
         for relative in _relevant_worktree_paths(root, paths):
             hasher.update(relative.encode("utf-8", errors="surrogateescape"))
             hasher.update(b"\0")

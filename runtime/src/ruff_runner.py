@@ -202,7 +202,7 @@ class RuffRunner:
 
     def _source_digests(self, paths: set[str]) -> dict[str, str] | None:
         """Capture current digests for the file set selected by Ruff."""
-        with WorktreeReader(self.root) as reader:
+        with WorktreeReader(self.root, shared_reads=True) as reader:
             sources = {}
             for relative in sorted(paths):
                 status = reader.inspect(relative)

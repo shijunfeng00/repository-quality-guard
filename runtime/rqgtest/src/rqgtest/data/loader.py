@@ -31,6 +31,9 @@ class DataLoader(ABC, Iterable):
         """Bind this loader to one serialized data file.
         Args:
             path: Existing file to read or preprocess when iteration begins.
+
+        Returns:
+            None. The instance stores the supplied constructor arguments.
         """
         self.source = Path(path)
 

@@ -84,6 +84,7 @@ def parameter_trace(
         """查询 Graph 并核对结果仍属于当前源码快照。
         Args:
             operation: 要执行的 Graph 查询操作。
+            options: 传给查询的文件、符号及范围选项。
 
         Returns:
             符合快照身份的查询结果；失败或变化时抛出异常。

@@ -90,6 +90,9 @@ class Procedure:
     def __post_init__(self) -> None:
         """校验过程标识、所属模块和源码位置。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -120,6 +123,9 @@ class ProgramPoint:
     def __post_init__(self) -> None:
         """校验程序点的标识、所属过程和源码位置。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -143,6 +149,9 @@ class BasicBlock:
 
     def __post_init__(self) -> None:
         """确认基本块的程序点顺序无重复。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。
@@ -171,6 +180,9 @@ class CFGEdge:
 
     def __post_init__(self) -> None:
         """校验控制流边的端点、边类型及来源。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。
@@ -203,6 +215,9 @@ class Definition:
     def __post_init__(self) -> None:
         """核实定义所属的程序点、存储位置与可选值标识。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -233,6 +248,9 @@ class Use:
     def __post_init__(self) -> None:
         """核实读取所属的程序点及其存储位置。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -261,6 +279,9 @@ class CallSite:
 
     def __post_init__(self) -> None:
         """检查调用点、可选被调用符号及各实参值标识。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。
@@ -294,6 +315,9 @@ class ActualFormalBinding:
     def __post_init__(self) -> None:
         """核对调用点和实参与形参间的绑定标识。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -322,6 +346,9 @@ class ReturnBinding:
 
     def __post_init__(self) -> None:
         """核对调用点与返回值的绑定标识。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。
@@ -352,6 +379,9 @@ class MemoryLocation:
     def __post_init__(self) -> None:
         """检查存储位置的身份和字段路径各段。
 
+        Returns:
+            校验成功时返回 None。
+
         Raises:
             ValueError: 输入事实不满足构造约束。
         """
@@ -381,6 +411,9 @@ class SemanticGap:
 
     def __post_init__(self) -> None:
         """校验语义缺口的身份、原因及源码来源。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。
@@ -416,6 +449,9 @@ class ProcedureFlowIR:
 
     def __post_init__(self) -> None:
         """校验过程内各类事实的归属、唯一性及交叉引用。
+
+        Returns:
+            校验成功时返回 None。
 
         Raises:
             ValueError: 输入事实不满足构造约束。

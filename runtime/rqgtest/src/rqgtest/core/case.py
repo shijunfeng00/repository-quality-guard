@@ -32,6 +32,10 @@ class CaseConfig:
 
     def __post_init__(self) -> None:
         """Reject scheduling modes that the runner does not implement.
+
+        Returns:
+            None after validation succeeds.
+
         Raises:
             ValueError: The process field is neither ``pool`` nor ``main``.
         """
@@ -70,10 +74,11 @@ class _DirectLeafMeta(ABCMeta):
     def __new__(mcls, name, bases, namespace, **kwargs):
         """Create a concrete Case leaf and register it during module discovery.
         Args:
+            mcls: Metaclass constructing the Case type.
             name: Class declaration name.
             bases: Direct base classes from the class statement.
             namespace: Class attributes and methods being defined.
-            **kwargs: Metaclass options forwarded to ``ABCMeta``.
+            kwargs: Metaclass options forwarded to ``ABCMeta``.
 
         Returns:
             The validated class object.
@@ -130,6 +135,9 @@ class ITestCase(_CaseMetadata, ABC, metaclass=_DirectLeafMeta):
             type: Whether the oracle expects a returned value or raised exception.
             config: Optional process scheduling policy, defaulting to the pool.
 
+        Returns:
+            None. The instance stores the supplied constructor arguments.
+
         Raises:
             TypeError: Either metadata value has an unsupported type.
         """
@@ -144,6 +152,9 @@ class ITestCase(_CaseMetadata, ABC, metaclass=_DirectLeafMeta):
         Args:
             name: Attribute whose assignment was attempted.
             value: Proposed attribute value.
+
+        Returns:
+            Never returns normally. Assignment raises AttributeError.
 
         Raises:
             AttributeError: Case objects are immutable after construction.

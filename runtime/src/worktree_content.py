@@ -142,15 +142,18 @@ class WorktreeReader:
     can substitute for a live file's identity.
     """
 
-    def __init__(self, root: Path):
-        """初始化工作树读取器及其进程私有内容数据库。
+    def __init__(self, root: Path, *, shared_reads: bool = False):
+        """初始化工作树读取器及其跨进程共享的内容数据库。
+
         Args:
             root: 需要读取的 Git 工作树根目录。
+            shared_reads: 仅查询独立文件时延迟申请写锁，清单更新保持串行。
 
         Raises:
             FileNotFoundError: 根目录不存在时抛出。
         """
         self.root = root.resolve(strict=True)
+        self._shared_reads = shared_reads
         self.stats = WorktreeReadStats()
         self._boot, self._mounts = _mounts()
         self._directories: dict[Path, tuple[str, str]] = {}
@@ -162,14 +165,15 @@ class WorktreeReader:
         self._connection: sqlite3.Connection
 
     def __enter__(self) -> WorktreeReader:
-        """打开内容数据库并开始一次串行捕获事务。
+        """打开内容库。共享读取逐条校验身份，首次补写缓存时才开启写事务。
+
         Returns:
             当前读取器，可用于检查路径并读取经身份验证的文件内容。
 
         Raises:
             sqlite3.Error: 数据库初始化或事务开始失败时抛出。
         """
-        connection = sqlite3.connect(self._database, timeout=300)
+        connection = sqlite3.connect(self._database, timeout=300, isolation_level="IMMEDIATE")
         try:
             connection.executescript(
                 """
@@ -185,7 +189,8 @@ class WorktreeReader:
                 );
                 """
             )
-            connection.execute("BEGIN IMMEDIATE")
+            if not self._shared_reads:
+                connection.execute("BEGIN IMMEDIATE")
         except BaseException:
             connection.close()
             raise
@@ -345,6 +350,8 @@ class WorktreeReader:
         Returns:
             Added, changed and removed relative paths in deterministic order.
         """
+        if self._shared_reads:
+            raise RuntimeError("工作树清单更新需要独占捕获事务")
         row = self._connection.execute(
             "SELECT entries FROM manifests WHERE scope=?", (scope,)
         ).fetchone()

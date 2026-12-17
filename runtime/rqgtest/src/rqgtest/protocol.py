@@ -88,6 +88,9 @@ def validate_result_v1(payload: object) -> None:
         Args:
             reason: Description of the failed structural or semantic check.
 
+        Returns:
+            Never returns normally. Validation stops with ValueError.
+
         Raises:
             ValueError: Always, with the protocol identifier and reason.
         """

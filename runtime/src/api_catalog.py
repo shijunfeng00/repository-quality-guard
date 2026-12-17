@@ -285,7 +285,7 @@ def _qualified(record: _ApiRecord) -> str:
 def _attach_aliases(root, documents, records):
     """Join exact inline code citations to declarations on each bilingual line."""
     aliases = defaultdict(list)
-    with WorktreeReader(root) as reader:
+    with WorktreeReader(root, shared_reads=True) as reader:
         for path, expected in documents.items():
             status = reader.inspect(path)
             if status is None or not status.regular:
@@ -338,7 +338,7 @@ def _catalog_input_state(
     signatures.update(json.dumps([_FIELD_WEIGHTS, sorted(_CATALOG_LANGUAGES)]).encode())
     documents = {}
     files = {}
-    with WorktreeReader(root) as reader:
+    with WorktreeReader(root, shared_reads=True) as reader:
         for relative in paths:
             if is_tool_generated_path(relative):
                 continue
@@ -691,7 +691,7 @@ def _extract_api_records(
         result = query_graph(root, "declarations", timeout_seconds=120)
         # Keep Graph requests outside the serialized worktree capture.
         captured: dict[str, bytes] = {}
-        with WorktreeReader(root) as reader:
+        with WorktreeReader(root, shared_reads=True) as reader:
             for row in result.coverage["files"]:
                 relative = row["path"]
                 if relative not in selected:

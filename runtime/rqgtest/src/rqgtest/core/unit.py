@@ -61,14 +61,18 @@ def _safe_next(iterator, label, source, samples):
 
 def _await_observation(value, loop=None):
     """Resolve an awaitable observation, reusing the Case event loop when supplied.
-    Ordinary values are returned unchanged. Awaitable values run on the provided
+    Synchronous observations return directly. Awaitable values run on the provided
     loop or on a temporary loop managed by ``asyncio.run``.
     """
     if not inspect.isawaitable(value):
         return value
 
     async def observe():
-        """Await the supplied observation and return its resolved value."""
+        """Await the supplied observation and return its resolved value.
+
+        Returns:
+            The value produced by awaiting the observation.
+        """
         return await value
 
     return (
@@ -129,7 +133,10 @@ class TestUnit:
         """Keep execution semantics fixed at the public TestUnit boundary.
         Args:
             cls: Proposed subclass created by Python's class statement.
-            **kwargs: Metaclass options accepted by the class declaration.
+            kwargs: Metaclass options accepted by the class declaration.
+
+        Returns:
+            Never returns normally. Declaring a subclass raises TypeError.
 
         Raises:
             TypeError: TestUnit is a final runner class.

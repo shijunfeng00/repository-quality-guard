@@ -1,5 +1,5 @@
 """Complete quickstart for the two Case roots."""
-from rqgtest import ITestCase, TestCase, StatefulTestCase, Outcome
+from rqgtest import TestCase, StatefulTestCase, Outcome
 from calculator import add, divide, Counter
 
 

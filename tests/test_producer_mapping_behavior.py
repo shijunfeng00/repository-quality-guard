@@ -1,7 +1,10 @@
 """在公开报告中核对必有返回键及可缺失、重绑、开放来源。"""
 
 from pathlib import Path
-import subprocess, sys, tempfile, json
+import subprocess
+import sys
+import tempfile
+import json
 from rqgtest import TestCase, CaseConfig
 
 

@@ -1,4 +1,4 @@
-"""通过公开 normal Audit 验证版本标识仅由明确项目政策启用。"""
+"""通过公开 normal Audit 验证版本标识默认语义审阅与项目等级覆盖。"""
 
 import json
 import io
@@ -32,13 +32,13 @@ class ReleaseIdentityPolicyCase(TestCase):
                 yield ((arguments,), {})
 
     def get_output_data(self):
-        """原有 Profile 等级声明继续生效，普通审计不自带版本政策。"""
-        for staged, _levels, _disabled, expected in RELEASE_POLICY_SCENARIOS:
-            yield staged, expected
+        """原有 Profile 等级声明继续生效，普通审计默认审阅版本身份。"""
+        for staged, levels, _disabled, expected in RELEASE_POLICY_SCENARIOS:
+            yield staged, expected, levels or {}
 
     def equals(self, expected, actual):
         """同时核对当前发现、基线记账以及真实质量错误未被过滤。"""
-        staged, expected_codes = expected
+        staged, expected_codes, levels = expected
         if actual not in {0, 3}:
             return False
         payload = json.loads((audit_workspace_root() / "audit.json").read_text())
@@ -56,9 +56,10 @@ class ReleaseIdentityPolicyCase(TestCase):
             return False
         for row in policies:
             evidence = row["evidence"]
-            if evidence["policy_source"] != "explicit-profile":
+            source = "explicit-profile" if row["code"] in levels else "default-semantic"
+            if evidence["policy_source"] != source:
                 return False
-            if row["code"] == "QG203":
+            if levels.get(row["code"]) == "BLOCKER":
                 if row["severity"] != "critical" or evidence["absolute_blocker"] is not True:
                     return False
             elif row["severity"] != "info" or evidence["semantic_review_required"] is not True:
@@ -98,7 +99,7 @@ class ReleasePolicySyntaxRejectionCase(TestCase):
 
 
 class ReleasePolicyToolConfigurationCase(StatefulTestCase):
-    """版本文本政策退出后，真实 Ruff 配置变化仍使审计缓存失效。"""
+    """默认审阅版本文本时，真实 Ruff 配置变化仍使审计缓存失效。"""
 
     def __init__(self):
         super().__init__(config=CaseConfig(process="main"))

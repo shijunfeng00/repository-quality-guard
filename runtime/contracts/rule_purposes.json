@@ -6992,8 +6992,8 @@
         "contract_source": "references/RULES.md",
         "review_commit": "9cda1835e508705dfdc4bc396197992f5476581f",
         "review_summary": "目录有现存producer；见其Profile适用状态，不能据此批量迁移/降级。",
-        "state": "显式项目政策",
-        "verified_delta": "只有 Profile 的 rules.levels.QG203 明确启用时才产生该政策发现；普通审计不启用。",
+        "state": "默认语义审阅",
+        "verified_delta": "默认检查发布身份，显式 Profile 可调整等级。",
         "source_owners": [
           {
             "path": "runtime/src/release_identity_rules.py",
@@ -7089,8 +7089,8 @@
         "contract_source": "references/RULES.md",
         "review_commit": "9cda1835e508705dfdc4bc396197992f5476581f",
         "review_summary": "目录有现存producer；见其Profile适用状态，不能据此批量迁移/降级。",
-        "state": "显式项目政策",
-        "verified_delta": "只有 Profile 的 rules.levels.QG205 明确启用时才复核版本文本；普通审计不执行专属全文/tag分析。",
+        "state": "默认语义审阅",
+        "verified_delta": "默认检查发布身份，显式 Profile 可调整等级。",
         "source_owners": [
           {
             "path": "runtime/src/release_identity_rules.py",

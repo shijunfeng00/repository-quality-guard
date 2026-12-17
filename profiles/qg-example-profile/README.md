@@ -8,4 +8,4 @@ This directory is an executable reference Profile for Repository Quality Guard. 
 
 If a project only needs rule-level changes, rule disablement, path policy, or commit-message policy, `extension.py` is unnecessary; keep those decisions in `profile.json`. The example commit convention is only an example and may be replaced with the repository's own convention.
 
-The QG203 `BLOCKER` and QG205 `SEMANTIC` entries explicitly enable this example's project policies. Generic audits leave both policies inactive; the example retains its configured findings and gates.
+Both version identity rules default to semantic review. This example promotes QG203 to BLOCKER and keeps QG205 at SEMANTIC.

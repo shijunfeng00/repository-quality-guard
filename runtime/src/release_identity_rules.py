@@ -1,8 +1,4 @@
-"""按明确 Profile 义务检查路径命名与版本身份文本。
-
-QG203/205 是项目政策，不属于默认代码质量缺陷；只有已安装或开发中
-Profile 显式配置对应 rules.levels 时，才读取该政策需要的路径、正文与 tag。
-"""
+"""默认审阅路径和正文中的发布身份，显式 Profile 可调整等级。"""
 
 from __future__ import annotations
 
@@ -288,6 +284,7 @@ class ReleaseIdentityContext:
     """
 
     relative: str
+    explicit: bool = False
     path_token: str = ""
     matches: tuple[_IdentityMatch, ...] = ()
     git_tags: tuple[str, ...] = ()
@@ -308,25 +305,28 @@ class ReleasePathIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
             context: Repository-relative path and its already-resolved structural token.
 
         Returns:
-            One critical path-identity finding at line 1, or [] if no token was found."""
+            One path-identity finding at line 1, or [] if no token was found."""
         if not context.path_token:
             return []
         return [
             Finding(
                 code=self.code,
-                severity="critical",
+                severity="info",
                 confidence="high",
                 path=context.relative,
                 line=1,
                 column=1,
-                message=f"项目 Profile 的稳定路径政策命中发布标识 `{context.path_token}`。",
+                message=f"路径中含发布标识 `{context.path_token}`。",
                 suggestion=(
                     "将当前代码、测试、fixture、artifact 或文档路径改成稳定职责/能力/领域名称；"
                     "发布身份应由 Git/release evidence 承载。"
                 ),
                 evidence={
                     "mechanism": "path-release-identity",
-                    "policy_source": "explicit-profile",
+                    "policy_source": "explicit-profile"
+                    if context.explicit
+                    else "default-semantic",
+                    "semantic_review_required": not context.explicit,
                     "token": context.path_token,
                 },
                 source=_SOURCE,
@@ -365,7 +365,7 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
                 line=first.line,
                 column=first.column,
                 message=(
-                    "项目 Profile 要求复核文件中的版本、Git tag、commit/SHA 或固定 digest，"
+                    "复核文件中的版本、Git tag、commit/SHA 或固定 digest，"
                     "判断其是否属于稳定契约。"
                 ),
                 suggestion=(
@@ -374,7 +374,10 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
                 ),
                 evidence={
                     "mechanism": "release-identity-semantic-review",
-                    "policy_source": "explicit-profile",
+                    "policy_source": "explicit-profile"
+                    if context.explicit
+                    else "default-semantic",
+                    "semantic_review_required": not context.explicit,
                     "matches": [
                         {"kind": item.kind, "token": item.token, "line": item.line}
                         for item in context.matches[:16]
@@ -387,15 +390,12 @@ class ReleaseContentIdentityRule(CoreQualityRule[ReleaseIdentityContext]):
 
 
 def release_identity_policy_codes(config: GuardConfig) -> frozenset[str]:
-    """从已加载 Profile 的明确等级声明提取有效项目政策。"""
-    return frozenset(
-        code for code, _level in config.profile_rule_levels
-        if code in {"QG203", "QG205"} and code not in config.disabled_rules
-    )
+    """默认检查两种发布身份，遵守现有项目禁用配置。"""
+    return frozenset({"QG203", "QG205"}).difference(config.disabled_rules)
 
 
 def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding, ...]:
-    """执行 Profile 明确声明的路径或正文政策，复用公共等级与范围处理。
+    """默认审阅路径与正文，复用公共等级与范围处理。
 
     Args:
         root: 本次审计选择的仓库或源码目录。
@@ -404,6 +404,7 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
     Returns:
         当前明确政策选中的发现；没有声明时在读取仓库输入之前返回空元组。
     """
+    explicit = dict(config.profile_rule_levels)
     selected = release_identity_policy_codes(config)
     if not selected:
         return ()
@@ -430,7 +431,11 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
             path_token = path_match.group(0).strip("/_.-")
             findings.extend(
                 ReleasePathIdentityRule().evaluate(
-                    ReleaseIdentityContext(relative=relative, path_token=path_token)
+                    ReleaseIdentityContext(
+                        relative=relative,
+                        path_token=path_token,
+                        explicit="QG203" in explicit,
+                    )
                 )
             )
 
@@ -458,7 +463,10 @@ def release_identity_findings(root: Path, config: GuardConfig) -> tuple[Finding,
         findings.extend(
             ReleaseContentIdentityRule().evaluate(
                 ReleaseIdentityContext(
-                    relative=relative, matches=tuple(matches), git_tags=git_tags
+                    relative=relative,
+                    explicit="QG205" in explicit,
+                    matches=tuple(matches),
+                    git_tags=git_tags,
                 )
             )
         )

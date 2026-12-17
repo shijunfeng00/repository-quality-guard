@@ -6993,7 +6993,7 @@
         "review_commit": "9cda1835e508705dfdc4bc396197992f5476581f",
         "review_summary": "目录有现存producer；见其Profile适用状态，不能据此批量迁移/降级。",
         "state": "默认语义审阅",
-        "verified_delta": "默认检查发布身份，显式 Profile 可调整等级。",
+        "verified_delta": "普通审计默认复核路径中的发布标识，可通过 rules.levels.QG203 调整等级。",
         "source_owners": [
           {
             "path": "runtime/src/release_identity_rules.py",
@@ -7090,7 +7090,7 @@
         "review_commit": "9cda1835e508705dfdc4bc396197992f5476581f",
         "review_summary": "目录有现存producer；见其Profile适用状态，不能据此批量迁移/降级。",
         "state": "默认语义审阅",
-        "verified_delta": "默认检查发布身份，显式 Profile 可调整等级。",
+        "verified_delta": "普通审计默认复核正文中的版本、标签和摘要，可通过 rules.levels.QG205 调整等级。",
         "source_owners": [
           {
             "path": "runtime/src/release_identity_rules.py",

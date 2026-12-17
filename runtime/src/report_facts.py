@@ -212,7 +212,7 @@ def collect_changed_files(
             for path in filter(None, untracked.stdout.splitlines()):
                 statuses[path] = "A?"
                 numbers[path] = (report_schema.line_count(root / path), 0)
-    excluded = {report_schema.REPORT_FILENAME, "修改说明报告.md"}
+    excluded = {report_schema.REPORT_FILENAME, "修改说明.md", "修改说明报告.md"}
     generated_parts = {"__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
     paths = sorted(
         path

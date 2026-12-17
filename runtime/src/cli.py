@@ -1692,7 +1692,7 @@ def _final_exit_code(
 
 def main(argv: list[str] | None = None) -> int:
     """
-    执行完整性、代码和修改说明三道不可降级门禁。
+    执行完整性、代码和代码质量审计报告三道不可降级门禁。
 
     Args:
         argv: 可选命令行参数；为 None 时读取当前进程参数。
@@ -1733,7 +1733,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.final_check:
             if not modification_report.is_file():
                 print(
-                    f"修改说明门禁：REJECT（缺少 {modification_report}）",
+                    f"代码质量审计报告门禁：REJECT（缺少 {modification_report}）",
                     file=sys.stderr,
                 )
                 print(f"静态事实门禁：{tool_status}")
@@ -1759,7 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         sys.stdout.write(render_audit_markdown(report))
         if report_contract_findings:
-            sys.stdout.write("\n## 修改说明门禁问题（不计入代码三档统计）\n\n")
+            sys.stdout.write("\n## 代码质量审计报告门禁问题（不计入代码三档统计）\n\n")
             for finding in report_contract_findings:
                 sys.stdout.write(f"- [{finding.code}] {finding.message}\n")
         report_status = "PASS" if not report_contract_findings else "REJECT"
@@ -1770,8 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         mode = "最终检查" if args.final_check else "生成后检查"
         sys.stdout.write(
-            f"\n修改说明：{modification_report}\n"
-            f"修改说明门禁（{mode}）：{report_status}\n"
+            f"\n代码质量审计报告：{modification_report}\n"
+            f"代码质量审计报告门禁（{mode}）：{report_status}\n"
             f"静态事实门禁：{tool_status}\n"
             f"模型语义结论：{semantic_status}\n"
         )

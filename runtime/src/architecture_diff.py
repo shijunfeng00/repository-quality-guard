@@ -803,7 +803,7 @@ class RemovedInheritanceRule(CoreQualityRule[ArchitectureDeltaContext]):
                         column=1,
                         symbol=after.qualname,
                         message=f"Git 基线继承关系 `{after.qualname}({base_name})` 已从当前代码移除。",
-                        suggestion="恢复继承，或在修改说明中披露新所有者、完整迁移链和验证证据。",
+                        suggestion="恢复继承，或在代码质量审计报告中披露新所有者、完整迁移链和验证证据。",
                         evidence={"child": after.qualname, "removed_base": base_name},
                     )
                 )

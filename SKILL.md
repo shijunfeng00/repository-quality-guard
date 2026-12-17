@@ -1,6 +1,6 @@
 ---
 name: repository-quality-guard
-description: 审计 Git 与源码目录的代码质量、接口契约和真实测试行为。用于代码新增、重构、质量治理及合并交付前的证据审计与验收。
+description: 在新增功能、修复缺陷和重构时，先检索可复用接口、追踪调用与数据流，开发中运行受影响测试，交付前审计 Git 差异并复核修改证据。也支持裸目录审计。
 metadata:
   version: "0.22.8"
   status: stable
@@ -8,112 +8,121 @@ metadata:
 
 # Repository Quality Guard
 
-先查已有实现与影响范围，再验证行为，最后完成质量审计。下文旧脚本示例从 Skill 根目录执行，示例中的 `/repo` 是目标项目，`BASE` 是双方约定的 Git 起点。
+**开始开发任务时，必须先读取并遵循本 Skill 的 [DEVELOP_GUIDE.md](references/DEVELOP_GUIDE.md)，再分析上下游、制定实现方案或修改代码。** 按当前任务阅读项目指令和相关计划，以完整行为为单位实现和验证，最后集中审计。只做代码审查时，先确认用户指定的比较范围，保留现场，不擅自改代码。
 
-## 从项目目录使用 rqg
+## 入口与首次使用
 
-安装源码时，在专用虚拟环境运行 `python scripts/install_source.py`。完整部署也会把 `rqg` 安装到同一环境的 bin（Windows 为 Scripts）。激活这个环境后，在项目目录或子目录运行。仅复制 Skill 时，可直接用 `python /path/to/skill/scripts/quality_guard.py` 替换命令中的 `rqg`。多份安装互相冲突时，用 `--repo PATH` 选择已部署的项目。
+已安装命令时，在目标项目运行 `rqg --help`，按需查看 `rqg graph --help`、`rqg graph show --help` 等子命令帮助。仅复制 Skill 时，将下文的 `rqg` 替换成 `python /实际安装目录/scripts/quality_guard.py`，工作目录仍为目标项目。
 
-先用 `rqg --help` 了解流程，再用 `rqg graph --help` 选动作，用 `rqg graph show --help` 查参数。以下符号和文件名替换为实际项目内容。
-
-```sh
-rqg --help
-rqg api search "订单金额" "order amount" --limit 5 --json
-rqg graph show --file src/order.py --line 42
-rqg graph show --symbol price --references
-rqg graph path --symbol order --to price
-rqg graph variable --symbol price --variable tax
-rqg graph contract --symbol price --json
-rqg graph stats
-rqg test --list
-rqg test --file tests/test_order.py
-rqg audit --staged
-rqg rule QG195 QG004
-rqg verify --staged --details
-```
-
-默认从目标上下游各追五层，`--depth 1` 只看相邻节点。单个调用点有静态证明时，整条路径仍可能为 MAY。查询加 `--json` 后可直接解析标准输出，诊断在标准错误。API 检索默认只在项目外更新索引。用 `rqg api build --output /tmp/catalog` 显式导出，检索时传入同一 `--output` 即可复用。
-
-Audit 退出 3 时，按报告填写待办，再用同一范围和 Profile 运行 Verify。`--details` 展开全部问题。
-
-## 首次使用
-
-已有 Skill 时直接验证。需要安装时，在目标项目根目录运行 `npx skills add shijunfeng00/repository-quality-guard` 并选择项目级安装。Codex 无交互终端可运行以下命令。
-
-```sh
-npx --yes skills add shijunfeng00/repository-quality-guard --agent codex -y
-```
+用户要求在 Git 项目中安装 RQG 时，默认由你完成下文的完整部署和托管推送门禁安装，再验证 Graph。若用户只要试用、仅复制 Skill 或明确不要钩子，按指定范围操作。单纯使用已有 Skill 不自动变更 Git 配置。裸目录无需 Git 钩子。
 
 先完成一次 Graph 初始化，再执行其他查询。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
 
 ```sh
-python .agents/skills/repository-quality-guard/scripts/quality_guard.py evidence --repo . --graph-stats
+python .agents/skills/repository-quality-guard/scripts/quality_guard.py graph stats --repo .
 ```
 
 
-用 `npx skills add` 安装或直接克隆后，照常执行 `python scripts/quality_guard.py` 子命令。启动器复用当前虚拟环境，或自动在用户缓存中创建环境并安装锁定依赖和 rqgtest。首次审计或查询图关系时，缺少 Graph 会提示并自动编译，完成后继续原命令。直接运行 rqgtest 时使用同一环境的 Python。已封存部署使用部署时的环境。
+启动器复用当前虚拟环境，或自动在用户缓存中创建环境并安装锁定依赖和 rqgtest。首次审计或查询图关系时，缺少 Graph 会提示并自动编译，完成后继续原命令。直接运行 rqgtest 时使用同一环境的 Python。已封存部署使用部署时的环境。
 
-若用户要求特定编译方式，在首次审计前激活专用虚拟环境并运行 `python scripts/install_source.py --build_type=thin-lto`，也可选择 `debug` 或 `fat-lto`。
+从源码安装命令时，在首次查询前激活专用虚拟环境，在 Skill 根目录运行 `python scripts/install_source.py`。若用户要求特定编译方式，改用 `python scripts/install_source.py --build_type=thin-lto`，也可选择 `debug` 或 `fat-lto`。
 
 源码模式下，Audit 和 Verify 默认按目标项目目录名精确匹配内置 Profile，未匹配时使用通用策略。用户指定可信 Profile 时，两条命令都传入相同的 `--profile NAME` 或 `--profile /绝对路径/配置目录`。相对路径先按用户所在目录解析。
 
-## 修改前
+## 修改前 · 确定行为与边界
 
-读项目指令和[开发指南](references/DEVELOP_GUIDE.md)。明确目标、验收行为与允许修改的范围。已有项目先找能力所有者，沿真实调用点阅读相关源码。根据问题选择查询，不要求逐条执行。
+1. 读项目指令和已指定计划的当前节点，确认允许修改的范围、基线及验收条件。记录已有工作树和暂存区改动，区分用户工作与本次任务。
+2. 用业务规则、协议或已确认的故障样本确定输入和独立预期。修缺陷时先复现，补一个应当放行的对照。结果不确定时先做最小实验，区分依赖缺失、调用错误、结果消费错误和环境问题。
+3. 查已有实现，读定义、调用方和相关测试。核实谁产生数据、谁消费结果、谁负责资源释放。确认能复用什么、还缺什么、哪些外部行为必须保留，再开始修改。
 
-| 要回答的问题 | `python scripts/quality_guard.py` 后接的命令 |
-|---|---|
-| 有哪些接口可以复用？ | `doc-search /repo "订单计税" --limit 5` |
-| 调用方和下游分别是谁？ | `evidence --repo /repo --symbol calculate_tax --trace --direction both --depth 5` |
-| 这一行属于哪个声明？ | `evidence --repo /repo --file src/tax.py --line 42` |
-| 两个声明之间有静态路径吗？ | `evidence --repo /repo --symbol checkout --to calculate_tax --direction callees` |
-| 值从哪里来？ | `evidence --repo /repo --symbol calculate_tax --variable amount` |
-| 有什么参数契约证据？ | `evidence --repo /repo --symbol calculate_tax --contract-evidence` |
-| 哪些关系尚未解析？ | `evidence --repo /repo --graph-stats` |
+按问题选用查询。以下 `refund`、`amount` 和文件路径替换为项目中的实际名称。
 
-类名也可直接作为 `--symbol`。箭头从基类指向派生类，菱形继承保留经过不同父类的路径。函数箭头从调用方指向被调用方。当前节点入度和出度只数已观察到的不同直接邻居，同一调用者的多个调用点保留行号但只计一次。单向查询的另一侧为 `?`。换用相邻声明的限定名可继续以它为中心追踪。
+| 问题 | 命令 |
+| --- | --- |
+| 是否已有实现金额计算的接口？ | `rqg api search "订单金额" "order amount" --limit 5` |
+| 这一行属于哪个声明，上下游是谁？ | `rqg graph show --file src/order.py --line 42` |
+| 哪些地方引用了这个声明？ | `rqg graph show --symbol refund --references` |
+| 从退款到计价是否存在调用路径？ | `rqg graph path --symbol refund --to price` |
+| 金额来自哪个绑定？ | `rqg graph variable --symbol refund --variable amount` |
+| 参数受哪些契约约束？ | `rqg graph contract --symbol refund --json` |
 
-查询声明被谁引用用 `--symbol calculate_tax --references`。终端默认显示定义、紧邻注释、调用点和行号。用 `--context 2` 展开定义周围的源码，用 `--snippet-lines 1` 展开调用点。需要核对证明时加 `--full`，输出较大，建议重定向到项目外。契约查询仍输出 JSON。
+检索无结果时试用符号原名、用户语言和英文关键词，再读源码。检索默认在项目外刷新索引，显式导出用 `rqg api build --output DIR`，检索时传相同的 `--output DIR`。
 
-同名时先限定文件，再补行号。只查上游用 `callers`，下游用 `callees`。默认上下游各 5 层，用 `--depth 1` 到 `--depth 5` 指定。每行从调用方读到被调方，当前帧上方是上游，下方是下游。变量按原生形参与实参绑定追踪，遇到不能证明的传递关系停止。每侧边数用 `--max-edges` 限定在 1–80。接口检索会刷新目录，需要显式重建时用 `doc-generate /repo`。未召回时继续阅读源码。
+调用图默认上下各五层，用 `--depth 1` 查看相邻节点。函数箭头由调用方指向被调用方，类继承箭头由基类指向派生类。引用和调用分开核实。单个调用点有证明时，整条路径仍可能是 MAY。遇到开放边界、动态回调、截断或覆盖缺口，记录不确定性，结合源码和运行测试核实。
 
-静态调用关系不能证明某次运行实际经过的调用栈。遇到动态派发、外部回调、截断或开放边界，保留未确定结论。沿生产者、字段约束、消费者与实际副作用核对行为。需要参数细节时用 `evidence --help`。
+## 修改中 · 每完成一个行为就验证
 
-## 修改中
+围绕同一功能连续完成必要的上下游改动。参考[测试指南](references/TEST.md)，用 `rqg test --list` 找到受影响的入口，例如运行 `rqg test --file tests/test_order.py`。采用其他测试框架的项目使用原生测试命令。按行为选择验证时机，无需每编辑一个文件就做整库审计。
 
-先确定输入和独立预期，再改生产实现。冻结测试的输入、预期和比较逻辑，修改旧测试前说明差异并取得授权。按[测试指南](references/TEST.md)在目标项目运行受影响的用例。
+| 开发中发现 | 立即执行 |
+| --- | --- |
+| 准备新增接口、并行实现或默认值 | 回查复用候选和生产者契约。已有能力可用就接入。区分必填字段和真正可选字段，按约定传播错误。 |
+| 共享接口、返回结构或副作用发生变化 | 回到影响分析，重查调用方、覆写和相关测试。超出授权范围时先说明影响，继续独立工作。 |
+| 一个功能已可运行 | 从真实入口检查成功、失败和边界输入，核对输出与副作用。读本次 diff，移除无关改动和重复路径。 |
+| 正例或反例失败 | 保存首败输入和实际结果，沿调用链定位根因，修复后先重跑失败用例，再覆盖关联调用方。 |
+| 原测试与新需求冲突 | 说明原契约、新要求、受影响用例和建议差异，获得明确授权后才可更改原测试。 |
 
-```bash
-python -m rqgtest.run --list
-python -m rqgtest.run --file tests/test_tax.py
+例如，整单实付 80 元却退了 100 元时，先查退款使用的是实付记录还是商品原价，再验证折扣单和无折扣单。测试的预期来自退款约定，不能从新实现反推。
+
+可按项目选择先写测试，或先用独立依据验证再固化用例。新增测试可直接编写。未经授权不得删除、跳过、替换旧测试、放宽断言，或借夹具、辅助代码和配置改变其语义。禁止为通过验收而屏蔽规则或放宽 Profile。
+
+## 交付前 · 审计并补充证据
+
+按验收范围运行关联回归，再对最终变更执行 Audit。下面以双方约定的 Git 起点为例，把 `BASE` 替换为真实引用。只验暂存内容时两次都改用 `--staged`，确保测试覆盖实际暂存版本。裸目录省略 Git 参数，基线与提交建议为 N/A。Git 元数据错误需单独处理。
+
+```sh
+rqg audit --diff-base BASE
 ```
 
-## 交付前
-
-```bash
-python scripts/quality_guard.py audit /repo --diff-base BASE --json-output /tmp/findings.json
-python scripts/quality_guard.py evidence --rule QG004
-```
-
-阅读 `修改说明.md`。源码、基线、哈希和机器发现由工具生成。按[规则索引](references/RULES.md)核实报告要求的每项审阅义务。
+把 `代码质量审计报告.md` 作为审计程序、Agent 和人类审查者共用的交付记录。在 Audit 生成的原报告中填写审阅项，保留程序生成的基线、源码指纹和发现。按[规则索引](references/RULES.md)核实每项义务，向人类审查者明确指出待决事项及取舍。Verify 必须读取同一份报告。
 
 - ADD 说明新增接口的职责、复用候选、真实调用方，以及不能删除、内联或合并的原因。
 - SEM 逐项绑定当前源码证据，核对成功、失败及合法例外。规则与真实合同冲突时记录可复现的误报、漏报和对照，保留原发现。
 - 完成架构复核、测试结论与减法复审，核对能否减少分支、状态、重复逻辑和转发层。Git 项目按完整补丁填写提交建议，未经授权不得执行提交或推送。
-- 修复新增或恶化的问题，核对触达范围的历史债务。源码变化后重测并重新生成报告。只缺答卷时填写现有报告，避免覆盖已完成的裁决。
+- 用 `rqg rule QG004` 查实际命中的规则，修复新增或恶化的问题，核对触达范围的历史债务。源码变化时按下表重新验证。Audit 退出 3 表示报告仍有待办，退出 0 也要复核。
 
-用相同范围、模式、Profile 和报告路径只读复核。
+## Verify · 根据原因返回对应步骤
 
-```bash
-python scripts/quality_guard.py verify /repo --diff-base BASE
+使用 Audit 的同一范围、模式、Profile 和报告路径。Verify 只读检查报告。
+
+```sh
+rqg verify --diff-base BASE --details
 ```
 
 | 结果 | 下一步 |
-|---|---|
-| Audit 0 / 3 | 已可复核 / 尚待填写。两者都需要 Verify。 |
-| Verify 0 | ACCEPT，交付实际范围、测试结果、报告和剩余限制。 |
-| Verify 1 / 3 | 拒绝或报告不完整，按诊断修复。 |
-| Verify 5 | REVIEW_REQUIRED，保留兼容性、协议或 Profile 指定的审批。 |
-| 2 / 4 | 核实参数、环境或完整性错误。 |
+| --- | --- |
+| 0 · ACCEPT | 交付修改范围、实际测试、报告和剩余限制。提交或推送仍需授权。 |
+| 1 · REJECT | 读具体规则与证据。实现问题回到修改中，修复并重测，重新 Audit、补充新报告、再 Verify。若定位到答卷错误且源码和范围都未变，仅修正原报告后再 Verify。 |
+| 3 · 报告契约未通过 | 若只缺证据，填写原报告后再 Verify，保留已有有效答卷。若源码、基线或范围已变，重新核对影响、测试和 Audit，按新证据作答。 |
+| 5 · REVIEW_REQUIRED | 列出受影响接口、调用方、行为差异和待决定的取舍，交给有权审批的人。决定导致代码变化时重新进入开发流程。 |
+| 2 / 4 · 执行异常 | 核实参数、环境和安装完整性，修复后重跑失败步骤。缺少环境时明确记录未验证项。 |
 
-默认使用 normal。仅经授权使用 ignore-diff 全量审计或 cleanup 清零模式，两者不与差分参数混用。裸目录省略 Git 参数，基线和提交建议为 N/A。Git 元数据错误不得冒充裸目录。审计报告独立交付，默认不入 Git。项目使用托管 pre-push 时，确认钩子有效，不覆盖外部钩子或绕过检查。
+返回前一步只调整工作流程，保留用户的源码、暂存区和已有审查记录。相同问题再次出现时，记录最小复现与阻塞原因，避免反复执行相同命令。
+
+默认使用 normal。仅经授权使用 ignore-diff 全量审计或 cleanup 清零模式，两者不与差分参数混用。审计报告独立交付，默认不入 Git。
+
+## Git 推送门禁
+
+1. 在宿主项目根目录执行 `git rev-parse --git-path hooks/pre-push`，检查钩子内容和执行权限。若为非 RQG 钩子，保留原文件并报告冲突。发现共享 hooksPath 时先确认影响范围。RQG 源码仓库自身仅使用 `python maintainer/install_dev_hooks.py .`，不要安装宿主钩子。
+
+   完整部署使用项目外的可信 RQG 源码。若只有 skills add 的副本，先确认来源、备份本地定制，并将完整源码复制到项目外的独立目录，避免对安装目录原地部署或跟随共享符号链接写入。缺文件时从用户认可的同版发布源恢复。部署会替换目标目录，不覆盖未获授权的本地改动。在专用虚拟环境中执行以下命令，替换实际路径。有可信 Profile 时将 `--profile NAME_OR_PATH` 传给 deploy.py。
+
+   ```sh
+   RQG=/path/to/trusted-rqg-source
+   DEST=.agents/skills/repository-quality-guard
+   python "$RQG/scripts/install_source.py"
+   python "$RQG/runtime/deploy.py" "$RQG" "$DEST"
+   ```
+
+   已有完整部署的新克隆跳过上述两步。确认 `installed/POLICY.json` 存在且策略正确，再执行下列步骤。安装器可重复运行，更新 RQG 后也应刷新托管钩子。
+
+   ```sh
+   python .agents/skills/repository-quality-guard/scripts/git_hook_install.py .
+   git rev-parse --git-path hooks/pre-push
+   ```
+
+   核对 READY、实际生效文件的托管标记和可执行权限，确认推送环境能找到 Python，再运行 Graph 初始化。分别报告 Skill、Graph、门禁状态。验证安装不需要向远端推送。缺少策略文件或钩子未就绪时，明确报告未启用。
+
+2. 获授权推送前确认目标为当前 HEAD，已跟踪文件和暂存区干净。宿主钩子默认以 HEAD 和远端提交的共同祖先为基线，新分支优先与 `origin/main` 求共同祖先，否则取根提交。核对作者策略，用相同基线和已部署策略生成并填写项目根的 `代码质量审计报告.md`。暂存区预检不能替代最终 HEAD 的复核。
+3. 托管 pre-push 在推送时重新执行 Verify。退出 0 放行，5 提示人工审查并放行，其他退出码均拦截。放行不授予推送或合并权限。被拒绝时保留诊断，按上表处理，不绕过钩子。
+4. 受保护文件摘要不符时，保留 QG990 证据，核对可信发布源并恢复完整部署。不得修改审计工具、策略或摘要以使当前补丁通过。

@@ -41,6 +41,7 @@ node_modules/
 /references/STRUCTURE_TOPOLOGY_BASELINE.md
 
 # Generated local audit report; never publish in Git
+代码质量审计报告.md
 修改说明.md
 
 # Private Profile tests and fixtures live under profiles/<profile>/tests/ and are

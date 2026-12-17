@@ -640,7 +640,7 @@ def _quality_lines(
         "",
         "### 生产代码新增或恶化问题逐项阻断",
         "",
-        "> DELTA 是相对 Git 基线新增或升级的普通三档问题。修改说明只能复核事实与给出处置方向，不能豁免；所有仍存在的 DELTA 必须标记 BLOCKING，最终结论必须 REJECT。",
+        "> DELTA 是相对 Git 基线新增或升级的普通三档问题。代码质量审计报告只能复核事实与给出处置方向，不能豁免；所有仍存在的 DELTA 必须标记 BLOCKING，最终结论必须 REJECT。",
         "",
         *_auto("quality_deltas", delta_rows),
         "",
@@ -840,7 +840,7 @@ def render_strict_modification_report(
     revision: str = "HEAD",
 ) -> str:
     """
-    生成或刷新固定十节、全量接口披露的修改说明。
+    生成或刷新固定十节、全量接口披露的代码质量审计报告。
 
     Args:
         report: 完整代码扫描结果。

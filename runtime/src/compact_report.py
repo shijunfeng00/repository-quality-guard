@@ -27,7 +27,7 @@ from .semantic_review import (
 from .case_purpose_review import changed_case_purposes
 
 REPORT_SCHEMA = "repository-quality-guard/audit-v18.0"
-REPORT_FILENAME = "修改说明.md"
+REPORT_FILENAME = "代码质量审计报告.md"
 REPORT_TITLE = "# Repository Quality Guard 审计报告"
 REQUIRED_SECTIONS = (
     "## 1. 审计元数据",

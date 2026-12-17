@@ -10,7 +10,7 @@ from .config import is_tool_generated_path
 from .git_utils import run_readonly_git
 
 GIT_COMMAND_NOT_FOUND_EXIT_CODE = 127
-MODIFICATION_REPORT_NAME = "修改说明.md"
+MODIFICATION_REPORT_NAME = "代码质量审计报告.md"
 _PORCELAIN_STATUS_PREFIX_LENGTH = 3
 _AUDIT_ONLY_SUFFIXES = (".patch", ".diff", ".log", ".zip", ".tar", ".tgz", ".tar.gz")
 _AUDIT_ONLY_PREFIXES = (
@@ -107,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="quality-guard",
         description=(
-            "强制执行 Ruff、结构质量规则和自动 Git 增量审计，并生成修改说明报告。"
+            "强制执行 Ruff、结构质量规则和自动 Git 增量审计，并生成代码质量审计报告。"
             "默认不允许关闭任何检查。"
         ),
     )
@@ -152,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--final-check",
         action="store_true",
-        help="执行最终只检门禁：不写文件，重新计算事实并验证现有修改说明。",
+        help="执行最终只检门禁：不写文件，重新计算事实并验证现有代码质量审计报告。",
     )
     mode.add_argument(
         "--verify-integrity",

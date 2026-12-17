@@ -457,7 +457,7 @@ class DuplicateBodyRule(CoreQualityRule[RepositoryDefinitionContext]):
                         column=definition.column,
                         message=f"`{definition.qualname}` 与其他函数具有完全相同的 AST 函数体，疑似重复实现。",
                         symbol=definition.symbol_id,
-                        suggestion="优先复用既有函数；若因协议桩代码必须重复，需在修改说明报告中写明正当理由。",
+                        suggestion="优先复用既有函数；若因协议桩代码必须重复，需在代码质量审计报告中写明正当理由。",
                         evidence={"duplicates": locations},
                     )
                 )

@@ -22,7 +22,7 @@ fi
 
 head_sha=$(git rev-parse HEAD 2>/dev/null) || exit 1
 if ! git diff --quiet -- || ! git diff --cached --quiet --; then
-  echo "pre-push: 存在未提交 tracked 修改；无法证明 push commit 与修改说明.md 对应，拒绝 push" >&2
+  echo "pre-push: 存在未提交 tracked 修改；无法证明 push commit 与代码质量审计报告.md 对应，拒绝 push" >&2
   exit 1
 fi
 
@@ -50,14 +50,14 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   python "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$local_sha" "$remote_sha" || exit 1
 
   if [ "$RQG_PREPUSH_AUDIT_MODE" = "ignore-diff" ]; then
-    if ! grep -Fxq 'audit_mode: ignore-diff # 忽略diff模式' "$repo_root/修改说明.md"; then
+    if ! grep -Fxq 'audit_mode: ignore-diff # 忽略diff模式' "$repo_root/代码质量审计报告.md"; then
       echo "pre-push: 已请求 ignore-diff，但报告不是同一审计模式，拒绝 push" >&2
       exit 1
     fi
     echo "pre-push: 显式迁移授权，执行完整 QG verify --mode ignore-diff" >&2
     python "$qg" verify "$repo_root" --mode ignore-diff
   elif [ -z "$RQG_PREPUSH_AUDIT_MODE" ] || [ "$RQG_PREPUSH_AUDIT_MODE" = "normal" ]; then
-    echo "pre-push: QG verify + 修改说明.md validator (diff-base=$base)" >&2
+    echo "pre-push: QG verify + 代码质量审计报告.md validator (diff-base=$base)" >&2
     python "$qg" verify "$repo_root" --diff-base "$base"
   else
     echo "pre-push: 非法 RQG_PREPUSH_AUDIT_MODE，拒绝 push" >&2

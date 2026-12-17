@@ -270,7 +270,7 @@ def _official_audit_smoke(destination: Path, workspace: Path) -> None:
     command = [sys.executable, "-B", str(tool)]
     args = [str(repo), "--profile", "qg-example-profile", "--mode", "ignore-diff"]
     audit = _scan_with_heartbeat([*command, "audit", *args], cwd=workspace)
-    report = repo / "修改说明.md"
+    report = repo / "代码质量审计报告.md"
     if audit.returncode not in (0, 3, 5) or not report.is_file():
         raise RuntimeError(
             f"installed audit failed ({audit.returncode}): {audit.stdout[-1000:]} {audit.stderr[-1000:]}"
@@ -1232,7 +1232,7 @@ def _source_witness_release_smoke(bundle: Path, workspace: Path) -> None:
         (project / name).write_text(entry["source"], encoding="utf-8")
     command = [sys.executable, "-B", str(bundle / "scripts/quality_guard.py")]
     audit = _scan_with_heartbeat([*command, "audit", str(project)])
-    report = project / "修改说明.md"
+    report = project / "代码质量审计报告.md"
     if not report.is_file():
         raise RuntimeError(
             "source-witness audit did not produce a report: " + audit.stderr[-1000:]
@@ -1313,7 +1313,7 @@ def _gitless_release_smoke(destination: Path, workspace: Path) -> None:
     )
     command = [sys.executable, "-B", str(destination / "scripts/quality_guard.py")]
     result = _scan_with_heartbeat([*command, "audit", str(root)], cwd=workspace)
-    report = root / "修改说明.md"
+    report = root / "代码质量审计报告.md"
     if result.returncode not in (3, 5) or not report.is_file():
         raise RuntimeError(
             "Gitless official audit failed: "
@@ -1333,7 +1333,7 @@ def _gitless_release_smoke(destination: Path, workspace: Path) -> None:
 def _report_mutation_release_smoke(destination: Path, workspace: Path) -> None:
     """Prove official verify rejects a tampered machine-owned schema identity."""
     repo = workspace / "audit-fixture"
-    report = repo / "修改说明.md"
+    report = repo / "代码质量审计报告.md"
     original = report.read_bytes()
     lines = original.splitlines(keepends=True)
     matches = [

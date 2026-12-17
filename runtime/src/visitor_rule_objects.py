@@ -1116,11 +1116,11 @@ class NestedDefinitionVisibilityRule(CoreQualityRule[NestedDefinitionRuleContext
         name = context.node.name
         if context.is_class:
             message = f"类 `{name}` 定义在 `{context.owner}` 内部，会降低接口数量和边界审查的可见性。"
-            suggestion = "新增嵌套类仍须在修改说明中全量披露；只有形成稳定共享契约时才提升到模块级。"
+            suggestion = "新增嵌套类仍须在代码质量审计报告中全量披露；只有形成稳定共享契约时才提升到模块级。"
             evidence = {"outer_scope": context.owner, "nested_class": name}
         else:
             message = f"函数 `{name}` 定义在函数 `{context.owner}` 内部，会降低接口数量审查的可见性。"
-            suggestion = "新增嵌套函数仍须在修改说明中全量披露；仅在形成稳定共享契约时提升到模块级。"
+            suggestion = "新增嵌套函数仍须在代码质量审计报告中全量披露；仅在形成稳定共享契约时提升到模块级。"
             evidence = {"outer_function": context.owner, "nested_function": name}
         return [
             context.finding(

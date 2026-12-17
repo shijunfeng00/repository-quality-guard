@@ -423,9 +423,9 @@ python scripts/quality_guard.py evidence --repo /path/to/repo \
 5. 若 Git 基线中的三档存量问题一个都没有被删除或降级，报告必须说明为什么继续清理会超出本轮范围，以及最小方案和关闭条件。拆分类、公共接口迁移、继承关系重构、修改大量无关调用方等操作，未经用户明确许可不得仅为清债自动实施。
 6. 对 `info` 结合真实调用链判断；不得为了减少数量机械拆分或批量改写。
 
-## 修改说明报告与历史债务
+## 代码质量审计报告与历史债务
 
-最终 `修改说明.md` 必须回答 11 项压缩合并后的架构与必要性审判；启用 `strict-semantic-question` capability 的 Profile 对第 10 项额外启用 QG178 候选及 Profile 精确豁免强校验。静态规则提供可复现事实，模型负责职责所有权、跨层越界和新增必要性的语义裁决；validator 只检查证据引用、状态单调性和结论一致性。第 9 项分别核算 Critical、Error、Warning，并检查每个新增或升级问题对应的 `DELTA-*`，三档互不抵扣。
+最终 `代码质量审计报告.md` 必须回答 11 项压缩合并后的架构与必要性审判；启用 `strict-semantic-question` capability 的 Profile 对第 10 项额外启用 QG178 候选及 Profile 精确豁免强校验。静态规则提供可复现事实，模型负责职责所有权、跨层越界和新增必要性的语义裁决；validator 只检查证据引用、状态单调性和结论一致性。第 9 项分别核算 Critical、Error、Warning，并检查每个新增或升级问题对应的 `DELTA-*`，三档互不抵扣。
 
 历史债务应在本次自然触达范围内小步清理：优先删除重复实现、不可达代码、未用私有定义、低价值 helper，补齐 docstring，收窄异常与契约兜底。工具自动扫描 Git 基线并比较稳定问题指纹：新增或升级项逐项披露，已删除或降级的存量项自动计数。存量不要求全部清零，也不要求逐项写延期理由；但若一项都未减少，必须给出范围级事实。若修复需要牵连大量无关模块、迁移外部调用方、拆分类或缺少测试支撑，应明确关闭条件，不把高风险大改硬塞进当前需求。
 
@@ -463,7 +463,7 @@ python scripts/quality_guard.py evidence --repo /path/to/repo \
 | `QG180` | **Warning，接口专用**：新增生产函数/方法/类、private→public，或存量参数、返回、装饰器/property 等接口声明发生变化。必须证明绝对必要、不可替代、最小方案、兼容、全部调用方和新鲜验证；只豁免 QG179 的重复计罪。 | 新增或变更 API 前证明必需性、调用方与兼容性 | 不可为局部方便增加公开方法/参数 |
 | `QG181` | **Warning，必要性审判**：生产函数/方法/类新增数量减删除数量大于 0。优先继续删除、内联、合并或复用；确需保留时逐项完成源码证据绑定的 ADD 审判，由 Verify 复核；仅实际 Profile 审批约束或其他独立兼容性/协议审查保持 `REVIEW_REQUIRED`。删除定义只需自动列出，不要求逐项解释。 | 净增生产定义要提供独立职责和复用必要性证据 | 不可靠引入多个 helper 增量堆代码 |
 | `QG182` | **Warning，Profile 核心协议专用**：当前 Profile 声明的状态键、事件 envelope/content 或返回/流式映射键相对累计 Git 基线变化。必须逐项证明绝对必要、不可复用既有字段、上下游兼容、验证和回滚；只豁免 QG179 重复计罪。 | 维持 Profile 状态/事件协议或完整迁移所有消费者 | 不可随意增加字段和兼容影子状态 |
-| `QG183` | **Critical，绝对阻断**：tests 之外反射访问 private，反射取得成员后调用或传播为 callback/target，或通过 `__dict__`、`__getattribute__`、MRO、`inspect`、`operator` 等绕过静态成员契约。唯一精确例外是 frozen dataclass 的 `__init__` 用 `object.__setattr__` 初始化字面量字段；其他情形不可用 `修改说明.md` 解释保留。 | 通过正式静态 API 访问私有 owner 控制的能力 | 不可用 `inspect`、`__dict__` 等反射绕过 private |
+| `QG183` | **Critical，绝对阻断**：tests 之外反射访问 private，反射取得成员后调用或传播为 callback/target，或通过 `__dict__`、`__getattribute__`、MRO、`inspect`、`operator` 等绕过静态成员契约。唯一精确例外是 frozen dataclass 的 `__init__` 用 `object.__setattr__` 初始化字面量字段；其他情形不可用 `代码质量审计报告.md` 解释保留。 | 通过正式静态 API 访问私有 owner 控制的能力 | 不可用 `inspect`、`__dict__` 等反射绕过 private |
 | `QG184` | **Error**：tests 之外，对显式类型、`self/cls`、带注解变量、明确构造实例或固定导入对象使用普通 public 反射探测/修改。未知动态对象不凭猜测升级；应先形成显式 Protocol/联合类型或在唯一适配边界完成类型收敛。 | 给固定 public 对象使用明确类型接口 | 不可对已知对象用反射探测代替编译期契约 |
 | `QG185` | **Critical，零回归阻断**：public 方法仅调用同一 owner 的 private 函数、没有独立处理或额外内部状态契约时是冗余 public→private 套壳；**private 目标名称本身不构成封装必要性**，目标是否递归也不自动豁免。真实递归算法入口若初始化或绑定 `visit`、累积结果、递归索引、搜索深度、当前和、剩余组数等内部状态并从公开 API 参数中隐藏，则有独立职责，**即便函数体只有一行 `return self._dfs(..., initial_state, ...)`** 也不属于本规则。若 `search(x)` 只是 `return self._search(x)`，即使 `_search` 递归也仍是无意义套壳。只读 `@property` 暴露私有数据字段与函数套壳区分处理；property/cached_property/setter/deleter 不归入本规则，其新增或声明变化由 QG180 审核。此项属于用户对原 QG185 范围的确认，不视为前述普通纯转发案例的误报。 | 删掉无独立职责的 public→private 转发；保留初始化递归状态的真实入口 | 不可仅因目标递归或名称带 `_` 豁免纯套壳 |
 | `QG186` | **Critical，绝对阻断**：tests 之外 monkey patch、运行时替换或删除类/模块属性、对固定类/模块使用 `setattr/delattr`，或调用 `mock.patch/patch.object/monkeypatch`。必须修改权威定义、显式注入依赖或使用正式插件注册接口。 | 生产代码在权威定义、依赖注入或正式插件入口改行为。unittest 用例迁移至 tests/ 下的 rqgtest.TestCase，保留真实入口和独立预期值 | 不可对生产类/模块 monkey patch |
@@ -481,7 +481,7 @@ python scripts/quality_guard.py evidence --repo /path/to/repo \
 
 | 规则 | 规则含义 | 应该怎么修改 | 不应该怎么修改 |
 |---|---|---|---|
-| `QG980` | `修改说明.md` 缺少当前报告 schema 的固定章节、章节顺序错误，或应答的通用/profile 专项审判标题缺失、重复、改名。 | 按正式 schema 补齐报告固定章节及标题 | 不可删改必需章节顺序逃避说明 |
+| `QG980` | `代码质量审计报告.md` 缺少当前报告 schema 的固定章节、章节顺序错误，或应答的通用/profile 专项审判标题缺失、重复、改名。 | 按正式 schema 补齐报告固定章节及标题 | 不可删改必需章节顺序逃避说明 |
 | `QG981` | 报告 schema、change digest、tool_status 或 `RQG:AUTO` 自动事实块与当前 Git/接口/架构事实不一致。 | 根据当前源码/工具真实结果重生成事实块 | 不可复制旧 digest 或手改 tool_status |
 | `QG982` | 生产 FILE/ARTIFACT/ADD/ARCH/DELTA/INTERFACE/PROTOCOL、存量削减结论、通用/profile 专项审判或最终语义结论不完整；自动事实覆盖或符号不一致、重复套话、模型抬高静态状态、QG179 DELTA/QG168/正接口净额未标记 BLOCKING、新增/参数/核心协议变化缺少必要性与验证证据，或存量一个未减却没有范围级说明。 | 逐项解释变更及语义必要性，所有必填事实匹配工具 | 不可用套话、猜状态或空白字段冒充完成 |
 | `QG983` | 验证章节缺少 Guard、`git diff --check` 或项目验证命令，记录仍为空泛，或任一命令退出码非零。 | 记录真实已执行验证命令与退出码，修复失败后重跑 | 不可把未执行或非零验证写成 PASS |
@@ -529,7 +529,7 @@ AST 顺序而变成封闭世界；这是条件性来源证书，不是生产崩�
 一般性跨函数/副作用/提交状态分析。
 
 所有 QG210/QG214 的有效检测验收必须由封印的官方 `audit` 写入
-`修改说明.md` 的可复核 Finding（含原始源码 SHA256），并经只读
+`代码质量审计报告.md` 的可复核 Finding（含原始源码 SHA256），并经只读
 `verify` 核对产物；外部 Oracle 和 Scanner 直调不能取代该闭环。
 
 ### QG213 · 状态部分提交后异常转结果（v0.22.5 开发态）
@@ -544,7 +544,7 @@ AST 顺序而变成封闭世界；这是条件性来源证书，不是生产崩�
 缺少构造端类型证据、字段重绑定不明、未知副作用和额外控制流均保持
 未证明，不能靠变量名推断。该规则不替代既有 `QG007` 的泛异常提示，
 也不得把两条规则简单计为两个独立 Bug。正式回归必须以经过封印的
-官方 `audit` 生成的 `修改说明.md` 和只读 `verify` 为准。
+官方 `audit` 生成的 `代码质量审计报告.md` 和只读 `verify` 为准。
 
 ### QG215 · 宽异常无记录吞没路径（v0.22.5 开发态）
 
@@ -556,7 +556,7 @@ AST 顺序而变成封闭世界；这是条件性来源证书，不是生产崩�
 合法的 best-effort、签名验证失败状态等必须在人工语义账本中判为 JUSTIFIED。
 不能与 QG007/QG214 简单相加称作独立真实 BUG。
 正式验收必须通过经完整性封印的官方 `audit` 将带源码 SHA 的 QG 写入
-`修改说明.md`，再由只读 `verify` 核对产物。
+`代码质量审计报告.md`，再由只读 `verify` 核对产物。
 
 ### QG216 · 必需 TypedDict 字段的确定性生产者缺失（v0.22.5 开发态）
 
@@ -570,7 +570,7 @@ Schema 契约违例，源码、Schema 行号、生产者、必需字段差集写
 `total=False`、`NotRequired`、动态键、字典展开、未绑定的跨模块/运行时别名和
 没有直接声明的生产者均不可据此认定缺字段。这里只判断局部静态确定的生产者，
 尚未证明后续所有调用路径或业务副作用。正式成果必须由封印 Skill 的
-`audit → 修改说明.md → verify` 产出，不能用内部 Graph 观测代替。
+`audit → 代码质量审计报告.md → verify` 产出，不能用内部 Graph 观测代替。
 
 ### QG003/QG004/QG033 实际审计证据索引（Rev25 CLI hotfix）
 

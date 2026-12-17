@@ -193,7 +193,7 @@ class QualityFingerprintRegressionRule(CoreQualityRule[QualityRegressionContext]
                     + "。历史债务减少不抵消本轮回归。"
                 ),
                 suggestion=(
-                    "本门禁不可由修改说明或历史债务削减豁免。必须删除、修复或回退每一项"
+                    "本门禁不可由代码质量审计报告或历史债务削减豁免。必须删除、修复或回退每一项"
                     " INTRODUCED/WORSENED 问题后重新扫描。"
                 ),
                 evidence={

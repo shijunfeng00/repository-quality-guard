@@ -26,7 +26,7 @@ _DIR_EXCLUDES = {
     "__pycache__",
     ".cache",
 }
-_FILE_EXCLUDES = {"修改说明.md"}
+_FILE_EXCLUDES = {"代码质量审计报告.md", "修改说明.md"}
 
 
 def _ignore_source(directory: str, names: list[str]) -> set[str]:

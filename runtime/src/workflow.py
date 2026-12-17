@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = subparsers.add_parser("audit", help="扫描当前修改并生成紧凑语义审计报告。")
     _common_target_options(audit)
     audit.add_argument(
-        "--report-output", default=None, help="报告路径；默认仓库根 修改说明.md。"
+        "--report-output", default=None, help="报告路径；默认仓库根 代码质量审计报告.md。"
     )
     audit.add_argument(
         "--json-output",
@@ -120,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common_target_options(verify)
     verify.add_argument("--details", action="store_true")
     verify.add_argument(
-        "--report-output", default=None, help="报告路径；默认仓库根 修改说明.md。"
+        "--report-output", default=None, help="报告路径；默认仓库根 代码质量审计报告.md。"
     )
     verify.add_argument(
         "--mode",

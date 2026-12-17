@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="612" viewBox="0 0 920 612" role="img" aria-label="从需求到交付"><title>从需求到交付</title><rect width="920" height="612" rx="15" fill="#f9fbfd"/><g font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+<rect x="28" y="20" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="58" r="19" fill="#274e70"/>
+<text x="60" y="64" font-size="18" text-anchor="middle" fill="white" font-weight="700">1</text>
+<text x="94" y="50" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">修改前 · 查已有实现</text>
+<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">确认验收条件，沿调用链定位影响</text>
+<path d="M236 96v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="118" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="156" r="19" fill="#274e70"/>
+<text x="60" y="162" font-size="18" text-anchor="middle" fill="white" font-weight="700">2</text>
+<text x="94" y="148" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">修改中 · 实现并测试</text>
+<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">验证正常和边界行为，失败就定位原因</text>
+<path d="M236 194v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="216" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="254" r="19" fill="#167469"/>
+<text x="60" y="260" font-size="18" text-anchor="middle" fill="white" font-weight="700">3</text>
+<text x="94" y="246" font-size="21" text-anchor="start" fill="#167469" font-weight="700">Audit · 审计差异</text>
+<text x="94" y="273" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">按约定基线检查变更，生成报告</text>
+<path d="M236 292v18m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="314" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="352" r="19" fill="#167469"/>
+<text x="60" y="358" font-size="18" text-anchor="middle" fill="white" font-weight="700">4</text>
+<text x="94" y="344" font-size="21" text-anchor="start" fill="#167469" font-weight="700">补充证据</text>
+<text x="94" y="371" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">关联调用方、修改理由和测试结果</text>
+<path d="M236 390v18m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="412" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="450" r="19" fill="#167469"/>
+<text x="60" y="456" font-size="18" text-anchor="middle" fill="white" font-weight="700">5</text>
+<text x="94" y="442" font-size="21" text-anchor="start" fill="#167469" font-weight="700">Verify · 复核</text>
+<text x="94" y="469" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">按相同范围和策略核对源码与报告</text>
+<rect x="508" y="20" width="384" height="76" fill="#fff" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="530" y="50" font-size="19" text-anchor="start" fill="#274e70" font-weight="700">开发中发现新调用方？</text>
+<text x="530" y="77" font-size="16" text-anchor="start" fill="#274e70" font-weight="400">先回查影响，再决定是否扩大修改范围。</text>
+<path d="M508 58H449m6-6-6 6 6 6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="508" y="412" width="384" height="76" fill="#fceeed" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="700" y="444" font-size="20" text-anchor="middle" fill="#a24e49" font-weight="700">REJECT</text>
+<text x="700" y="470" font-size="17" text-anchor="middle" fill="#a24e49" font-weight="400">按拒绝原因返回对应步骤</text>
+<path d="M444 450h59m-6-6 6 6-6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M858 412V156H449m6-6-6 6 6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M858 352H449m6-6-6 6 6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="508" y="118" width="322" height="76" fill="#fff" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="669" y="150" font-size="18" text-anchor="middle" fill="#a24e49" font-weight="700">实现有误</text>
+<text x="669" y="176" font-size="16" text-anchor="middle" fill="#674446" font-weight="400">修复并重测，重新 Audit</text>
+<circle cx="858" cy="156" r="4" fill="#a24e49"/>
+<rect x="508" y="314" width="322" height="76" fill="#fff" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="669" y="346" font-size="18" text-anchor="middle" fill="#a24e49" font-weight="700">仅缺证据，源码未变</text>
+<text x="669" y="372" font-size="16" text-anchor="middle" fill="#674446" font-weight="400">补原报告，再次 Verify</text>
+<circle cx="858" cy="352" r="4" fill="#a24e49"/>
+<text x="700" y="241" font-size="17" text-anchor="middle" fill="#52697b" font-weight="700">源码变化会使旧证据失效</text>
+<text x="700" y="268" font-size="16" text-anchor="middle" fill="#52697b" font-weight="400">以最新版本重新审计</text>
+<path d="M236 488v33m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M236 505H700v16m-6-6 6 6 6-6" fill="none" stroke="#92551f" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="526" width="416" height="68" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="236" y="552" font-size="18" text-anchor="middle" fill="#167469" font-weight="700">ACCEPT</text>
+<text x="236" y="578" font-size="17" text-anchor="middle" fill="#167469" font-weight="400">交付变更与验证结果</text>
+<rect x="508" y="526" width="384" height="68" fill="#fcf3e7" rx="9" stroke="#92551f" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="700" y="552" font-size="18" text-anchor="middle" fill="#92551f" font-weight="700">REVIEW_REQUIRED</text>
+<text x="700" y="578" font-size="17" text-anchor="middle" fill="#92551f" font-weight="400">由人判断风险与兼容性取舍</text>
+</g></svg>

@@ -44,7 +44,7 @@ def report_final_status(text: str) -> str:
     """读取模型在 front matter 中提交的最终语义结论。
 
     Args:
-        text: 完整修改说明 Markdown。
+        text: 完整代码质量审计报告 Markdown。
 
     Returns:
         模型填写的 `ACCEPT`、`REVIEW_REQUIRED` 或 `REJECT`；缺失时返回空字符串。
@@ -1089,7 +1089,7 @@ def _commit_findings(text: str, report: ScanReport) -> list[Finding]:
 
 
 def _report_finding(code: str, message: str) -> Finding:
-    """构造定位到修改说明的高置信 Critical。"""
+    """构造定位到代码质量审计报告的高置信 Critical。"""
     suggestions = {
         "QG980": "按固定十节、十项完整审判模板重写，不得改标题或顺序。",
         "QG981": "重新运行 quality-guard 刷新自动事实，不得手改 AUTO 区块。",
@@ -1116,7 +1116,7 @@ def validate_modification_report(
     revision: str = "HEAD",
 ) -> list[Finding]:
     """
-    静态验证修改说明的章节、事实块、全量披露、验证和 commit。
+    静态验证代码质量审计报告的章节、事实块、全量披露、验证和 commit。
 
     Args:
         text: 待验证 Markdown。
@@ -1138,7 +1138,7 @@ def validate_modification_report(
         findings.append(
             _report_finding(
                 "QG980",
-                "修改说明必须且只能包含固定十个二级章节，并保持名称与顺序完全一致。",
+                "代码质量审计报告必须且只能包含固定十个二级章节，并保持名称与顺序完全一致。",
             )
         )
     for title in report_schema.question_titles(report):

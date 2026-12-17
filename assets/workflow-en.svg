@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="612" viewBox="0 0 920 612" role="img" aria-label="From request to review"><title>From request to review</title><rect width="920" height="612" rx="15" fill="#f9fbfd"/><g font-family="Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+<rect x="28" y="20" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="58" r="19" fill="#274e70"/>
+<text x="60" y="64" font-size="18" text-anchor="middle" fill="white" font-weight="700">1</text>
+<text x="94" y="50" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">Before editing</text>
+<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Set expectations and trace callers</text>
+<path d="M236 96v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="118" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="156" r="19" fill="#274e70"/>
+<text x="60" y="162" font-size="18" text-anchor="middle" fill="white" font-weight="700">2</text>
+<text x="94" y="148" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">During development</text>
+<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Implement and test expected behavior</text>
+<path d="M236 194v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="216" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="254" r="19" fill="#167469"/>
+<text x="60" y="260" font-size="18" text-anchor="middle" fill="white" font-weight="700">3</text>
+<text x="94" y="246" font-size="21" text-anchor="start" fill="#167469" font-weight="700">Audit the diff</text>
+<text x="94" y="273" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Check against the baseline and report</text>
+<path d="M236 292v18m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="314" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="352" r="19" fill="#167469"/>
+<text x="60" y="358" font-size="18" text-anchor="middle" fill="white" font-weight="700">4</text>
+<text x="94" y="344" font-size="21" text-anchor="start" fill="#167469" font-weight="700">Document the evidence</text>
+<text x="94" y="371" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Link callers, rationale and test results</text>
+<path d="M236 390v18m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="412" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<circle cx="60" cy="450" r="19" fill="#167469"/>
+<text x="60" y="456" font-size="18" text-anchor="middle" fill="white" font-weight="700">5</text>
+<text x="94" y="442" font-size="21" text-anchor="start" fill="#167469" font-weight="700">Verify</text>
+<text x="94" y="469" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Check the same scope and policy</text>
+<rect x="508" y="20" width="384" height="76" fill="#fff" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="530" y="50" font-size="19" text-anchor="start" fill="#274e70" font-weight="700">Found another caller?</text>
+<text x="530" y="77" font-size="16" text-anchor="start" fill="#274e70" font-weight="400">Recheck scope before extending the fix.</text>
+<path d="M508 58H449m6-6-6 6 6 6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="508" y="412" width="384" height="76" fill="#fceeed" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="700" y="444" font-size="20" text-anchor="middle" fill="#a24e49" font-weight="700">REJECT</text>
+<text x="700" y="470" font-size="17" text-anchor="middle" fill="#a24e49" font-weight="400">Return to the step that needs work</text>
+<path d="M444 450h59m-6-6 6 6-6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M858 412V156H449m6-6-6 6 6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M858 352H449m6-6-6 6 6 6" fill="none" stroke="#a24e49" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="508" y="118" width="322" height="76" fill="#fff" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="669" y="150" font-size="16" text-anchor="middle" fill="#a24e49" font-weight="700">Code defect</text>
+<text x="669" y="176" font-size="16" text-anchor="middle" fill="#674446" font-weight="400">Fix, retest and audit again</text>
+<circle cx="858" cy="156" r="4" fill="#a24e49"/>
+<rect x="508" y="314" width="322" height="76" fill="#fff" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="669" y="346" font-size="16" text-anchor="middle" fill="#a24e49" font-weight="700">Evidence missing, source unchanged</text>
+<text x="669" y="372" font-size="16" text-anchor="middle" fill="#674446" font-weight="400">Complete the report and verify again</text>
+<circle cx="858" cy="352" r="4" fill="#a24e49"/>
+<text x="700" y="241" font-size="17" text-anchor="middle" fill="#52697b" font-weight="700">Source changed?</text>
+<text x="700" y="268" font-size="16" text-anchor="middle" fill="#52697b" font-weight="400">Refresh the audit before verification.</text>
+<path d="M236 488v33m-6-6 6 6 6-6" fill="none" stroke="#167469" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M236 505H700v16m-6-6 6 6 6-6" fill="none" stroke="#92551f" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="28" y="526" width="416" height="68" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="236" y="552" font-size="18" text-anchor="middle" fill="#167469" font-weight="700">ACCEPT</text>
+<text x="236" y="578" font-size="17" text-anchor="middle" fill="#167469" font-weight="400">Deliver changes and test results</text>
+<rect x="508" y="526" width="384" height="68" fill="#fcf3e7" rx="9" stroke="#92551f" stroke-opacity=".55" stroke-width="1.4"/>
+<text x="700" y="552" font-size="18" text-anchor="middle" fill="#92551f" font-weight="700">REVIEW_REQUIRED</text>
+<text x="700" y="578" font-size="17" text-anchor="middle" fill="#92551f" font-weight="400">Ask a human to assess compatibility</text>
+</g></svg>

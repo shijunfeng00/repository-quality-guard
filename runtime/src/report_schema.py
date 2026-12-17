@@ -12,8 +12,8 @@ from pathlib import Path
 from .model import ScanReport
 
 REPORT_SCHEMA = "repository-quality-guard/v14"
-REPORT_FILENAME = "修改说明.md"
-REPORT_TITLE = "# 修改说明"
+REPORT_FILENAME = "代码质量审计报告.md"
+REPORT_TITLE = "# 代码质量审计报告"
 REQUIRED_SECTIONS = (
     "## 1. 审查结论与范围",
     "## 2. 变更事实与新增对象",

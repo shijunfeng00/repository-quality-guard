@@ -12,7 +12,10 @@ import sys
 def main() -> int:
     """Reject a push when any newly pushed Git commit violates Profile Author identity."""
     if len(sys.argv) not in (4, 5):
-        print("pre-push author: expected REPO LOCAL_SHA REMOTE_SHA [PROFILE_JSON]", file=sys.stderr)
+        print(
+            "pre-push author: expected REPO LOCAL_SHA REMOTE_SHA [PROFILE_JSON]",
+            file=sys.stderr,
+        )
         return 2
     root = Path(sys.argv[1]).resolve()
     local_sha, remote_sha = sys.argv[2:4]
@@ -23,11 +26,20 @@ def main() -> int:
         policy_path = installed / "POLICY.json"
         try:
             policy = json.loads(policy_path.read_text(encoding="utf-8"))
-            profile_name = policy["profile_name"]
-            if not isinstance(profile_name, str):
-                raise ValueError("profile_name must be a string")
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            print(f"pre-push author: invalid installed Profile selection: {error}", file=sys.stderr)
+        except (OSError, ValueError) as error:
+            print(
+                f"pre-push author: invalid installed Profile selection: {error}",
+                file=sys.stderr,
+            )
+            return 2
+        if not isinstance(policy, dict) or "profile_name" not in policy:
+            print(
+                "pre-push author: missing installed Profile selection", file=sys.stderr
+            )
+            return 2
+        profile_name = policy["profile_name"]
+        if not isinstance(profile_name, str):
+            print("pre-push author: profile_name must be a string", file=sys.stderr)
             return 2
         if not profile_name:
             return 0  # Generic RQG has no project-specific author constraint.
@@ -38,10 +50,16 @@ def main() -> int:
         if not isinstance(policy, dict):
             raise ValueError("commit_policy must be an object")
         name, email = policy.get("author_name", ""), policy.get("author_email", "")
-        if not isinstance(name, str) or not isinstance(email, str) or bool(name) != bool(email):
+        if (
+            not isinstance(name, str)
+            or not isinstance(email, str)
+            or bool(name) != bool(email)
+        ):
             raise ValueError("both author_name and author_email are required together")
     except (OSError, ValueError) as error:
-        print(f"pre-push author: invalid Profile author policy: {error}", file=sys.stderr)
+        print(
+            f"pre-push author: invalid Profile author policy: {error}", file=sys.stderr
+        )
         return 2
     if not name:
         return 0
@@ -53,7 +71,10 @@ def main() -> int:
         command.extend(["--not", "--remotes"])
     commits = subprocess.run(command, capture_output=True, text=True, check=False)
     if commits.returncode:
-        print(f"pre-push author: cannot enumerate pushed commits: {commits.stderr.strip()}", file=sys.stderr)
+        print(
+            f"pre-push author: cannot enumerate pushed commits: {commits.stderr.strip()}",
+            file=sys.stderr,
+        )
         return 2
     for sha in commits.stdout.splitlines():
         author = subprocess.run(

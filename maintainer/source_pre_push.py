@@ -47,6 +47,7 @@ def main() -> int:
     if head.returncode:
         return head.returncode
     zero = "0" * 40
+    verified: set[tuple[str, ...]] = set()
     for line in sys.stdin:
         fields = line.split()
         if len(fields) != 4:
@@ -55,17 +56,37 @@ def main() -> int:
         local_ref, local_sha, remote_ref, remote_sha = fields
         if local_sha == zero:
             continue
-        if local_sha != head.stdout.strip():
+        commit = subprocess.run(
+            [
+                "git",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                local_sha + "^{commit}",
+            ],
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if commit.returncode or commit.stdout.strip() != head.stdout.strip():
             print(
                 f"RQG source pre-push: only HEAD is verified ({local_ref})",
                 file=sys.stderr,
             )
             return 2
+        local_sha = commit.stdout.strip()
         author_check = subprocess.run(
-            [sys.executable, str(root / "scripts/commit_author_guard.py"),
-             str(root), local_sha, remote_sha,
-             str(root / "profiles/repository-quality-guard/profile.json")],
-            cwd=root, check=False,
+            [
+                sys.executable,
+                str(root / "scripts/commit_author_guard.py"),
+                str(root),
+                local_sha,
+                remote_sha,
+                str(root / "maintainer/author-policy.json"),
+            ],
+            cwd=root,
+            check=False,
         )
         if author_check.returncode:
             return author_check.returncode
@@ -102,6 +123,8 @@ def main() -> int:
                 print("RQG source pre-push: cannot resolve audit base", file=sys.stderr)
                 return 2
             command.extend(["--diff-base", base.stdout.strip().splitlines()[0]])
+        if tuple(command) in verified:
+            continue
         code = subprocess.run(command, cwd=root, check=False).returncode
         if code not in (0, 5):
             print(
@@ -109,6 +132,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return code
+        verified.add(tuple(command))
     return 0
 
 

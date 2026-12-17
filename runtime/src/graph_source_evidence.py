@@ -346,8 +346,12 @@ def link_java_semantic_source(
         return {**observed, "graph_links": ()}
     digest_by_path = dict(observed["sources"])
     symbol_ids: dict[str, str] = {}
-    for item in (*observed["types"], *observed["methods"]):
-        name = str(item["symbol"] if "symbol" in item else item["name"])
+    declarations = (
+        *((row, row["name"], "java:type") for row in observed["types"]),
+        *((row, row["symbol"], "java:method") for row in observed["methods"]),
+    )
+    for item, identifier, kind in declarations:
+        name = str(identifier)
         path = str(item["path"])
         digest = digest_by_path[path]
         identity = hashlib.sha256(
@@ -357,7 +361,7 @@ def link_java_semantic_source(
         symbol_ids[name] = node_id
         graph.nodes[node_id] = RelationNode(
             node_id=node_id,
-            kind="java:method" if "symbol" in item else "java:type",
+            kind=kind,
             path=path,
             module=path,
             qualname=name,

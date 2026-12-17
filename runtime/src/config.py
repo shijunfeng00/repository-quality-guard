@@ -17,7 +17,11 @@ from .commit_policy import DEFAULT_COMMIT_POLICY
 from .scoped_rule_policy import ScopedRuleDisable
 
 _PROFILE_NONBLOCKING_PATHS: dict[str, tuple[str, ...]] = {}
-_GENERATED_TOOL_PATTERNS = ("docs/api-reference/**", "代码质量审计报告.md", "修改说明.md")
+_GENERATED_TOOL_PATTERNS = (
+    "docs/api-reference/**",
+    "代码质量审计报告.md",
+    "修改说明.md",
+)
 _PYTEST_CONFIG_SECTIONS = (
     ("pytest.ini", "pytest"),
     ("setup.cfg", "tool:pytest"),

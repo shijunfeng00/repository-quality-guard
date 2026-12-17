@@ -374,7 +374,7 @@ def build_contract_evidence_input(
     python_paths = tuple(
         sorted(
             {
-                row.get("path")
+                row["path"]
                 for row in file_rows
                 if isinstance(row, dict)
                 and row.get("language") == "python"
@@ -449,7 +449,7 @@ def build_contract_evidence_input(
         ):
             continue
         qualified_name = str(row.get("qualified_name") or row.get("name") or "")
-        domain_symbol_id = str(row.get("qualified_name") or row.get("name") or "")
+        domain_symbol_id = qualified_name
         if not domain_symbol_id or domain_symbol_id in native_symbol_ids:
             raise ValueError(
                 f"ambiguous native declaration identity: {relative}:{domain_symbol_id}"

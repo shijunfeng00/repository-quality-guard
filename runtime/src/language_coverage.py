@@ -267,9 +267,9 @@ def _observed_script_paths(
     return {
         str(row["path"])
         for row in (parser_facts or ())
-        if row.get("language") in {"javascript", "typescript"}
+        if row.get("language") in ("javascript", "typescript")
         and str(row.get("path")) in target.language_units
-        and row.get("language") == target.language_units[str(row["path"])].language
+        and row["language"] == target.language_units[str(row["path"])].language
         and script_fact_identity(row, target.language_units[str(row["path"])].source)
         and not row.get("diagnostics")
     }

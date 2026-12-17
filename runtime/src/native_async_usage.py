@@ -53,7 +53,7 @@ def _source_symbol(
         or not isinstance(segments[-1], str)
     ):
         return None
-    matches = declarations.get((path, location.get("start_line"), segments[-1]), ())
+    matches = declarations.get((path, location["start_line"], segments[-1]), ())
     return matches[0] if len(matches) == 1 else None
 
 
@@ -61,11 +61,11 @@ def _result_uses(raw: list) -> tuple[AsyncResultUseFact, ...] | None:
     """原样接收原生证明的使用点，不在 Python 中重算别名或参数绑定。"""
     uses = []
     for use in raw:
-        if not isinstance(use, dict) or use.get("kind") not in {
+        if not isinstance(use, dict) or use.get("kind") not in (
             "await_operand",
             "call_argument",
             "procedure_return",
-        }:
+        ):
             return None
         names = ["point_id", "source_mapping_id", "evidence_id"]
         if use["kind"] == "call_argument":
@@ -253,7 +253,7 @@ def _task_scheduling(
             or receipt.get("model_preconditions")
             != ["ACTIVATED_REVIEWED_DEFAULT_EVENT_LOOP"]
             or type(receipt.get("origin_value_id")) is not int
-            or receipt.get("origin_value_id") != origin_value
+            or receipt["origin_value_id"] != origin_value
         ):
             continue
         construction, scheduler, target_identity, model, authority = (
@@ -367,7 +367,7 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
     # dispatch/binder 的失败，也不能把失败的候选预筛解释成没有交付。
     queries = [native]
     queries.extend(open_calls)
-    for procedure in native.get("procedures", []):
+    for procedure in native["procedures"]:
         if not isinstance(procedure, dict):
             continue
         inventory = procedure.get("deferred_task_activations")

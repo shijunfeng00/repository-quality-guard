@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Iterator, TextIO
 
 from .config import get_graph_cli_executable
-from .native_audit import CURRENT_IMAGE
+from .native_audit import CURRENT_IMAGE, AuditImage
 from .process_lifecycle import (
     register_owned_child_process,
     unregister_owned_child_process,
@@ -1010,6 +1010,78 @@ def native_model_catalog_present(repository: Path) -> bool:
     return document["catalog_present"]
 
 
+def _session_image(root: Path) -> AuditImage | None:
+    """Return the image only while its original Graph process owns this session.
+
+    Args:
+        root: Resolved repository directory used by the active query.
+
+    Returns:
+        The owning audit image, or None for a detached or expired session.
+    """
+    image = CURRENT_IMAGE.get()
+    session = _ACTIVE_GRAPH_SESSION.get()
+    if (
+        image is not None
+        and image.root == root
+        and image.session is not None
+        and session is not None
+        and session[1] is image.session[1]
+        and not session[-1]["closed"]
+        and session[1].poll() is None
+        and os.name == "posix"
+    ):
+        return image
+    return None
+
+
+def _cached_answer(
+    image: AuditImage | None, key: tuple[str, ...]
+) -> GraphQueryResult | None:
+    """Count logical queries per file, including those transported in one frame.
+
+    Args:
+        image: Audit image bound to the live Graph session.
+        key: Individual query arguments in native command order.
+
+    Returns:
+        The answer for the current generation, or None on a cache miss.
+    """
+    if image is None:
+        return None
+    if key not in image.answers:
+        image.requests += 1
+        return None
+    image.check_generation()
+    image.hits += 1
+    image.answers.move_to_end(key)
+    return image.answers[key]
+
+
+def _remember_answer(
+    image: AuditImage | None, key: tuple[str, ...], result: GraphQueryResult
+) -> None:
+    """Keep validated, model-independent results in the bounded session cache.
+
+    Args:
+        image: Audit image bound to the live Graph session.
+        key: Individual query arguments in native command order.
+        result: Decoded answer with its provider identity and query status.
+
+    Returns:
+        None. Failed and model-dependent answers remain uncached.
+    """
+    if (
+        image is None
+        or result.query_failed
+        or result.provider_run.get("semantic_model_sha256")
+    ):
+        return
+    image.answers[key] = result
+    if len(image.answers) > 64:
+        image.answers.popitem(last=False)
+
+
 def query_graph(
     repository: Path,
     operation: str,
@@ -1142,27 +1214,11 @@ def query_graph(
             arguments.extend((option, str(value)))
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("timeout_seconds 必须为正数")
-    image = CURRENT_IMAGE.get()
-    session = _ACTIVE_GRAPH_SESSION.get()
-    cacheable = (
-        image is not None
-        and image.root == root
-        and image.session is not None
-        and session is not None
-        and session[1] is image.session[1]
-        and not session[-1]["closed"]
-        and session[1].poll() is None
-        and contract_input is None
-        and os.name == "posix"
-    )
+    image = _session_image(root) if contract_input is None else None
     query_key = tuple(arguments)
-    if cacheable:
-        if query_key in image.answers:
-            image.check_generation()
-            image.hits += 1
-            image.answers.move_to_end(query_key)
-            return image.answers[query_key]
-        image.requests += 1
+    cached = _cached_answer(image, query_key)
+    if cached is not None:
+        return cached
     try:
         document = _read_graph_document(root, operation, arguments, timeout_seconds)
     except RuntimeError as error:
@@ -1187,14 +1243,7 @@ def query_graph(
     result = _decode_graph(
         document, operation, parameter_ports, file, language, local_origins
     )
-    if (
-        cacheable
-        and not result.query_failed
-        and not result.provider_run.get("semantic_model_sha256")
-    ):
-        image.answers[query_key] = result
-        if len(image.answers) > 64:
-            image.answers.popitem(last=False)
+    _remember_answer(image, query_key, result)
     return result
 
 
@@ -1203,7 +1252,7 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
 
     Args:
         root: 会话绑定的源码根目录。
-        paths: 尚未查询的相对路径，首项决定单文件请求目标。
+        paths: 按调用顺序排列的相对路径，可包含当前会话已缓存的文件。
 
     Returns:
         本次已完成的文件及其证据。未声明批量能力的会话只处理首项。
@@ -1212,12 +1261,49 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
     if len(paths) == 1 or session is None or not session[-1].get("flow_batch"):
         path = paths[0]
         return {path: query_graph(root, "flow-state", file=path, language="python")}
+    image = _session_image(root.resolve())
+    keys = {
+        path: ("flow-state", "--language", "python", "--file", path) for path in paths
+    }
+    results = {}
+    missing = []
+    for path, key in keys.items():
+        cached = _cached_answer(image, key)
+        if cached is None:
+            missing.append(path)
+        else:
+            results[path] = cached
+    if missing:
+        results.update(_request_python_flows(root, missing))
+    identities = {
+        (
+            result.snapshot.get("sha256"),
+            result.provider_run.get("semantic_model_sha256"),
+        )
+        for result in results.values()
+    }
+    if len(identities) != 1 or not next(iter(identities))[0]:
+        raise ValueError("Graph 参数流快照或模型不一致")
+    for path in missing:
+        _remember_answer(image, keys[path], results[path])
+    return {path: results[path] for path in paths}
+
+
+def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
+    """Decode a batch of cache misses and verify each ordered file binding.
+
+    Args:
+        root: Repository directory bound to the active session.
+        paths: Uncached Python files in request order.
+
+    Returns:
+        Validated file bindings for comparison with previously cached answers.
+    """
     request = ["flow-state-batch", json.dumps(paths)]
     reply = _read_graph_document(root, "flow-state-batch", request, None)
     if reply.get("schema") != "rqg.graph.flow_batch.v1":
         raise ValueError("Graph 参数流批次协议不符")
     results = {}
-    identities = set()
     for path, item in zip(paths, reply["items"], strict=True):
         result = _decode_graph(item, "flow-state", file=path, language="python")
         if (
@@ -1226,15 +1312,7 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
             != f"flow-state:file:{path}:language:python"
         ):
             raise ValueError("Graph 参数流文件或范围不匹配")
-        identities.add(
-            (
-                result.snapshot.get("sha256"),
-                result.provider_run.get("semantic_model_sha256"),
-            )
-        )
         results[path] = result
-    if len(identities) != 1 or not next(iter(identities))[0]:
-        raise ValueError("Graph 参数流快照或模型不一致")
     return results
 
 

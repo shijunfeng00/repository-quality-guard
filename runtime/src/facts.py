@@ -442,6 +442,7 @@ class ModuleFacts:
         native_imports: frozenset[tuple[str, str]],
         *,
         cacheable: bool,
+        local_stdlib_names: frozenset[str] = frozenset(),
     ) -> None:
         """Reuse local visitor facts after verifying their actual semantic inputs.
 
@@ -450,6 +451,7 @@ class ModuleFacts:
             topology: Latest resolved inheritance for previously inspected owners.
             native_overrides: Proven local get method ownership for this module.
             native_imports: Proven repository-local import bindings for this module.
+            local_stdlib_names: Standard library roots potentially shadowed by this project.
             cacheable: Whether the source and AST belong to a captured Python unit.
 
         Returns:
@@ -489,6 +491,7 @@ class ModuleFacts:
                 config.strict_get,
                 tuple(sorted(native_overrides)),
                 tuple(sorted(native_imports)),
+                tuple(sorted(local_stdlib_names)),
                 tuple(
                     (
                         fact.line,
@@ -518,6 +521,7 @@ class ModuleFacts:
         collector = FactsCollector(self, config, topology)
         collector.native_mapping_overrides = native_overrides
         collector.native_mapping_local_imports = native_imports
+        collector.local_stdlib_names = local_stdlib_names
         collector.visit(self.tree)
         if material is not None:
             save_local_material(
@@ -627,6 +631,7 @@ class FactsCollector(ast.NodeVisitor):
         )
         self.native_mapping_overrides: frozenset[tuple[str, int, str]] = frozenset()
         self.native_mapping_local_imports: frozenset[tuple[str, str]] = frozenset()
+        self.local_stdlib_names: frozenset[str] = frozenset()
         self.mapping_get_semantics = MappingGetSemantics(self)
         self.config = config
         self.topology = topology
@@ -1944,6 +1949,14 @@ class FactsCollector(ast.NodeVisitor):
             established_key_guard=established_key_guard,
             selector=selector,
         )
+        if (
+            context.ownership is ContractOwnership.UNKNOWN
+            and not context.confirmed_mapping
+            and self.mapping_get_semantics.keyless_consumer(
+                proven_receiver or context.receiver_name, node
+            )
+        ):
+            return
         # At most one owner emits for a call; explicit source order is stable.
         rule = (
             UnknownMappingOwnerRule()

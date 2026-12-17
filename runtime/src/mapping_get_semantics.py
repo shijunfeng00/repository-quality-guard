@@ -7,6 +7,9 @@ retains traversal and finding emission responsibilities without a parallel graph
 from __future__ import annotations
 
 import ast
+import sys
+import sysconfig
+from functools import lru_cache
 from collections import Counter, defaultdict
 from typing import Protocol
 from pathlib import Path
@@ -14,6 +17,49 @@ from .ast_utils import dotted_name
 from .source_inputs import MAPPING_IMPORT_MEMBERS
 from .typed_consumers import rebound_module_names
 from .typed_guard_flow import presence_witnesses
+
+
+@lru_cache(maxsize=128)
+def _keyless_protocol(module: str, member: str) -> frozenset[str]:
+    """只读标准库源码，识别无必需键且有可选命名参数的独立 get 方法。
+
+    Args:
+        module: 由词法绑定器解析的顶层标准库模块。
+        member: 构造器对应的类名。
+    Returns:
+        可选关键字集合。继承、动态替换或源码不可用时不提供证明。
+    """
+    if not module.isidentifier() or module not in sys.stdlib_module_names:
+        return frozenset()
+    path = Path(sysconfig.get_path("stdlib")) / (module + ".py")
+    try:
+        tree = ast.parse(path.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    classes = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == member]
+    if len(classes) != 1:
+        return frozenset()
+    cls = classes[0]
+    if cls.bases or cls.keywords or cls.decorator_list:
+        return frozenset()
+    methods = [n for n in cls.body if isinstance(n, ast.FunctionDef)]
+    reads = [n for n in methods if n.name == "get"]
+    if (
+        len(reads) != 1
+        or reads[0].decorator_list
+        or any(n.name == "__getitem__" for n in methods)
+    ):
+        return frozenset()
+    args = reads[0].args
+    if (
+        args.vararg
+        or args.kwarg
+        or args.posonlyargs
+        or len(args.args) != len(args.defaults) + 1
+        or None in args.kw_defaults
+    ):
+        return frozenset()
+    return frozenset(a.arg for a in (*args.args[1:], *args.kwonlyargs))
 
 
 class MappingGetSyntax(Protocol):
@@ -39,6 +85,7 @@ class MappingGetOwner(Protocol):
     class_stack: list[str]
     function_node_stack: list[ast.FunctionDef | ast.AsyncFunctionDef]
     native_mapping_overrides: frozenset[tuple[str, int, str]]
+    local_stdlib_names: frozenset[str]
     native_mapping_local_imports: frozenset[tuple[str, str]]
 
     @property
@@ -177,7 +224,13 @@ class MappingGetSemantics:
         while scope is not None:
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 args = scope.args
-                params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                params = (
+                    *args.posonlyargs,
+                    *args.args,
+                    *args.kwonlyargs,
+                    args.vararg,
+                    args.kwarg,
+                )
                 if any(p and p.arg == receiver.func.id for p in params):
                     return None
             scope = parents.get(scope)
@@ -437,6 +490,80 @@ class MappingGetSemantics:
         declaration = self._parent_index().get(annotation)
         declared_write = int(isinstance(declaration, ast.AnnAssign))
         return self._local_index(function)[0][receiver_name] > declared_write
+
+    def keyless_consumer(self, receiver: str, call: ast.Call) -> bool:
+        """沿唯一构造赋值和词法导入证明无键协议，拒绝重绑定和未知参数。
+
+        Args:
+            receiver: 当前接收者或已追溯的直接别名。
+            call: 待审阅的 get 调用。
+        Returns:
+            仅当构造类型的方法签名能解释全部命名实参时为真。
+        """
+        tree = self.owner.facts.tree
+        if (
+            call.args
+            or not call.keywords
+            or tree is None
+            or not self.owner.function_node_stack
+        ):
+            return False
+        scope = self.owner.function_node_stack[-1]
+        target: ast.AST = scope
+        if receiver.startswith("self.") and self.owner.class_stack:
+            if self.owner.class_stack[-1] not in self.owner.local_classes:
+                return False
+            target = self.owner.local_classes[self.owner.class_stack[-1]]
+        elif not receiver.isidentifier() or self._local_index(scope)[0][receiver] != 1:
+            return False
+        writes = [
+            n
+            for n in ast.walk(target)
+            if isinstance(n, (ast.Name, ast.Attribute))
+            and isinstance(n.ctx, (ast.Store, ast.Del))
+            and dotted_name(n) == receiver
+        ]
+        if len(writes) != 1:
+            return False
+        parents = self._parent_index()
+        assignment = parents[writes[0]]
+        if not isinstance(assignment, (ast.AnnAssign, ast.Assign)):
+            return False
+        if isinstance(assignment, ast.Assign) and len(assignment.targets) != 1:
+            return False
+        parent = parents[assignment]
+        if target is scope:
+            if parent is not scope or assignment.lineno >= call.lineno:
+                return False
+        elif (
+            not isinstance(parent, ast.FunctionDef)
+            or parent.name != "__init__"
+            or parents[parent] is not target
+        ):
+            return False
+        value = assignment.value
+        if not isinstance(value, ast.Call):
+            return False
+        root = dotted_name(value.func).split(".", 1)[0]
+        if (
+            root not in self._module_import_roots
+            or root in self._rebound_modules
+            or (self.owner.facts.path.as_posix(), root)
+            in self.owner.native_mapping_local_imports
+        ):
+            return False
+        from .state_boundary_rules import resolve_lexical_expression_identity
+
+        identity = resolve_lexical_expression_identity(
+            value.func, value.func, tree, parents, frozenset()
+        )
+        if not identity:
+            return False
+        module, _, member = identity.rpartition(".")
+        if module in self.owner.local_stdlib_names:
+            return False
+        allowed = _keyless_protocol(module, member)
+        return all(arg.arg in allowed for arg in call.keywords)
 
     def local_get_owner(self, receiver_name: str) -> str:
         """Classify a local get receiver using authored owners and constructors.

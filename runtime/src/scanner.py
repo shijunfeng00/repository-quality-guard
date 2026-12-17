@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
@@ -162,6 +163,7 @@ class RepositoryScanner:
         self.root = root.resolve()
         self.config = config
         self.analysis_snapshot = analysis_snapshot
+        self.local_stdlib_names: frozenset[str] = frozenset()
         self.topology = topology
         self.shared_snapshot_findings = shared_snapshot_findings
         self.native_mapping_overrides: dict[str, set[tuple[str, int, str]]] = (
@@ -182,6 +184,12 @@ class RepositoryScanner:
             包含静态发现和 docstring 覆盖率的扫描报告。
         """
         files = list(self.discover_python_files())
+        self.local_stdlib_names = frozenset(
+            name
+            for path in files
+            for name in path.relative_to(self.root).with_suffix("").parts
+            if name in sys.stdlib_module_names
+        )
         if selected_files is not None:
             normalized = {path.resolve() for path in selected_files}
             files = [path for path in files if path.resolve() in normalized]
@@ -641,6 +649,7 @@ class RepositoryScanner:
             self.topology,
             frozenset(self.native_mapping_overrides.get(key, ())),
             frozenset(self.native_mapping_local_imports.get(key, ())),
+            local_stdlib_names=self.local_stdlib_names,
             cacheable=snapshot_unit is not None
             and snapshot_unit.expressions is not None,
         )

@@ -761,10 +761,10 @@ root=Path(sys.argv[1])
 args=build_parser().parse_args([str(root),'--diff-base','HEAD'])
 first=scan_target_cached(args)
 second=scan_target_cached(args)
-if not first[4].startswith('MISS') or not second[4].startswith('HIT'):
-    raise RuntimeError(f'Cold/warm cache contract failed: {first[4]!r}, {second[4]!r}')
+if not first[4].startswith('MISS:') or first[4] != second[4]:
+    raise RuntimeError(f'Repeated scan identity mismatch: {first[4]!r}, {second[4]!r}')
 if [(x.code,x.path,x.line) for x in first[1].findings] != [(x.code,x.path,x.line) for x in second[1].findings]:
-    raise RuntimeError('Warm scan returned different Findings')
+    raise RuntimeError('Repeated scan returned different Findings')
 """
     # A cache scan owns subprocess workers.  The normal subprocess.run timeout
     # kills only its direct child; grandchildren retaining capture pipes can

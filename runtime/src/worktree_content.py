@@ -173,7 +173,9 @@ class WorktreeReader:
         Raises:
             sqlite3.Error: 数据库初始化或事务开始失败时抛出。
         """
-        connection = sqlite3.connect(self._database, timeout=300, isolation_level="IMMEDIATE")
+        connection = sqlite3.connect(
+            self._database, timeout=300, isolation_level="IMMEDIATE"
+        )
         try:
             connection.executescript(
                 """

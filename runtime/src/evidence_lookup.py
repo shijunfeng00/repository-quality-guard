@@ -2098,7 +2098,8 @@ _TRACE_CACHE = contextvars.ContextVar("trace_cache", default=None)
 def _trace_session(root):
     """Enable cross-process reuse exclusively for interactive native evidence."""
     from .config import trace_cache_enabled
-    from .trace_cache import TraceCache, trace_identity
+    from .trace_cache import trace_identity
+    from .trace_edges import TraceSessionCache
 
     def generation():
         """读取当前会话的快照并绑定解析配置。
@@ -2114,7 +2115,7 @@ def _trace_session(root):
         if not reply["reusable"]:
             return None
         try:
-            return trace_identity(root, reply["sha256"], reply["configuration"])
+            return reply["sha256"], trace_identity(root, "", reply["configuration"])
         except (OSError, RuntimeError):
             return None
 
@@ -2127,7 +2128,7 @@ def _trace_session(root):
             yield
             return
         identity = generation()
-        cache = TraceCache(root, identity) if identity else None
+        cache = TraceSessionCache(root, identity) if identity else None
         token = _TRACE_CACHE.set(cache)
         try:
             yield
@@ -2156,8 +2157,10 @@ def _trace_declarations(root):
         doc = _read_graph_document(root, "declarations", ["declarations"], None)
         result = _decode_graph(doc, "declarations")
         _stage_trace(cache, "declarations", doc, result)
-        return result
-    return _decode_graph(doc, "declarations")
+    else:
+        result = _decode_graph(doc, "declarations")
+    cache.declarations = doc
+    return result
 
 
 def _stage_trace(cache, selector, doc, result):
@@ -2182,6 +2185,8 @@ def _stage_trace(cache, selector, doc, result):
         and result.status in {"COMPLETE", "PARTIAL"}
     ):
         cache.stage(selector, doc)
+        if result.operation == "calls":
+            cache.stage_edge(*selector, doc)
 
 
 def _call_frontier(root, nodes, direction, snapshot):
@@ -2201,7 +2206,7 @@ def _call_frontier(root, nodes, direction, snapshot):
     selectors = [
         {"file": n["source_path"], "target_id": n["declaration_id"]} for n in nodes
     ]
-    documents = [cache.load([direction, s]) if cache else None for s in selectors]
+    documents = [cache.edge(direction, s) if cache else None for s in selectors]
     slots = [i for i, d in enumerate(documents) if d is None]
     if slots:
         missing = [selectors[i] for i in slots]

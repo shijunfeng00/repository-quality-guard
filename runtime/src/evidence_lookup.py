@@ -147,7 +147,11 @@ def native_source_bytes(
         Captured source bytes after verifying the full snapshot identity.
     """
     if result.query_failed:
-        raise RuntimeError(f"Graph 初始源码快照查询失败: {result.diagnostics}")
+        raise RuntimeError(
+            f"Graph 初始源码快照查询失败: {result.diagnostics} "
+            f"终止原因={result.provider_run.get('termination')} "
+            f"原生异常={result.coverage.get('provider_panics')}"
+        )
     snapshot = result.snapshot
     file_rows = result.coverage["files"]
     root_path = root.resolve(strict=True)
@@ -802,7 +806,8 @@ def _graph_environment(root: Path, cache_root: Path | None = None) -> dict[str, 
     env = dict(os.environ)
     if cache_root is not None:
         env["BIFROST_CACHE_ROOT"] = str(cache_root)
-        env.pop("BIFROST_CACHE_DIR", None)
+        if "BIFROST_CACHE_DIR" in env:
+            del env["BIFROST_CACHE_DIR"]
     elif not env.get("BIFROST_CACHE_DIR") and not env.get("BIFROST_CACHE_ROOT"):
         cache = runtime_cache_root() / "api-graph"
         if cache.resolve().is_relative_to(root.resolve()):
@@ -1414,8 +1419,10 @@ def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryR
                 if _flow_matches(results, snapshot):
                     image.check_generation()
                     return results
-            except (KeyError, TypeError, ValueError, AttributeError):
-                pass
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                sys.stderr.write(
+                    f"[QG evidence] 参数流缓存协议校验失败，重新查询原生进程：{error}\n"
+                )
     reply = _read_graph_document(root, "flow-state-batch", request, None)
     results = _decode_python_flows(paths, reply)
     if generation and _flow_matches(results, snapshot):

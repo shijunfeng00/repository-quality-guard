@@ -26361,7 +26361,7 @@ index 67c8669cf9158d5b87fdfa0b8939d3e2a8314a15..d16cf6eeeed0bb0038dcc274ee51e816
  
 +// Standalone store tests have no linked language implementation assembly.
 diff --git a/bifrost-store/src/analyzer/store/resolution_operation.rs b/bifrost-store/src/analyzer/store/resolution_operation.rs
-index 007183b426376fac3448ba0a49a9160e448a893f..84ad0bd8bc9d5cad15ab5170e43744d891d18e32 100644
+index 007183b426376fac3448ba0a49a9160e448a893f..b213ced26c63080c73880b822ce81c50ee446abd 100644
 --- a/bifrost-store/src/analyzer/store/resolution_operation.rs
 +++ b/bifrost-store/src/analyzer/store/resolution_operation.rs
 @@ -10,7 +10,7 @@ mod services;
@@ -26373,7 +26373,16 @@ index 007183b426376fac3448ba0a49a9160e448a893f..84ad0bd8bc9d5cad15ab5170e43744d8
      SelectedExternalBindingRead, SelectedExternalBindingRequest, SelectedMacroFrontierReads,
      SelectedModelAuthority,
  };
-@@ -3090,11 +3090,7 @@ pub fn selected_path_key(path: &Path) -> String {
+@@ -2492,6 +2492,8 @@ pub struct ReadySelectedResolution<'store, 'input> {
+     /// returns, so nothing here outlives the query; the retained preparation
+     /// beside it never sees these answers.
+     macro_walk: RefCell<SelectedTextualMacroWalkMemo>,
++    // Selected blob facts only, never retained by query preparation.
++    python_initialization: RefCell<python_demand::module_registry::InitializationMemo>,
+     /// The current crate stage's `rust_crate_point_export.sql` answers.
+     /// `None` outside a crate stage; see `rust_crate_rows::CrateExportMemo`.
+     crate_rows: RefCell<Option<rust_crate_rows::CrateRowMemo>>,
+@@ -3090,11 +3092,7 @@ pub fn selected_path_key(path: &Path) -> String {
  }
  
  
@@ -26386,6 +26395,14 @@ index 007183b426376fac3448ba0a49a9160e448a893f..84ad0bd8bc9d5cad15ab5170e43744d8
  
  /// Requested operation metadata read through the existing TEMP ordinal/path
  /// indexes. Explicit query-owned enumeration is separate from point reads
+@@ -10427,6 +10425,7 @@ impl AnalyzerStore {
+                 model_authority,
+                 analysis_generation: input.analysis_generation,
+                 macro_walk: RefCell::default(),
++                python_initialization: RefCell::default(),
+                 crate_rows: RefCell::default(),
+                 context_identities: SelectedContextIdentities::new(),
+                 operation_demand_state: Arc::default(),
 diff --git a/bifrost-store/src/analyzer/store/resolution_operation/demand.rs b/bifrost-store/src/analyzer/store/resolution_operation/demand.rs
 index 512f76f28862e28a106dfc0963f79849663e9779..67cd5b3d44d6db3e4b75f52ba77264412e8fdc06 100644
 --- a/bifrost-store/src/analyzer/store/resolution_operation/demand.rs
@@ -26560,6 +26577,78 @@ index 28a18ab6fdde96b78e899d51f42f99c29c29f384..f19e13d969f969c52338b8ae69fa6216
                          modeled_definitions,
                          dispatch_extensibility: dispatch,
                          selected_external_imports,
+diff --git a/bifrost-store/src/analyzer/store/resolution_operation/python_demand/module_registry.rs b/bifrost-store/src/analyzer/store/resolution_operation/python_demand/module_registry.rs
+index 44f080a221f229ab74863269ccffc47ebb6d15c4..ab76cf35de9a0573ca7501e17a16658ac9339d8b 100644
+--- a/bifrost-store/src/analyzer/store/resolution_operation/python_demand/module_registry.rs
++++ b/bifrost-store/src/analyzer/store/resolution_operation/python_demand/module_registry.rs
+@@ -42,12 +42,14 @@ impl RegistryWrite {
+ #[derive(Default)]
+ pub(super) struct Registry {
+     states: RefCell<HashMap<String, ModuleState>>,
+-    initialization: RefCell<HashMap<i64, Initialization>>,
++    initialization: RefCell<HashMap<i64, std::rc::Rc<Initialization>>>,
+     preparations: RefCell<HashMap<EndpointSignature, Preparation>>,
+     children: RefCell<HashMap<(String, String), Vec<String>>>,
+ }
+
+-struct Initialization {
++pub(in super::super) type InitializationMemo = ExactReadMemo<i64, (usize, std::rc::Rc<Initialization>)>;
++
++pub(in super::super) struct Initialization {
+     references: HashMap<u32, Option<usize>>,
+     latest: HashMap<u32, HashMap<String, usize>>,
+ }
+@@ -318,7 +320,7 @@ impl PythonRules<'_, '_, '_> {
+             .borrow()
+             .contains_key(&blob)
+         {
+-            let result = self.build_initialization(blob, rows)?;
++            let result = self.request_initialization(blob, rows)?;
+             self.module_registry
+                 .initialization
+                 .borrow_mut()
+@@ -345,6 +347,41 @@ impl PythonRules<'_, '_, '_> {
+             .is_some_and(|latest| *latest > point)
+     }
+
++    // The builder reads only this inventory's immutable blob and uses the
++    // fixed Runtime profile. SessionBudget charges only scope steps. Replay
++    // them once per forward operation, keeping the original per-step checks.
++    fn request_initialization(
++        &self,
++        blob: i64,
++        rows: &PythonBindingRows,
++    ) -> Result<std::rc::Rc<Initialization>> {
++        let memo = &self.ready.python_initialization;
++        // Unbounded sessions do not record scope work and cannot seed a
++        // bounded request. A short allowance must stop at the original site.
++        if self.session.remaining_budget().is_none() {
++            return self.build_initialization(blob, rows).map(std::rc::Rc::new);
++        }
++        if let Some((steps, result)) = memo.borrow().get(&blob)
++            && *steps < self.session.scope_lookahead_limit()
++            && !self.cancellation.is_cancelled()
++            && self.session.scope_steps(*steps)
++            && !self.cancellation.is_cancelled()
++        {
++            return Ok(std::rc::Rc::clone(result));
++        }
++        let before = self.session.finish(()).work().scope_nodes;
++        let result = std::rc::Rc::new(self.build_initialization(blob, rows)?);
++        if self.session.observe_cancellation() && !self.cancellation.is_cancelled() {
++            let steps = self.session.finish(()).work().scope_nodes - before;
++            let mut bytes = result.references.capacity() * 32 + result.latest.capacity() * 80;
++            for names in result.latest.values() {
++                bytes += names.capacity() * 48 + names.keys().map(String::capacity).sum::<usize>();
++            }
++            memo.borrow_mut().insert_bounded_weighed(blob, (steps, result.clone()), bytes);
++        }
++        Ok(result)
++    }
++
+     fn build_initialization(&self, blob: i64, rows: &PythonBindingRows) -> Result<Initialization> {
+         let connection = self.ready.inventory.connection();
+         let references = connection.prepare_cached(
 diff --git a/bifrost-store/src/analyzer/store/resolution_operation/python_demand/lexical.rs b/bifrost-store/src/analyzer/store/resolution_operation/python_demand/lexical.rs
 index 54e948b199ae47f9196a8a6c4a54dbe20a79aa2f..0c189d53f53bad4fa98a57c7b21212d5100f48b1 100644
 --- a/bifrost-store/src/analyzer/store/resolution_operation/python_demand/lexical.rs

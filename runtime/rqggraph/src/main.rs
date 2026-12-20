@@ -1126,7 +1126,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             } else {
                 None
             };
-            let flow_batch = if argv.first().is_some_and(|arg| arg == "flow-state-batch") {
+            let local_batch = argv.first().is_some_and(|arg| arg == "flow-local-batch");
+            let flow_batch = if local_batch || argv.first().is_some_and(|arg| arg == "flow-state-batch") {
                 if argv.len() != 2 { return Err("flow-state-batch requires JSON paths".into()); }
                 Some(serde_json::from_str::<Vec<PathBuf>>(argv[1].to_str().ok_or("invalid paths")?)?)
             } else { None };
@@ -1173,7 +1174,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             } else if let Some(paths) = flow_batch {
                 clear_provider_panic_diagnostics();
                 #[cfg(feature = "flow")]
-                { flow_state_cli::batch(repository.clone(), paths)? }
+                { flow_state_cli::batch(repository.clone(), paths, local_batch)? }
                 #[cfg(not(feature = "flow"))]
                 { let _ = paths; return Err("flow-state requires flow feature".into()); }
             } else if confirm {
@@ -1224,7 +1225,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         }
         let response = match result {
             Ok(document) => {
-                json!({"schema":"rqg.graph.session.v1", "id":request_id, "flow_batch":cfg!(feature = "flow"), "result":document})
+                json!({"schema":"rqg.graph.session.v1", "id":request_id, "flow_batch":cfg!(feature = "flow"), "local_batch":cfg!(feature = "flow"), "result":document})
             }
             Err(error) => {
                 json!({"schema":"rqg.graph.session.v1", "id":request_id, "error":error.to_string()})

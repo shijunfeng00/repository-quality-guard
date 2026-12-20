@@ -978,6 +978,7 @@ def _read_graph_document(
             raise GraphSessionUnusableError("Graph Session 响应身份或协议不匹配")
         if response.get("error") is not None:
             raise RuntimeError(f"Graph Session 查询失败: {response['error']}")
+        state["local_batch"] = response.get("local_batch") is True
         state["flow_batch"] = response.get("flow_batch") is True
         document = response.get("result")
         if not isinstance(document, dict):
@@ -1286,16 +1287,20 @@ def query_graph(
     return result
 
 
-def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
+def query_python_flows(
+    root: Path, paths: list[str], *, local_origins: bool = False
+) -> dict[str, GraphQueryResult]:
     """在同一原生会话中按输入顺序请求 Python 参数流，逐份校验来源。
 
     Args:
         root: 会话绑定的源码根目录。
+        local_origins: 只请求局部来源，和完整参数流分别绑定及校验。
         paths: 按调用顺序排列的相对路径，可包含当前会话已缓存的文件。
 
     Returns:
         本次已完成的文件及其证据。未声明批量能力的会话只处理首项。
     """
+    capability = "local_batch" if local_origins else "flow_batch"
     session = _ACTIVE_GRAPH_SESSION.get()
     image = _session_image(root.resolve())
     if (
@@ -1303,17 +1308,34 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
         and image is not None
         and not image.auxiliary
         and not image.answers
-        and "flow_batch" not in session[-1]
+        and session is not None
+        and capability not in session[-1]
         and trace_cache_enabled()
         and (image.origin / ".git").exists()
     ):
         # 先由当前原生进程确认 Python 工作区、模型和批处理能力。
         query_graph(root, "imports", file=paths[0], language="python")
-    if len(paths) == 1 or session is None or not session[-1].get("flow_batch"):
+    if len(paths) == 1 or session is None or not session[-1].get(capability):
         path = paths[0]
-        return {path: query_graph(root, "flow-state", file=path, language="python")}
+        return {
+            path: query_graph(
+                root,
+                "flow-state",
+                file=path,
+                language="python",
+                local_origins=local_origins,
+            )
+        }
     keys = {
-        path: ("flow-state", "--language", "python", "--file", path) for path in paths
+        path: (
+            "flow-state",
+            *(("--local-origins",) if local_origins else ()),
+            "--language",
+            "python",
+            "--file",
+            path,
+        )
+        for path in paths
     }
     results = {}
     missing = []
@@ -1324,7 +1346,9 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
         else:
             results[path] = cached
     if missing:
-        results.update(_request_python_flows(root, missing))
+        results.update(
+            _request_python_flows(root, missing, local_origins=local_origins)
+        )
     identities = {
         (
             result.snapshot.get("sha256"),
@@ -1405,17 +1429,21 @@ def _flow_matches(results, snapshot):
     )
 
 
-def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
+def _request_python_flows(
+    root: Path, paths: list[str], *, local_origins: bool = False
+) -> dict[str, GraphQueryResult]:
     """仅复用同一不可变视图内的参数流，不存储规则结论或审阅结果。
 
     Args:
         root: 已发布的源码镜像。
+        local_origins: 只请求局部来源，和完整参数流分别绑定及校验。
         paths: 按调用顺序排列的未命中文件。
 
     Returns:
         经同一协议解码并绑定到请求文件的原生参数流。
     """
-    request = ["flow-state-batch", json.dumps(paths)]
+    operation = "flow-local-batch" if local_origins else "flow-state-batch"
+    request = [operation, json.dumps(paths)]
     image = _session_image(root.resolve())
     generation = _flow_generation(image)
     if generation:
@@ -1423,7 +1451,9 @@ def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryR
         stored = cache.load(request)
         if stored is not None:
             try:
-                results = _decode_python_flows(paths, stored)
+                results = _decode_python_flows(
+                    paths, stored, local_origins=local_origins
+                )
                 if _flow_matches(results, snapshot):
                     image.check_generation()
                     return results
@@ -1431,8 +1461,8 @@ def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryR
                 sys.stderr.write(
                     f"[QG evidence] 参数流缓存协议校验失败，重新查询原生进程：{error}\n"
                 )
-    reply = _read_graph_document(root, "flow-state-batch", request, None)
-    results = _decode_python_flows(paths, reply)
+    reply = _read_graph_document(root, operation, request, None)
+    results = _decode_python_flows(paths, reply, local_origins=local_origins)
     if generation and _flow_matches(results, snapshot):
         image.check_generation()
         cache.stage(request, reply)
@@ -1440,10 +1470,11 @@ def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryR
     return results
 
 
-def _decode_python_flows(paths, reply):
+def _decode_python_flows(paths, reply, *, local_origins=False):
     """逐一校验原生响应的协议、数量、顺序、路径及语言范围。
 
     Args:
+        local_origins: 只请求局部来源，和完整参数流分别绑定及校验。
         paths: 查询文件列表。
         reply: 批量参数流文档。
 
@@ -1453,12 +1484,19 @@ def _decode_python_flows(paths, reply):
     if reply.get("schema") != "rqg.graph.flow_batch.v1":
         raise ValueError("Graph 参数流批次协议不符")
     results = {}
+    prefix = "flow-state:local-origins" if local_origins else "flow-state"
     for path, item in zip(paths, reply["items"], strict=True):
-        result = _decode_graph(item, "flow-state", file=path, language="python")
+        result = _decode_graph(
+            item,
+            "flow-state",
+            file=path,
+            language="python",
+            local_origins=local_origins,
+        )
         if (
             item["query"]["file"] != path
             or result.provider_run.get("query_scope")
-            != f"flow-state:file:{path}:language:python"
+            != f"{prefix}:file:{path}:language:python"
         ):
             raise ValueError("Graph 参数流文件或范围不匹配")
         results[path] = result

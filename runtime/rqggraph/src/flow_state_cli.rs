@@ -592,11 +592,11 @@ pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_port
 }
 
 /// Evaluate independent files against one verified session workspace.
-pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>) -> Result<Value, Box<dyn Error>> {
+pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>, local_origins: bool) -> Result<Value, Box<dyn Error>> {
     if paths.is_empty() || paths.len() > 32 {
         return Err("flow-state batch requires 1..32 files".into());
     }
-    let results = run_files(repository, paths, true, false, false)?;
+    let results = run_files(repository, paths, true, local_origins, false)?;
     let model = &results[0]["provider_run"]["semantic_model_sha256"];
     if results.iter().any(|r| &r["provider_run"]["semantic_model_sha256"] != model)
         || !provider_panic_diagnostics().is_empty() {
@@ -619,6 +619,30 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         python_only,
     )?;
     let source_snapshot = source_snapshot_for_query(project.as_ref())?;
+    let omission_rows = omissions
+        .iter()
+        .map(|omission| {
+            json!({
+                "path": omission.path.to_string_lossy(),
+                "reason": format!("{:?}", omission.reason),
+            })
+        })
+        .collect::<Vec<_>>();
+    let source_snapshot_record = json!({
+        "sha256": source_snapshot.sha256,
+        "root_kind": source_snapshot.root_kind,
+        "git_head": source_snapshot.git_head,
+        "git_tree": source_snapshot.git_tree,
+        "analysis_generation": source_snapshot.analysis_generation,
+        "files": source_snapshot.files.len(),
+        "coverage": source_snapshot.coverage,
+    });
+
+    let source_hashes = source_snapshot
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.sha256.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let evaluate = |path: &Path| -> Result<Value, Box<dyn Error>> {
         let file = files.iter().find(|file| file.rel_path() == path)
             .ok_or_else(|| format!("source file not found in workspace: {}", path.display()))?;
@@ -655,30 +679,6 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         } else {
             "unsupported"
         };
-        let omission_rows = omissions
-            .iter()
-            .map(|omission| {
-                json!({
-                    "path": omission.path.to_string_lossy(),
-                    "reason": format!("{:?}", omission.reason),
-                })
-            })
-            .collect::<Vec<_>>();
-        let source_snapshot_record = json!({
-            "sha256": source_snapshot.sha256,
-            "root_kind": source_snapshot.root_kind,
-            "git_head": source_snapshot.git_head,
-            "git_tree": source_snapshot.git_tree,
-            "analysis_generation": source_snapshot.analysis_generation,
-            "files": source_snapshot.files.len(),
-            "coverage": source_snapshot.coverage,
-        });
-
-        let source_hashes = source_snapshot
-            .files
-            .iter()
-            .map(|file| (file.path.clone(), file.sha256.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>();
         let mut native_semantics = json!({"outcome": "unavailable"});
         let execution_failure;
         let (procedures, mut status, mut diagnostics) = match flow_state {
@@ -900,22 +900,31 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         }))
     };
     if paths.len() == 1 { return Ok(vec![evaluate(&paths[0])?]); }
-    let workers = std::thread::available_parallelism()?.get().div_ceil(2).min(4).min(paths.len());
+    // Share verified inputs. Dispatch larger files first and return results in request order.
+    let workers = std::thread::available_parallelism()?.get().min(paths.len()).min(8);
+    let sizes: std::collections::HashMap<_, _> = source_snapshot.files.iter()
+        .map(|file| (Path::new(&file.path), file.size_bytes)).collect();
+    let mut queue: Vec<_> = paths.iter().enumerate().collect();
+    queue.sort_by_key(|(_, path)| sizes.get(path.as_path()).copied());
+    let pending = std::sync::Mutex::new(queue);
     let mut results = vec![Value::Null; paths.len()];
     std::thread::scope(|scope| -> Result<(), Box<dyn Error>> {
         let mut tasks = Vec::new();
-        for (chunk, output) in paths.chunks(paths.len().div_ceil(workers))
-            .zip(results.chunks_mut(paths.len().div_ceil(workers))) {
-            let evaluate = &evaluate;
-            tasks.push(scope.spawn(move || -> Result<(), String> {
-                for (path, slot) in chunk.iter().zip(output) {
-                    *slot = evaluate(path).map_err(|error| error.to_string())?;
+        for _ in 0..workers {
+            tasks.push(scope.spawn(|| -> Result<_, String> {
+                let mut rows = Vec::new();
+                loop {
+                    let job = pending.lock().map_err(|_| "flow-state queue poisoned")?.pop();
+                    let Some((index, path)) = job else { break };
+                    rows.push((index, evaluate(path).map_err(|error| error.to_string())?));
                 }
-                Ok(())
+                Ok(rows)
             }));
         }
         for task in tasks {
-            task.join().map_err(|_| "flow-state worker panicked")??;
+            for (index, row) in task.join().map_err(|_| "flow-state worker panicked")?? {
+                results[index] = row;
+            }
         }
         Ok(())
     })?;

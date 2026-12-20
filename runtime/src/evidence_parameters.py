@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from .local_material import unpack_findings
 from .relation_partitions import RelationPartitions
 from .relation_graph import RepositoryRelationGraph, MAX_PATH_DEPTH
 from .model import Finding
+from .native_value_origins import NativeOriginsPending
 from .config import graph_cache_key
 from .policy_common import all_parameters, direct_body_nodes
 from .signature_rules import (
@@ -46,15 +48,19 @@ class LocalReturnDomains:
     跨引用传播只接受已绑定调用与正常出口，未知行为保持 UNKNOWN。
     """
 
-    def __init__(self, graph: RepositoryRelationGraph) -> None:
+    def __init__(
+        self, graph: RepositoryRelationGraph, *, defer_origins: bool = False
+    ) -> None:
         """保存本次快照的唯一 Graph，跨引用复用已完成的出口值域。
         Args:
             graph: 当前源码快照对应的关系图。
+            defer_origins: 将首次缺失的原生凭证交给批次调度。
 
         Returns:
             无返回值。
         """
         self.graph = graph
+        self.defer_origins = defer_origins
         self.active: set[str] = set()
         self.results: dict[ast.Call, str] = {}
         self.receipts: dict[ast.Name, dict] = {}
@@ -116,7 +122,9 @@ class LocalReturnDomains:
                 for part in direct_body_nodes(owner)
             ):
                 return "UNKNOWN"
-            origin = self.graph.native_scalar_origins.lookup(path, expression)
+            origin = self.graph.native_scalar_origins.lookup(
+                path, expression, defer=self.defer_origins
+            )
             if origin is None:
                 return "UNKNOWN"
             source, receipt = origin
@@ -483,9 +491,8 @@ def _evaluate_local_default_contracts(
     Returns:
         给出局部参数读取、固定供参、默认值未选用和独立非空分支命题；业务必要性由 SEM 裁决。
     """
-    findings = []
-    value_domains = LocalReturnDomains(graph)
-    for target in graph.nodes.values():
+    targets_by_path = defaultdict(list)
+    for ordinal, target in enumerate(graph.nodes.values()):
         if not target.nested or target.kind not in {"function", "method", "test"}:
             continue
         if target.path not in graph.snapshot.units or (
@@ -497,128 +504,179 @@ def _evaluate_local_default_contracts(
             continue
         if not all_parameters(declaration):
             continue
-        guards = [
-            statement
-            for statement in direct_body_nodes(declaration)
-            if isinstance(statement, ast.If)
-            and none_identity_test(statement.test) is not None
-        ]
-        calls, references, closure = _local_reference_inventory(
-            graph, target.node_id, declaration, value_domains
-        )
-        parameters = {
-            argument.arg: argument for argument in all_parameters(declaration)
-        }
-        source = graph.snapshot.units[target.path].source
-        findings.extend(
-            _parameter_business_findings(
-                declaration, target, source, calls, references, closure
-            )
-        )
-        for row in default_parameter_use_evidence(declaration, tuple(calls), closure):
-            if row["status"] != "UNSELECTED_DEFAULT":
-                continue
-            parameter = row["parameter"]
-            argument = parameters[parameter]
-            findings.append(
-                Finding(
-                    code="QG247",
-                    severity="warning",
-                    confidence="high",
-                    path=target.path,
-                    line=argument.lineno,
-                    column=argument.col_offset + 1,
-                    symbol=target.qualname,
-                    message=f"局部参数 {parameter} 的默认值未被闭合源码调用选用。",
-                    suggestion="核实默认值的业务必要性与签名约束；若无必要则同步实际调用与声明，保留参数及合法 None 行为。",
-                    evidence={
-                        **row,
-                        "capability": "SOURCE_LEXICAL_BINDING",
-                        "binding_owner": "source_call_contracts.source_function_signature/inspect.Signature.bind",
-                        "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
-                        "closure": closure,
-                        "calls": calls,
-                        "references": references,
-                        "semantic_review_required": True,
-                        "semantic_review_question": "Q2,Q6",
-                        "semantic_review_kind": "unused_default",
-                        "quality_claim": "UNRESOLVED",
-                        "unproven_obligation": "默认值业务必要性和合法签名修改范围",
-                    },
+        targets_by_path[target.path].append((ordinal, target, declaration))
+
+    rows_by_target: dict[int, list[Finding]] = {}
+    pending = []
+
+    def flush() -> None:
+        """Resume pending targets in request order once their file receipts arrive.
+
+        Returns:
+            None. Results retain the original target ordinals.
+        """
+        if not pending:
+            return
+        graph.native_scalar_origins.load_many([path for path, _, _ in pending])
+        for _, value_domains, targets in pending:
+            value_domains.defer_origins = False
+            for ordinal, target, declaration in targets:
+                rows_by_target[ordinal] = _local_default_contract_rows(
+                    graph, target, declaration, value_domains
                 )
-            )
-        if not guards:
-            continue
-        observations = observed_parameter_domains(declaration, tuple(calls))
-        domains = closed_parameter_domains(observations, closure)
-        parents = graph.source_parents(target.path)
-        for statement in guards:
-            test = none_identity_test(statement.test)
-            if test is None or test[0].id not in parameters:
-                continue
-            name = test[0].id
-            annotation = declared_parameter_annotation(declaration, test[0], parents)
-            if function_binding_writes(declaration)[name]:
-                continue
-            # 同一形参仍有效的声明与闭合实际值域是两种独立命题。
-            declared_non_null = (
-                annotation is not None
-                and declared_builtin_type(
-                    graph.snapshot.units[target.path].tree, annotation
+        pending.clear()
+
+    # Exact local call bindings stay within the lexical owner of this file.
+    # Keep domain memos per file, and restore the original target order below.
+    for targets in targets_by_path.values():
+        value_domains = LocalReturnDomains(graph, defer_origins=True)
+        for position, (ordinal, target, declaration) in enumerate(targets):
+            try:
+                rows_by_target[ordinal] = _local_default_contract_rows(
+                    graph, target, declaration, value_domains
                 )
-                is not None
-            )
-            actual_non_null = domains[name] == "NON_NONE"
-            if any(value in {"NONE", "MAYBE"} for value in observations[name]):
-                continue
-            if not (declared_non_null or actual_non_null):
-                continue
-            findings.append(
-                Finding(
-                    code="QG247",
-                    severity="warning",
-                    confidence="high",
-                    path=target.path,
-                    line=statement.lineno,
-                    column=statement.col_offset + 1,
-                    symbol=target.qualname,
-                    message=(
-                        f"局部参数 {name} 的闭合调用均传入非空值。"
-                        if actual_non_null
-                        else f"局部参数 {name} 声明非空，实际入口是否可传 None 尚未证实。"
-                    ),
-                    suggestion="核实声明/实际供参的非空边界及分支业务义务后，精简冗余分支。",
-                    evidence={
-                        "parameter": name,
-                        "status": "CLOSED_LOCAL_NON_NONE"
-                        if actual_non_null
-                        else "DECLARED_NON_NULL_ONLY",
-                        "capability": "SOURCE_LEXICAL_BINDING",
-                        "binding_owner": "source_call_contracts.source_function_signature/inspect.Signature.bind",
-                        "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
-                        "closure": closure,
-                        "calls": calls,
-                        "references": references,
-                        "argument_none_domain": domains[name],
-                        "declared_non_null": declared_non_null,
-                        "guard_span": python_source_span(statement.test),
-                        "none_branch": "else" if test[1] else "body",
-                        "semantic_review_required": True,
-                        "semantic_review_question": "Q2,Q6",
-                        "semantic_review_kind": "unreachable_none_guard"
-                        if actual_non_null
-                        else "declared_non_null_guard",
-                        "quality_claim": "UNRESOLVED",
-                        "unproven_obligation": "非空合同的业务必要性与合法分支变更范围",
-                    },
-                )
-            )
+            except NativeOriginsPending as demand:
+                pending.append((demand.path, value_domains, targets[position:]))
+                if len(pending) == 8:
+                    flush()
+                break
+    flush()
+    findings = [
+        finding
+        for ordinal in sorted(rows_by_target)
+        for finding in rows_by_target[ordinal]
+    ]
     from .configuration_authority import configuration_authority_findings
 
     return findings + configuration_authority_findings(
         graph,
         selected_paths if selected_paths is not None else set(graph.snapshot.paths),
     )
+
+
+def _local_default_contract_rows(
+    graph: RepositoryRelationGraph,
+    target,
+    declaration: ast.FunctionDef | ast.AsyncFunctionDef,
+    value_domains: LocalReturnDomains,
+) -> list[Finding]:
+    """Evaluate one target using the original parameter and guard policies."""
+    findings = []
+    guards = [
+        statement
+        for statement in direct_body_nodes(declaration)
+        if isinstance(statement, ast.If)
+        and none_identity_test(statement.test) is not None
+    ]
+    calls, references, closure = _local_reference_inventory(
+        graph, target.node_id, declaration, value_domains
+    )
+    parameters = {argument.arg: argument for argument in all_parameters(declaration)}
+    source = graph.snapshot.units[target.path].source
+    findings.extend(
+        _parameter_business_findings(
+            declaration, target, source, calls, references, closure
+        )
+    )
+    for row in default_parameter_use_evidence(declaration, tuple(calls), closure):
+        if row["status"] != "UNSELECTED_DEFAULT":
+            continue
+        parameter = row["parameter"]
+        argument = parameters[parameter]
+        findings.append(
+            Finding(
+                code="QG247",
+                severity="warning",
+                confidence="high",
+                path=target.path,
+                line=argument.lineno,
+                column=argument.col_offset + 1,
+                symbol=target.qualname,
+                message=f"局部参数 {parameter} 的默认值未被闭合源码调用选用。",
+                suggestion="核实默认值的业务必要性与签名约束；若无必要则同步实际调用与声明，保留参数及合法 None 行为。",
+                evidence={
+                    **row,
+                    "capability": "SOURCE_LEXICAL_BINDING",
+                    "binding_owner": "source_call_contracts.source_function_signature/inspect.Signature.bind",
+                    "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                    "closure": closure,
+                    "calls": calls,
+                    "references": references,
+                    "semantic_review_required": True,
+                    "semantic_review_question": "Q2,Q6",
+                    "semantic_review_kind": "unused_default",
+                    "quality_claim": "UNRESOLVED",
+                    "unproven_obligation": "默认值业务必要性和合法签名修改范围",
+                },
+            )
+        )
+    if not guards:
+        return findings
+    observations = observed_parameter_domains(declaration, tuple(calls))
+    domains = closed_parameter_domains(observations, closure)
+    parents = graph.source_parents(target.path)
+    for statement in guards:
+        test = none_identity_test(statement.test)
+        if test is None or test[0].id not in parameters:
+            continue
+        name = test[0].id
+        annotation = declared_parameter_annotation(declaration, test[0], parents)
+        if function_binding_writes(declaration)[name]:
+            continue
+        # 同一形参仍有效的声明与闭合实际值域是两种独立命题。
+        declared_non_null = (
+            annotation is not None
+            and declared_builtin_type(
+                graph.snapshot.units[target.path].tree, annotation
+            )
+            is not None
+        )
+        actual_non_null = domains[name] == "NON_NONE"
+        if any(value in {"NONE", "MAYBE"} for value in observations[name]):
+            continue
+        if not (declared_non_null or actual_non_null):
+            continue
+        findings.append(
+            Finding(
+                code="QG247",
+                severity="warning",
+                confidence="high",
+                path=target.path,
+                line=statement.lineno,
+                column=statement.col_offset + 1,
+                symbol=target.qualname,
+                message=(
+                    f"局部参数 {name} 的闭合调用均传入非空值。"
+                    if actual_non_null
+                    else f"局部参数 {name} 声明非空，实际入口是否可传 None 尚未证实。"
+                ),
+                suggestion="核实声明/实际供参的非空边界及分支业务义务后，精简冗余分支。",
+                evidence={
+                    "parameter": name,
+                    "status": "CLOSED_LOCAL_NON_NONE"
+                    if actual_non_null
+                    else "DECLARED_NON_NULL_ONLY",
+                    "capability": "SOURCE_LEXICAL_BINDING",
+                    "binding_owner": "source_call_contracts.source_function_signature/inspect.Signature.bind",
+                    "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
+                    "closure": closure,
+                    "calls": calls,
+                    "references": references,
+                    "argument_none_domain": domains[name],
+                    "declared_non_null": declared_non_null,
+                    "guard_span": python_source_span(statement.test),
+                    "none_branch": "else" if test[1] else "body",
+                    "semantic_review_required": True,
+                    "semantic_review_question": "Q2,Q6",
+                    "semantic_review_kind": "unreachable_none_guard"
+                    if actual_non_null
+                    else "declared_non_null_guard",
+                    "quality_claim": "UNRESOLVED",
+                    "unproven_obligation": "非空合同的业务必要性与合法分支变更范围",
+                },
+            )
+        )
+    return findings
 
 
 def local_default_contract_findings(

@@ -12,6 +12,8 @@ mod contract_evidence_flow;
 mod contract_evidence_guards;
 #[cfg(feature = "flow")]
 mod contract_evidence_observations;
+mod declaration_projection;
+mod catalog_syntax;
 mod entry_coverage;
 mod exports_cli;
 #[cfg(feature = "flow")]
@@ -737,50 +739,51 @@ fn declarations_document(
     }).collect::<Vec<_>>();
     phase("file_listing");
     let project: Arc<dyn Project> = Arc::new(project);
-    let workspace = open_workspace_with_language_scope(
-        Arc::clone(&project), AnalyzerConfig::default(), python_only,
-    )?;
+    let cache = selected_file.is_none().then(|| {
+        declaration_projection::Cache::open(project.root(), &source_snapshot, python_only)
+    }).flatten();
+    let partition = if env::var("RQG_CATALOG_SYNTAX").as_deref() == Ok("1")
+        && selected_file.is_none()
+        && !python_only
+        && source_snapshot.coverage.listing_complete
+        && plain_source_session(project.root())?
+        && load_workspace_packs_config_at(project.root())?.is_none()
+    {
+        catalog_syntax::partition(&project, &files, &source_snapshot, cache.as_ref())?
+    } else {
+        None
+    };
+    let (mut local, workspace) = match partition {
+        Some(partition) => partition,
+        None => (BTreeMap::new(), open_workspace_with_language_scope(
+            Arc::clone(&project), AnalyzerConfig::default(), python_only,
+        )?),
+    };
     phase("workspace_build_or_open");
-
     let analyzer = workspace.analyzer();
     let adapter = FactsAdapter::new(analyzer);
     let mut file_declaration_counts = BTreeMap::<String, usize>::new();
-    let mut declarations = files
-        .iter()
-        .filter(|file| analyzer.is_analyzed(file))
-        .flat_map(|file| adapter.declarations(file))
-        .map(|unit| {
-            let mut ranges = analyzer.ranges_of(&unit);
-            ranges.sort();
-            ranges.dedup();
-            (unit, ranges)
-        })
-        .collect::<Vec<_>>();
+    let local_files = local.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    let mut declaration_rows = Vec::new();
+    let mut reused = 0;
+    let mut computed = 0;
+    let mut analyzed = files.iter().copied()
+        .filter(|file| local_files.contains(file.rel_path()) || analyzer.is_analyzed(file)).collect::<Vec<_>>();
+    analyzed.sort_by(|left, right| left.rel_path().cmp(right.rel_path()));
     phase("declaration_collect");
-    // 每条声明预计算一次 Store 源码范围，避免 O(n log n) 排序比较反复查询。
-    declarations.sort_by(|(left, left_range), (right, right_range)| {
-        left.source()
-            .rel_path()
-            .cmp(right.source().rel_path())
-            .then_with(|| left_range.first().cmp(&right_range.first()))
-            .then_with(|| {
-                left.kind()
-                    .identity_label()
-                    .cmp(right.kind().identity_label())
-            })
-            .then_with(|| left.fq_name_str().cmp(right.fq_name_str()))
-    });
-
-    phase("declaration_sort");
-
-    let declaration_rows = declarations
-        .iter()
-        .map(|(unit, ranges)| {
-            let path = unit.source().rel_path().to_string_lossy().into_owned();
-            *file_declaration_counts.entry(path).or_default() += 1;
-            declaration_with_ranges(unit, ranges)
-        })
-        .collect::<Vec<_>>();
+    for file in analyzed {
+        let (rows, hit) = local.remove(file.rel_path()).unwrap_or_else(|| declaration_projection::rows(analyzer, file, cache.as_ref()));
+        if hit {
+            reused += 1;
+        } else {
+            computed += 1;
+        }
+        file_declaration_counts.insert(file.rel_path().to_string_lossy().into_owned(), rows.len());
+        declaration_rows.extend(rows);
+    }
+    if profile {
+        eprintln!("[RQG-PROFILE] declaration_projection computed_files={computed} reused_files={reused}");
+    }
     phase("declaration_rows");
 
     let mut partial_files = 0usize;
@@ -791,7 +794,10 @@ fn declarations_document(
         .map(|file| {
             let path = file.rel_path().to_string_lossy().into_owned();
             let language = file.language().config_label();
-            let status = if !analyzer.is_analyzed(file) {
+            let status = if local_files.contains(file.rel_path()) {
+                analyzed_files += 1;
+                "complete"
+            } else if !analyzer.is_analyzed(file) {
                 unsupported_files += 1;
                 "unsupported"
             } else {

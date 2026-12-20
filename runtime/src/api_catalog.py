@@ -316,6 +316,32 @@ def _attach_aliases(root, documents, records):
             )
 
 
+def _unlisted_naming_inputs(paths: tuple[str, ...]) -> list[str]:
+    """Include ancestor metadata read directly by the Python and Rust adapters.
+
+    Git may omit these paths from the normal source listing. They influence
+    qualified names but must never become searchable source records.
+    """
+    markers = {
+        ".py": ("pyproject.toml", "setup.py", "__init__.py"),
+        ".rs": ("Cargo.toml",),
+    }
+    visited = set()
+    dependencies = set()
+    for relative in paths:
+        if not relative.endswith((".py", ".rs")) or is_tool_generated_path(relative):
+            continue
+        path = Path(relative)
+        suffix = relative[-3:]
+        for parent in path.parents:
+            key = (suffix, parent)
+            if key in visited:
+                break
+            visited.add(key)
+            dependencies.update((parent / name).as_posix() for name in markers[suffix])
+    return sorted(dependencies.difference(paths))
+
+
 def _catalog_input_state(
     root: Path, config: GuardConfig, output: Path
 ) -> tuple[
@@ -375,6 +401,16 @@ def _catalog_input_state(
                 files[relative] = _FileState(
                     digest, status.target.st_size, status.target.st_mtime_ns
                 )
+        for relative in _unlisted_naming_inputs(paths):
+            status = reader.inspect(relative)
+            if status is None or not status.regular:
+                continue
+            if not (root / relative).resolve(strict=True).is_relative_to(root):
+                raise ValueError(f"API 目录命名配置越出仓库范围: {relative}")
+            digest, _ = reader.read(relative, status)
+            signatures.update(relative.encode("utf-8", errors="surrogateescape"))
+            signatures.update(b"\0")
+            signatures.update(digest.encode("ascii"))
     return (
         tuple(root / relative for relative in files),
         files,
@@ -685,7 +721,7 @@ def _extract_api_records(
     }
     if not selected:
         return [], {}, {}, work
-    with graph_session(root, timeout_seconds=120):
+    with graph_session(root, timeout_seconds=120, catalog_only=True):
         result = query_graph(root, "declarations", timeout_seconds=120)
         # Keep Graph requests outside the serialized worktree capture.
         captured: dict[str, bytes] = {}

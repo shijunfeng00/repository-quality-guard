@@ -759,6 +759,7 @@ def graph_session(
     timeout_seconds: float | None = None,
     *,
     cache_root: Path | None = None,
+    catalog_only: bool = False,
 ) -> Iterator[None]:
     """为固定仓库快照持有一个 JSONL Graph 进程。
 
@@ -766,6 +767,7 @@ def graph_session(
         repository: 复用不可变 Graph 工作区的源码仓库。
         timeout_seconds: 每条 JSONL 回应的最大等待时间；``None`` 不设回应时限。
         cache_root: 可选的原生解析缓存目录，私有审计镜像使用独立绑定。
+        catalog_only: 仅为 API 目录提取声明，审计镜像始终使用完整工作区。
 
     Yields:
         None。上下文内的 ``query_graph`` 复用当前进程，并拒绝会话期间变化的源码快照。
@@ -776,7 +778,9 @@ def graph_session(
     root = repository.resolve(strict=True)
     image = CURRENT_IMAGE.get()
     if image is None or image.root != root:
-        with _graph_process(root, timeout_seconds, cache_root=cache_root) as session:
+        with _graph_process(
+            root, timeout_seconds, cache_root=cache_root, catalog_only=catalog_only
+        ) as session:
             with _use_session(session):
                 yield
         return
@@ -804,6 +808,7 @@ def _use_session(session):
 def _graph_environment(root: Path, cache_root: Path | None = None) -> dict[str, str]:
     """Use one external native cache unless a caller explicitly selects one."""
     env = dict(os.environ)
+    env.pop("RQG_CATALOG_SYNTAX", None)
     if cache_root is not None:
         env["BIFROST_CACHE_ROOT"] = str(cache_root)
         if "BIFROST_CACHE_DIR" in env:
@@ -823,11 +828,14 @@ def _graph_process(
     binding: str | None = None,
     *,
     cache_root: Path | None = None,
+    catalog_only: bool = False,
 ):
     """Own one JSONL child and terminate it before releasing the session pipes."""
     executable = get_graph_cli_executable()
     cache_owner = Path(json.loads(binding)["origin"]) if binding else root
     env = _graph_environment(cache_owner, cache_root)
+    if catalog_only and binding is None:
+        env["RQG_CATALOG_SYNTAX"] = "1"
     stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
     if binding:
         env["RQG_PRIVATE_AUDIT_IMAGE"] = binding

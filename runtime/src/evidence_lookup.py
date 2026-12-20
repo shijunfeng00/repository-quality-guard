@@ -19,7 +19,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, TextIO
 
-from .config import get_graph_cli_executable
+from .config import (
+    get_graph_cli_executable,
+    private_cache_directory,
+    runtime_cache_root,
+    graph_cache_key,
+    trace_cache_enabled,
+)
+from .trace_cache import TraceCache
 from .native_audit import CURRENT_IMAGE, AuditImage
 from .process_lifecycle import (
     register_owned_child_process,
@@ -790,6 +797,20 @@ def _use_session(session):
         _ACTIVE_GRAPH_SESSION.reset(token)
 
 
+def _graph_environment(root: Path, cache_root: Path | None = None) -> dict[str, str]:
+    """Use one external native cache unless a caller explicitly selects one."""
+    env = dict(os.environ)
+    if cache_root is not None:
+        env["BIFROST_CACHE_ROOT"] = str(cache_root)
+        env.pop("BIFROST_CACHE_DIR", None)
+    elif not env.get("BIFROST_CACHE_DIR") and not env.get("BIFROST_CACHE_ROOT"):
+        cache = runtime_cache_root() / "api-graph"
+        if cache.resolve().is_relative_to(root.resolve()):
+            raise ValueError("Graph cache must be outside the repository")
+        env["BIFROST_CACHE_ROOT"] = str(private_cache_directory("api-graph"))
+    return env
+
+
 @contextmanager
 def _graph_process(
     root: Path,
@@ -800,13 +821,11 @@ def _graph_process(
 ):
     """Own one JSONL child and terminate it before releasing the session pipes."""
     executable = get_graph_cli_executable()
+    cache_owner = Path(json.loads(binding)["origin"]) if binding else root
+    env = _graph_environment(cache_owner, cache_root)
     stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
-    env = None
     if binding:
-        env = dict(os.environ, RQG_PRIVATE_AUDIT_IMAGE=binding)
-    elif cache_root is not None:
-        env = dict(os.environ, BIFROST_CACHE_ROOT=str(cache_root))
-        env.pop("BIFROST_CACHE_DIR", None)
+        env["RQG_PRIVATE_AUDIT_IMAGE"] = binding
     try:
         process = subprocess.Popen(
             [executable, "session", "--repo", str(root)],
@@ -965,6 +984,7 @@ def _read_graph_document(
                 text=True,
                 check=True,
                 timeout=timeout_seconds,
+                env=_graph_environment(root),
             )
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Graph 查询超时: {operation}") from exc
@@ -1264,10 +1284,21 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
         本次已完成的文件及其证据。未声明批量能力的会话只处理首项。
     """
     session = _ACTIVE_GRAPH_SESSION.get()
+    image = _session_image(root.resolve())
+    if (
+        len(paths) > 1
+        and image is not None
+        and not image.auxiliary
+        and not image.answers
+        and "flow_batch" not in session[-1]
+        and trace_cache_enabled()
+        and (image.origin / ".git").exists()
+    ):
+        # 先由当前原生进程确认 Python 工作区、模型和批处理能力。
+        query_graph(root, "imports", file=paths[0], language="python")
     if len(paths) == 1 or session is None or not session[-1].get("flow_batch"):
         path = paths[0]
         return {path: query_graph(root, "flow-state", file=path, language="python")}
-    image = _session_image(root.resolve())
     keys = {
         path: ("flow-state", "--language", "python", "--file", path) for path in paths
     }
@@ -1295,18 +1326,115 @@ def query_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResu
     return {path: results[path] for path in paths}
 
 
-def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
-    """Decode a batch of cache misses and verify each ordered file binding.
+def _flow_generation(image: AuditImage | None):
+    """以当前只读镜像和本次原生查询的完整来源确定可复用的代次。
 
     Args:
-        root: Repository directory bound to the active session.
-        paths: Uncached Python files in request order.
+        image: 仍由当前进程持有的审计源码镜像。
 
     Returns:
-        Validated file bindings for comparison with previously cached answers.
+        经原生工作区确认的查询缓存和快照。临时路径、模型或不完整来源不跨进程复用。
+    """
+    if image is None or image.auxiliary or not trace_cache_enabled():
+        return None
+    image.check_generation()
+    for result in image.answers.values():
+        provider = result.provider_run
+        store = provider.get("store")
+        if (
+            result.operation == "flow-state"
+            or result.query_failed
+            or not result.snapshot.get("sha256")
+            or not result.snapshot.get("coverage", {}).get("listing_complete")
+            or result.snapshot["coverage"].get("omitted_files") != 0
+            or not provider.get("sha256")
+            or not provider.get("analyzer_config_sha256")
+            or provider.get("semantic_model_sha256")
+            or not isinstance(store, dict)
+            or store.get("mode") != "persistent"
+            or store.get("root") != str(image.origin)
+        ):
+            continue
+        options = sorted(
+            (k, v) for k, v in os.environ.items() if k.startswith("BIFROST_")
+        )
+        identity = json.dumps(
+            [image.scope, result.snapshot, provider, graph_cache_key(), options],
+            sort_keys=True,
+        )
+        return TraceCache(image.origin, identity), result.snapshot
+    return None
+
+
+def _flow_matches(results, snapshot):
+    """逐文件保留静态分析的开放边界，拒绝运行失败、中断和模型依赖。
+
+    Args:
+        results: 已按原生协议解码的文件到参数流的映射。
+        snapshot: 由当前活跃原生进程报告的快照。
+
+    Returns:
+        所有文件均可在这个代次复用时为真。
+    """
+    return all(
+        result.snapshot == snapshot
+        and not result.query_failed
+        and result.provider_run.get("sha256")
+        and not result.provider_run.get("semantic_model_sha256")
+        and not result.coverage["omissions"]
+        and result.coverage["query"]["parse_completeness"] == "complete"
+        and result.provider_run.get("termination")
+        in (
+            {"status": "complete"},
+            {"status": "partial", "reason": "flow_state_partial"},
+        )
+        for result in results.values()
+    )
+
+
+def _request_python_flows(root: Path, paths: list[str]) -> dict[str, GraphQueryResult]:
+    """仅复用同一不可变视图内的参数流，不存储规则结论或审阅结果。
+
+    Args:
+        root: 已发布的源码镜像。
+        paths: 按调用顺序排列的未命中文件。
+
+    Returns:
+        经同一协议解码并绑定到请求文件的原生参数流。
     """
     request = ["flow-state-batch", json.dumps(paths)]
+    image = _session_image(root.resolve())
+    generation = _flow_generation(image)
+    if generation:
+        cache, snapshot = generation
+        stored = cache.load(request)
+        if stored is not None:
+            try:
+                results = _decode_python_flows(paths, stored)
+                if _flow_matches(results, snapshot):
+                    image.check_generation()
+                    return results
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
     reply = _read_graph_document(root, "flow-state-batch", request, None)
+    results = _decode_python_flows(paths, reply)
+    if generation and _flow_matches(results, snapshot):
+        image.check_generation()
+        cache.stage(request, reply)
+        cache.commit()
+    return results
+
+
+def _decode_python_flows(paths, reply):
+    """逐一校验原生响应的协议、数量、顺序、路径及语言范围。
+
+    Args:
+        paths: 查询文件列表。
+        reply: 批量参数流文档。
+
+    Returns:
+        通过原生协议检查的逐文件结果。
+    """
     if reply.get("schema") != "rqg.graph.flow_batch.v1":
         raise ValueError("Graph 参数流批次协议不符")
     results = {}

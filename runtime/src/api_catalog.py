@@ -685,9 +685,7 @@ def _extract_api_records(
     }
     if not selected:
         return [], {}, {}, work
-    with graph_session(
-        root, timeout_seconds=120, cache_root=private_cache_directory("api-graph")
-    ):
+    with graph_session(root, timeout_seconds=120):
         result = query_graph(root, "declarations", timeout_seconds=120)
         # Keep Graph requests outside the serialized worktree capture.
         captured: dict[str, bytes] = {}

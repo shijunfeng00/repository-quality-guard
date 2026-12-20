@@ -122,6 +122,8 @@ _DEPENDENCY_FILENAMES = frozenset(
     }
 )
 _DEPENDENCY_COMPARATOR_RE = re.compile(r"(?:>=|<=|==|~=|!=|>|<)\s*$")
+# 版本至少有数字后跟点或 rc 后跟数字，摘要及短提交至少有七个连续十六进制字符。
+_IDENTITY_FRAGMENT = re.compile(r"\d\.|[rR][cC]\d|[a-fA-F0-9]{7}")
 _FULL_DIGEST_RE = re.compile(
     r"(?i)(?<![0-9a-f])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![0-9a-f])"
 )
@@ -262,6 +264,8 @@ def _line_identity_matches(
     Keeping the per-line parser separate makes each token family explicit while
     avoiding one orchestration function with excessive branching.
     """
+    if not git_tags and _IDENTITY_FRAGMENT.search(line) is None:
+        return []
     matches = [
         _IdentityMatch("release", match.group(0), line_number, match.start() + 1)
         for match in _STRONG_RELEASE_RE.finditer(line)

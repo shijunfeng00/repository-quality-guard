@@ -7,6 +7,7 @@ use std::sync::Arc;
 use brokk_bifrost_analysis::analyzer::{AnalyzerQueryScope, CodeUnit, ProjectFile, WorkspaceAnalyzer};
 use brokk_bifrost_analysis::analyzer::semantic::{
     CallSiteId, CandidateCoverage, CapabilitySupport, DispatchResult, EvidenceCompleteness,
+    PreparedWorkspaceDispatchPool,
     ProcedureHandle, ProcedureId, ProofStatus, SemanticArtifact,
     SemanticBudget, SemanticCallSite, SemanticIrLimits, SemanticIrSelection, SemanticLocator, SemanticOutcome, SemanticRequest,
     SemanticWork, ValueId,
@@ -14,6 +15,7 @@ use brokk_bifrost_analysis::analyzer::semantic::{
 };
 use brokk_bifrost_analysis::analyzer::semantic::icfg::{
     IcfgProvider, IcfgProviderBehaviorIdentity, QueryLocalIcfgOutcomeCache, WorkspaceIcfgProvider,
+    record_dispatch_read,
 };
 use brokk_bifrost_analysis::analyzer::semantic::ir::{
     CaptureSource, ControlContinuation,
@@ -508,6 +510,7 @@ fn contextual_callback_dispatch(
 
 fn procedure_record(
     provider: &WorkspaceValueFlowProvider<'_>,
+    dispatch_pool: Option<&PreparedWorkspaceDispatchPool<'_>>,
     procedure: &ProcedureHandle,
     budget: &mut SemanticBudget,
     cancellation: &CancellationToken,
@@ -518,7 +521,17 @@ fn procedure_record(
     let mut deferred_results = BTreeMap::new();
     let calls = semantics.call_sites().iter().map(|call| {
         let dispatch = if let Some(handle) = procedure.call_site_handle(call.id) {
-            match provider.resolve_call(&handle, &mut SemanticRequest::new(budget, cancellation)) {
+            let request = &mut SemanticRequest::new(budget, cancellation);
+            let outcome = if let Some(pool) = dispatch_pool {
+                let outcome = pool.resolve_call(&handle, request);
+                if let Ok(answer) = &outcome {
+                    record_dispatch_read(provider.oracle().workspace(), &handle, answer);
+                }
+                outcome
+            } else {
+                provider.resolve_call(&handle, request)
+            };
+            match outcome {
                 Ok(outcome) => {
                     let answer = outcome.available_value();
                     if let Some(target) = answer.and_then(|result| exact_deferred_async_target(&handle, result))
@@ -1037,8 +1050,24 @@ fn inventory_selected(
     let procedures = artifact.procedures().iter()
         .filter(|row| caller.is_none_or(|(caller, _)| row.id() == caller))
         .filter_map(|row| artifact.procedure_handle(row.id()))
+        .collect::<Vec<_>>();
+    // These Python flow documents visit every call on this exact artifact.
+    // With active models the task inventory also consumes dispatch and must
+    // keep sharing the original value-flow provider's memoized outcomes.
+    let dispatch_pool = (flow.is_some() && caller.is_none()
+        && artifact.key().language().language() == Language::Python
+        && provider.oracle().active_semantic_models().is_none()).then(|| {
+        let pool = provider.oracle().prepare_workspace_dispatch_pool();
+        let calls = procedures.iter().flat_map(|procedure| {
+            procedure.semantics().call_sites().iter()
+                .filter_map(|call| procedure.call_site_handle(call.id))
+        }).collect::<Vec<_>>();
+        pool.expect_calls(calls.iter());
+        pool
+    });
+    let procedures = procedures.iter()
         .map(|procedure| procedure_record(
-            &provider, &procedure, budget, cancellation, &snapshots,
+            &provider, dispatch_pool.as_ref(), procedure, budget, cancellation, &snapshots,
             flow_by_procedure.get(&procedure.id()).copied(),
         ))
         .collect::<Vec<_>>();

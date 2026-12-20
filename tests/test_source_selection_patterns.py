@@ -16,8 +16,16 @@ class SourcePatternCase(TestCase):
 
     def get_input_data(self):
         policy = GuardConfig(exclude=("build/**", "src/[ab]?/*.py", "code+/**"))
-        for path in ("build/sub/a.py", "src/a1/f.py", "src/c1/f.py", "code+/a.js",
-                     "code/a.js", "rebuild/sub/a.py", "src/new.TSX", "src/a.md"):
+        for path in (
+            "build/sub/a.py",
+            "src/a1/f.py",
+            "src/c1/f.py",
+            "code+/a.js",
+            "code/a.js",
+            "rebuild/sub/a.py",
+            "src/new.TSX",
+            "src/a.md",
+        ):
             yield ((path, policy),)
         yield (("build/sub/a.py", GuardConfig(exclude=())),)
         yield (("build/sub/a.py", policy),)
@@ -26,8 +34,18 @@ class SourcePatternCase(TestCase):
         return expected == actual
 
     def get_output_data(self):
-        yield from ("", "", "python", "", "javascript", "python", "typescript",
-                    "", "python", "")
+        yield from (
+            "",
+            "",
+            "python",
+            "",
+            "javascript",
+            "python",
+            "typescript",
+            "",
+            "python",
+            "",
+        )
 
 
 class CandidatePatternCase(TestCase):

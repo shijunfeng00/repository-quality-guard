@@ -26,12 +26,16 @@ class NestedDeclarationBindingCase(TestCase):
             source = (
                 "from builtins import eval as target\n"
                 "def outer():\n    def inner(flag):\n        "
-                + declaration + "\n    return target('1')\n"
+                + declaration
+                + "\n    return target('1')\n"
             )
             tree = ast.parse(source)
             call = tree.body[1].body[-1].value
-            parents = {child: node for node in ast.walk(tree)
-                       for child in ast.iter_child_nodes(node)}
+            parents = {
+                child: node
+                for node in ast.walk(tree)
+                for child in ast.iter_child_nodes(node)
+            }
             yield ((call.func, call, tree, parents, frozenset()),)
 
     def equals(self, expected, actual):

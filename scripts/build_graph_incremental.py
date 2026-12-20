@@ -60,6 +60,8 @@ BIFROST_OVERLAY_PATHS = frozenset({
     "bifrost-rust-analysis/src/analyzer/rust/semantic.rs",
     "bifrost-semantic/src/analyzer/semantic/icfg.rs",
     "bifrost-semantic/src/analyzer/semantic/oracle/call.rs",
+    "bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs",
+    "bifrost-store/src/analyzer/store/mod.rs",
     "bifrost-semantic/src/analyzer/semantic_model/catalog/mod.rs",
     "bifrost-store/src/analyzer/store/active_models.rs",
     "bifrost-store/src/analyzer/store/resolution.rs",

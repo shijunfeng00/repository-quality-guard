@@ -26333,7 +26333,7 @@ index eacbbed5224bf86433e60156324de18734cb1299..e1ef8c8093453928a9888d20be6c8607
              (
                  selected_from.selected_python_artifact.as_ref(),
 diff --git a/bifrost-store/src/analyzer/store/mod.rs b/bifrost-store/src/analyzer/store/mod.rs
-index 67c8669cf9158d5b87fdfa0b8939d3e2a8314a15..d16cf6eeeed0bb0038dcc274ee51e816c5d06ae9 100644
+index 67c8669cf9158d5b87fdfa0b8939d3e2a8314a15..59c5d19574e7b4feed138316e157e404aec9cd97 100644
 --- a/bifrost-store/src/analyzer/store/mod.rs
 +++ b/bifrost-store/src/analyzer/store/mod.rs
 @@ -4946,6 +4946,7 @@ impl AnalyzerStore {
@@ -26379,7 +26379,29 @@ index 67c8669cf9158d5b87fdfa0b8939d3e2a8314a15..d16cf6eeeed0bb0038dcc274ee51e816
                  source_occurrences: {
                      use brokk_bifrost_core::analyzer::rust_facts::RustImportSourceOccurrences;
                      use brokk_bifrost_core::analyzer::source_facts::SourceOccurrenceId;
-@@ -21557,8 +21569,28 @@ fn ruby_dispatch_mode_from_i64(value: i64) -> Result<RubyMethodDispatchMode> {
+@@ -13310,15 +13322,19 @@ pub fn prepare_parse_time_semantic_ir(
+             None => return Ok(None),
+         }
+     };
++    let defer_flows = std::env::var_os("BIFROST_DEFER_TRACE_PARTIAL_FLOWS")
++        .is_some_and(|value| value == "1");
+     let lowered = match artifact {
+-        Some(artifact) => {
++        Some(artifact) if !defer_flows => {
+             let _partial_flows = crate::profiling::scope("semantic_ir.partial_flows");
+             match parse_time_partial_flows(&artifact, prepared, cancellation) {
+                 Some(flows) => Some((artifact, flows)),
+                 None => return Ok(None),
+             }
+         }
+-        None => None,
++        // Missing heads are read as unavailable by the existing flow provider,
++        // which computes the requested procedure with its own verified context.
++        _ => None,
+     };
+     let _encode = crate::profiling::scope("semantic_ir.encode");
+     let rows = PreparedSemanticIr::prepare(
+@@ -21557,8 +21573,28 @@ fn ruby_dispatch_mode_from_i64(value: i64) -> Result<RubyMethodDispatchMode> {
  
  
  
@@ -27766,3 +27788,15 @@ index c693a835a1257adb3e9befdf953589124c853448..6a44ed05d5413632cd902663408e1ad1
          rows.type_frontiers
              .iter()
              .map(|row| (blob_id, row.slot, row.role, row.identity_reference)),
+diff --git a/bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs b/bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs
+index 2c75f4a2203b172a646743bb1627aeab46464710..a01b8617d2f8184838bd21e2ee2ebda45b213a6d 100644
+--- a/bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs
++++ b/bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs
+@@ -1493,6 +1493,7 @@ fn compute_partial_flows_filtered_impl<F: ObservationFilter, const RETAIN_ALL: b
+         snapshot.procedure() == procedure,
+         "a value-flow snapshot is computed for the procedure it describes"
+     );
++    brokk_bifrost_core::profiling::note("semantic_ir.partial_flow_solve");
+     let semantics = procedure.semantics();
+     // A use-site field spelling is a canonical member only when its field
+     // identity gap has been discharged. Otherwise even different anchors

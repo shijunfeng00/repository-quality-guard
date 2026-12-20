@@ -48,10 +48,12 @@
     "bifrost-store/src/analyzer/store/resolution_operation/python_demand/module_registry.rs": "90b127972a0edf0861a5268703602f5dd4113fed621d7b59d33741995435337a",
     "bifrost-store/src/analyzer/store/resolution_operation/python_models.rs": "2998e74bc10b38accbfa6799548427db8e9bbb5578dafb7e75899dc67fb1a56d",
     "bifrost-store/src/analyzer/store/resolution_operation/python_reverse.rs": "c39b048dacf0858495227c227eb39dbfa358fcbcf360b87bf9808c55a69bb376",
-    "bifrost-store/src/analyzer/store/resolution_operation/services.rs": "2e3c752ae546667918fe5f6d219173d161ab84d33a2d61bca4ee966f266fe8b2"
+    "bifrost-store/src/analyzer/store/resolution_operation/services.rs": "2e3c752ae546667918fe5f6d219173d161ab84d33a2d61bca4ee966f266fe8b2",
+    "bifrost-store/src/analyzer/store/mod.rs": "5167ac51e1522481e47e3c4391d2de16a2b8b57d0cbc16d44cd8ba5c8696d3c3",
+    "bifrost-semantic/src/analyzer/semantic/partial_flow/fixpoint.rs": "c321a7fe2b29c054a0e7771c75d7fb32684f9888d4d95cefe737b7755b7acae8"
   },
-  "source_tree": "2979468da770473323c044a6837cb1326f3377b9",
-  "restored_tree": "1306f0c2e93e867b0d428f14d98288955d442cab",
+  "source_tree": "1e18ec61b19482f49aafc4d105aa3c978a518953",
+  "restored_tree": "ce2fc19f9f20e70cd7d3c0b3b4f26b563f90f3a9",
   "recipe": {
     "Cargo.toml": "4d0146fc9318c5513eec08d1b029cba95ff737340cdbd64331559c57b2bab623",
     "bifrost-analysis/Cargo.toml": "652a9afe551f8aaa65eeb98b9e7f7063136e950b60f55520b136dca462958025",
@@ -82,11 +84,11 @@
     "bifrost-semantic/Cargo.toml": "55b37424515cd40ea2c11a01929b496b6e5c6e406c513d383657c1d3d940fe64",
     "bifrost-store/Cargo.toml": "de56318e491da27d30f7ee8346e476c8a689240a7c2d334ed1b51343e40b7d42",
     "bifrost-tools/Cargo.toml": "ca4756ffe9adc51fb8e2355384bb15a148e39d2c4daef5cf376f54154a445ef3",
-    "restore.py": "5f67677d1a2375118375ea09a77c71df702b46a9146df1a2f3ea99348cb0c1e9",
-    "rqg.patch": "8a545cad6b261aedcd43a6a06b70f916e829ce23a1494b6ad64e5dcbeaf6534e",
+    "restore.py": "fc81a897bd7684442b7b126e2baf0629a4fd362469bf6f178a1e81493e0c3226",
+    "rqg.patch": "1d869cb68406b27cfd3aecece21321851db274394ddee9250dcfc73eed912b00",
     "select.json": "a5cedb25fdb2551bef2ce8e182037ed0999239a4fb8d9e8ac241537b5caf9845",
     "workspace-hack/Cargo.toml": "60eb9f9f37008d8800c2a47939ce0d9792a902f4b9a2d511a217ab6982a27d84",
     "workspace-hack/build.rs": "13f6c3ba6785b4fee0cf3bd6cdd57b9b4875475589613609b4b9c5e3d7838b26"
   },
-  "restored_sha256": "88b4ed5c53d5064e78293efa857912c04afe5f1d283a9922192fe990b17e89c6"
+  "restored_sha256": "c33d0c2dbfca74b3b314e86b346ca56951657b95dec3746ca06409f53bceafe2"
 }

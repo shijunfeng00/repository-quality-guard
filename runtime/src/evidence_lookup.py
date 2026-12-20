@@ -760,6 +760,7 @@ def graph_session(
     *,
     cache_root: Path | None = None,
     catalog_only: bool = False,
+    trace_only: bool = False,
 ) -> Iterator[None]:
     """为固定仓库快照持有一个 JSONL Graph 进程。
 
@@ -768,6 +769,7 @@ def graph_session(
         timeout_seconds: 每条 JSONL 回应的最大等待时间；``None`` 不设回应时限。
         cache_root: 可选的原生解析缓存目录，私有审计镜像使用独立绑定。
         catalog_only: 仅为 API 目录提取声明，审计镜像始终使用完整工作区。
+        trace_only: 普通调用图延后本地 Partial Flow 求解，保留全仓调用索引。
 
     Yields:
         None。上下文内的 ``query_graph`` 复用当前进程，并拒绝会话期间变化的源码快照。
@@ -779,7 +781,11 @@ def graph_session(
     image = CURRENT_IMAGE.get()
     if image is None or image.root != root:
         with _graph_process(
-            root, timeout_seconds, cache_root=cache_root, catalog_only=catalog_only
+            root,
+            timeout_seconds,
+            cache_root=cache_root,
+            catalog_only=catalog_only,
+            trace_only=trace_only,
         ) as session:
             with _use_session(session):
                 yield
@@ -809,6 +815,7 @@ def _graph_environment(root: Path, cache_root: Path | None = None) -> dict[str, 
     """Use one external native cache unless a caller explicitly selects one."""
     env = dict(os.environ)
     env.pop("RQG_CATALOG_SYNTAX", None)
+    env.pop("BIFROST_DEFER_TRACE_PARTIAL_FLOWS", None)
     if cache_root is not None:
         env["BIFROST_CACHE_ROOT"] = str(cache_root)
         if "BIFROST_CACHE_DIR" in env:
@@ -829,6 +836,7 @@ def _graph_process(
     *,
     cache_root: Path | None = None,
     catalog_only: bool = False,
+    trace_only: bool = False,
 ):
     """Own one JSONL child and terminate it before releasing the session pipes."""
     executable = get_graph_cli_executable()
@@ -836,6 +844,13 @@ def _graph_process(
     env = _graph_environment(cache_owner, cache_root)
     if catalog_only and binding is None:
         env["RQG_CATALOG_SYNTAX"] = "1"
+    if trace_only and not catalog_only and binding is None:
+        env["BIFROST_DEFER_TRACE_PARTIAL_FLOWS"] = "1"
+        # Deferred publications contain IR but may lack flow heads. Keep them
+        # separate from eager audit/value-flow caches and their coverage state.
+        for key in ("BIFROST_CACHE_DIR", "BIFROST_CACHE_ROOT"):
+            if env.get(key):
+                env[key] = str(Path(env[key]) / "rqg-trace-deferred-v1")
     stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
     if binding:
         env["RQG_PRIVATE_AUDIT_IMAGE"] = binding
@@ -2122,7 +2137,7 @@ def _trace_session(root):
         except (OSError, RuntimeError):
             return None
 
-    with graph_session(root):
+    with graph_session(root, trace_only=True):
         if (
             _ACTIVE_GRAPH_SESSION.get() is None
             or CURRENT_IMAGE.get() is not None

@@ -3606,17 +3606,68 @@ index 80f9070d0eae9e4edde2becc7b5da04ff4797983..7b1a7f930d03b845c5eff16bfd2fc99d
  static RUBY_USAGE_STRATEGY: RubyUsageGraphStrategy = RubyUsageGraphStrategy::new();
  
 diff --git a/bifrost-rust-analysis/src/analyzer/rust/semantic.rs b/bifrost-rust-analysis/src/analyzer/rust/semantic.rs
-index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b9f1eba51 100644
+index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..a90446e6e59afc57c1676bba975be2efc361f549 100644
 --- a/bifrost-rust-analysis/src/analyzer/rust/semantic.rs
 +++ b/bifrost-rust-analysis/src/analyzer/rust/semantic.rs
-@@ -16263,65 +16263,175 @@ fn required_field<'tree>(node: Node<'tree>, field: &str) -> Result<Node<'tree>,
+@@ -1636,7 +1636,7 @@ use brokk_bifrost_core::hash::HashSet;
+ // #10269: a pattern name under a glob import is Unknown, and a braced-struct name
+ // binds; one above master's v97 at the last master merge.
+ // Batch merge of two v98 sides (#9766 and #10269): max of both sides + 1 gives v99.
+-const ADAPTER_VERSION: &[u8] = b"rust-value-semantics-v99";
++const ADAPTER_VERSION: &[u8] = b"rust-value-semantics-v99-rqg-short-circuit-sources";
+ const RUST_REPEAT_ARRAY_ELEMENT_CAP: u128 = 1024;
+ /// Bound on the reference levels peeled from a method receiver while
+ /// recovering the written type the call auto-derefs through. Real receiver
+@@ -8528,7 +8528,7 @@ impl<'tree, 'targets> LoweringContext<'tree, 'targets> {
+                 // boolean this expression produces derives from whichever
+                 // operands were evaluated to reach it.
+                 let result = self.expression_value(builder, node, expression_value_kind(node))?;
+-                let operands = runtime_expression_children(node)
++                let operands = short_circuit_value_sources(node)?
+                     .into_iter()
+                     .map(|child| {
+                         self.expression_value(builder, child, expression_value_kind(child))
+@@ -16033,6 +16033,31 @@ fn rust_transparent_value_leaf(mut node: Node<'_>) -> Option<Node<'_>> {
+     }
+ }
+
++/// Mirror the control-only arms of `condition`. Those wrappers schedule
++/// branches, not expressions, so only evaluated leaves have source ValueIds.
++/// This walk allocates no CFG points and never schedules a second evaluation.
++fn short_circuit_value_sources(root: Node<'_>) -> Result<Vec<Node<'_>>, RustLoweringError> {
++    let mut pending = vec![root];
++    let mut sources = Vec::new();
++    while let Some(current) = pending.pop() {
++        let node = unwrap_attributes(current);
++        match node.kind() {
++            "binary_expression" if rust_boolean_operator(node).is_some() => {
++                pending.push(required_field(node, "right")?);
++                pending.push(required_field(node, "left")?);
++            }
++            "parenthesized_expression" => {
++                pending.push(first_named_child(node).ok_or_else(|| missing_field(node, "value"))?);
++            }
++            "unary_expression" if node.child(0).is_some_and(|op| op.kind() == "!") => {
++                pending.push(node.named_child(0).ok_or_else(|| missing_field(node, "operand"))?);
++            }
++            _ => sources.push(node),
++        }
++    }
++    Ok(sources)
++}
++
+ fn rust_boolean_operator(node: Node<'_>) -> Option<&'static str> {
+     brokk_bifrost_core::analyzer::structural::adapter_helpers::short_circuit_operator(node)
+ }
+@@ -16263,65 +16288,175 @@ fn required_field<'tree>(node: Node<'tree>, field: &str) -> Result<Node<'tree>,
+
  
- 
- 
+
 -    use brokk_bifrost_core::analyzer::prepared_syntax::PreparedSyntaxSource;
 -
 -    use brokk_bifrost_core::text_utils::compute_line_starts;
--
++use brokk_bifrost_semantic::analyzer::semantic::{CallControlDisposition, CallControlKind};
+
 -    fn lower_fixture(source: &str) -> Vec<ProcedureSemanticsParts> {
 -        let mut parser = tree_sitter::Parser::new();
 -        parser
@@ -3650,8 +3701,6 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 -            panic!("fixture lowering must complete");
 -        };
 -        value
-+use brokk_bifrost_semantic::analyzer::semantic::{CallControlDisposition, CallControlKind};
-+
 +/// The literal a `match_pattern` claim must consume: `Some(Some(literal))` for
 +/// a literal pattern (`negative_literal` included), `Some(None)` for `_`, and
 +/// `None` for any other pattern. The grammar gives a `match_pattern` exactly
@@ -3676,7 +3725,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 +            .then_some(None),
      }
 +}
- 
+
 +// Primitive annotations are the only written conversion wrappers admitted
 +// here. The lowering additionally requires a successful ownership transfer;
 +// a syntactically eligible annotation alone never proves a conversion.
@@ -3725,7 +3774,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
      }
 +    true
 +}
- 
+
 +// This accounts only for written syntax. Value flow, pointer semantics and
 +// owned cleanup remain independently responsible for their coverage gaps.
 +fn rust_parameter_syntax(node: Node<'_>) -> bool {
@@ -3757,7 +3806,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 +            .child_by_field_name("type")
 +            .is_some_and(rust_parameter_type_syntax)
 +}
- 
+
 +fn rust_parameter_type_syntax(ty: Node<'_>) -> bool {
 +    if !is_compile_time_syntax(ty.kind()) {
 +        return false;
@@ -3766,7 +3815,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 +    while let Some(node) = stack.pop() {
 +        if node.is_missing() || node.is_error() {
 +            return false;
-+        }
+         }
 +        if node.kind() == "array_type"
 +            && node
 +                .child_by_field_name("length")
@@ -3789,7 +3838,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 +            )
 +        {
 +            return false;
-         }
++        }
 +        // Raw pointers retain their explicit value-lowering incompleteness.
 +        if node.kind() == "pointer_type" {
 +            return false;
@@ -3799,7 +3848,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
      }
 +    true
 +}
- 
+
 +/// A callee path of plain segments (`m::f`, `crate::m::f`, `self::f`,
 +/// `super::f`): no generic arguments, no qualified `<T as Trait>` segment and
 +/// no macro metavariable.
@@ -3827,7 +3876,7 @@ index 18b0006b33e3873d47a3a434b6ac01b5ea6c8f2e..2a6bde5f03cfe417a8bf356ae89f4b1b
 +        }
      }
 +}
- 
+
  /// Whether `node` is a segment of a plain qualified callee path.
  fn rust_in_plain_scoped_callee(node: Node<'_>) -> bool {
 diff --git a/bifrost-rust/src/declarations.rs b/bifrost-rust/src/declarations.rs

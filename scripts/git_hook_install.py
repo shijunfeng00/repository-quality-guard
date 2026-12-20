@@ -27,32 +27,60 @@ if ! git diff --quiet -- || ! git diff --cached --quiet --; then
 fi
 
 zero=0000000000000000000000000000000000000000
+verified_ignore_diff_sha=
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
   [ "$local_sha" != "$zero" ] || continue
-  if [ "$local_sha" != "$head_sha" ]; then
-    echo "pre-push: 当前托管 hook 只验证 HEAD；$local_ref 不是 HEAD，拒绝 push" >&2
-    exit 1
-  fi
+  verify_sha=$local_sha
+  case "$local_ref" in
+    refs/tags/*)
+      tag_ref_sha=$(git rev-parse --verify "$local_ref" 2>/dev/null) || {{
+        echo "pre-push: 无法解析本地 tag $local_ref，拒绝 push" >&2
+        exit 1
+      }}
+      if [ "$tag_ref_sha" != "$local_sha" ]; then
+        echo "pre-push: tag 输入 SHA 与本地 ref 不匹配（$local_ref），拒绝 push" >&2
+        exit 1
+      fi
+      verify_sha=$(git rev-parse --verify "$local_sha^{{commit}}" 2>/dev/null) || {{
+        echo "pre-push: $local_ref 未指向 commit，拒绝 push" >&2
+        exit 1
+      }}
+      if [ "$verify_sha" != "$head_sha" ]; then
+        echo "pre-push: $local_ref 指向的 commit 不是 HEAD，拒绝 push" >&2
+        exit 1
+      fi
+      ;;
+    *)
+      if [ "$local_sha" != "$head_sha" ]; then
+        echo "pre-push: 当前托管 hook 只验证 HEAD；$local_ref 不是 HEAD，拒绝 push" >&2
+        exit 1
+      fi
+      ;;
+  esac
 
   if [ "$remote_sha" != "$zero" ]; then
-    base=$(git merge-base "$local_sha" "$remote_sha" 2>/dev/null)
+    base=$(git merge-base "$verify_sha" "$remote_sha" 2>/dev/null)
   elif git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
-    base=$(git merge-base "$local_sha" refs/remotes/origin/main 2>/dev/null)
+    base=$(git merge-base "$verify_sha" refs/remotes/origin/main 2>/dev/null)
   else
-    base=$(git rev-list --max-parents=0 "$local_sha" | head -n 1)
+    base=$(git rev-list --max-parents=0 "$verify_sha" | head -n 1)
   fi
   if [ -z "$base" ]; then
     echo "pre-push: 无法确定质量审计 diff-base，拒绝 push: $local_ref -> $remote_ref" >&2
     exit 1
   fi
 
-  python "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$local_sha" "$remote_sha" || exit 1
+  python "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$verify_sha" "$remote_sha" || exit 1
 
   if [ "$RQG_PREPUSH_AUDIT_MODE" = "ignore-diff" ]; then
     if ! grep -Fxq 'audit_mode: ignore-diff # 忽略diff模式' "$repo_root/代码质量审计报告.md"; then
       echo "pre-push: 已请求 ignore-diff，但报告不是同一审计模式，拒绝 push" >&2
       exit 1
+    fi
+    if [ "$verified_ignore_diff_sha" = "$verify_sha" ]; then
+      echo "pre-push: 同一 HEAD 的 ignore-diff Verify 已放行，跳过重复扫描" >&2
+      continue
     fi
     echo "pre-push: 显式迁移授权，执行完整 QG verify --mode ignore-diff" >&2
     python "$qg" verify "$repo_root" --mode ignore-diff
@@ -75,6 +103,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       exit "$qg_status"
       ;;
   esac
+  if [ "$RQG_PREPUSH_AUDIT_MODE" = "ignore-diff" ]; then
+    verified_ignore_diff_sha=$verify_sha
+  fi
 done
 """
 

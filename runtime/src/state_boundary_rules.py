@@ -153,11 +153,26 @@ def _scope_bindings(
         # and comprehension bodies, cannot contain either declaration.
         if isinstance(node, ast.Global):
             global_names.update(node.names)
-        elif isinstance(node, ast.Nonlocal):
+            return
+        if isinstance(node, ast.Nonlocal):
             nonlocal_names.update(node.names)
-        elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While,
-                               ast.With, ast.AsyncWith, ast.Try, ast.TryStar,
-                               ast.ExceptHandler, ast.Match, ast.match_case)):
+            return
+        if isinstance(
+            node,
+            (
+                ast.If,
+                ast.For,
+                ast.AsyncFor,
+                ast.While,
+                ast.With,
+                ast.AsyncWith,
+                ast.Try,
+                ast.TryStar,
+                ast.ExceptHandler,
+                ast.Match,
+                ast.match_case,
+            ),
+        ):
             for child in ast.iter_child_nodes(node):
                 if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
                     scan_declarations(child)
@@ -264,11 +279,32 @@ def _scope_bindings(
             if isinstance(node.ctx, ast.Store):
                 bind(node.id)
             return
-        if isinstance(node, (ast.Constant, ast.expr_context, ast.operator,
-                             ast.boolop, ast.cmpop, ast.unaryop)):
+        if isinstance(
+            node,
+            (
+                ast.Constant,
+                ast.expr_context,
+                ast.operator,
+                ast.boolop,
+                ast.cmpop,
+                ast.unaryop,
+            ),
+        ):
             return
-        if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try,
-                             ast.TryStar, ast.Match, ast.With, ast.AsyncWith)):
+        if isinstance(
+            node,
+            (
+                ast.If,
+                ast.For,
+                ast.AsyncFor,
+                ast.While,
+                ast.Try,
+                ast.TryStar,
+                ast.Match,
+                ast.With,
+                ast.AsyncWith,
+            ),
+        ):
             # 条件路径中的唯一赋值也可能未执行，不能据此证明全局唯一别名。
             conditional_depth += 1
             for child in ast.iter_child_nodes(node):

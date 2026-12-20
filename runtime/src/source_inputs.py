@@ -275,7 +275,9 @@ def _exclude_pattern(patterns: tuple[str, ...]) -> re.Pattern[str]:
 
 def _excluded(path: str, config: GuardConfig) -> bool:
     """Match a path without caching its result across policy changes."""
-    return bool(config.exclude and _exclude_pattern(tuple(config.exclude)).match(normcase(path)))
+    return bool(
+        config.exclude and _exclude_pattern(tuple(config.exclude)).match(normcase(path))
+    )
 
 
 def unsupported_source_language(path: str, config: GuardConfig) -> str:

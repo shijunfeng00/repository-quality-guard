@@ -35,6 +35,10 @@ brokk-bifrost-rust-analysis = { path = "crates/bifrost-rust-analysis", version =
 [profile.dev]
 debug = "line-tables-only"
 
+# Keep Graph debuggable; the native SQLite writer handles millions of rows on cold builds.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+
 [profile.release]
 lto = "fat"
 strip = "symbols"

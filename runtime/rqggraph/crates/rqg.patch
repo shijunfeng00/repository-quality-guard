@@ -27514,3 +27514,206 @@ index 0000000000000000000000000000000000000000..0577b3b06592876a13e41c9db5f2a6ee
 +                 source_occurrences: {
 +                     use brokk_bifrost_core::analyzer::rust_facts::RustImportSourceOccurrences;
 +                     use brokk_bifrost_core::analyzer::source_facts::SourceOccurrenceId;
+diff --git a/bifrost-python/src/regex.rs b/bifrost-python/src/regex.rs
+index 7d7f64a039595880fdeac1af370ceef97564c98a..fb1e8a49ddc372511abc8597e9f2178c631b71f7 100644
+--- a/bifrost-python/src/regex.rs
++++ b/bifrost-python/src/regex.rs
+@@ -70,9 +70,9 @@ pub(crate) fn module_assigned_facts(root: Node<'_>, source: &str) -> Vec<Embedde
+     let mut calls = Vec::new();
+     let mut pending = vec![root];
+     while let Some(node) = pending.pop() {
+-        if module_level_statement(node)
+-            .is_some_and(|statement| statement.kind() == "expression_statement")
+-            && node.kind() == "assignment"
++        if node.kind() == "assignment"
++            && module_level_statement(node)
++                .is_some_and(|statement| statement.kind() == "expression_statement")
+             && let (Some(left), Some(right)) = (
+                 node.child_by_field_name("left"),
+                 node.child_by_field_name("right"),
+diff --git a/bifrost-store/src/analyzer/store/resolution.rs b/bifrost-store/src/analyzer/store/resolution.rs
+index c693a835a1257adb3e9befdf953589124c853448..6a44ed05d5413632cd902663408e1ad1b7833bb0 100644
+--- a/bifrost-store/src/analyzer/store/resolution.rs
++++ b/bifrost-store/src/analyzer/store/resolution.rs
+@@ -1914,26 +1914,13 @@ fn insert_row_families(
+         }
+         shared_ids.push(interner.intern(tx, digest)?);
+     }
+-    if !insert_json_rows(
++    if !insert_resolution_rows(
+         tx,
+         "INSERT INTO resolution_sites(
+            blob_id, site, role, namespace, site_kind, start_byte, end_byte,
+            unqualified, owner, receiver_origin, go_spelling_namespace, go_definition_namespaces, go_package_qualifier, prefix
+-         ) SELECT json_extract(value, '$[0]'),
+-                json_extract(value, '$[1]'),
+-                json_extract(value, '$[2]'),
+-                json_extract(value, '$[3]'),
+-                json_extract(value, '$[4]'),
+-                json_extract(value, '$[5]'),
+-                json_extract(value, '$[6]'),
+-                json_extract(value, '$[7]'),
+-                json_extract(value, '$[8]'),
+-                json_extract(value, '$[9]'),
+-                json_extract(value, '$[10]'),
+-                json_extract(value, '$[11]'),
+-                json_extract(value, '$[12]'),
+-                json_extract(value, '$[13]')
+-         FROM json_each(?1)",
++         ) VALUES",
++        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         bundle.site_rows.iter().map(|row| (
+             blob_id,
+             row.site,
+@@ -1957,29 +1944,15 @@ fn insert_row_families(
+     let shared_id = |slot: Option<u32>| {
+         slot.map(|slot| shared_ids[usize::try_from(slot).expect("a slot fits usize")])
+     };
+-    if !insert_json_rows(
++    if !insert_resolution_rows(
+         tx,
+         "INSERT INTO resolution_paths(
+            blob_id, path, start_node, start_lead_local, start_lead_identity,
+            start_lead_scoped, end_node, end_lead_local, end_lead_identity,
+            end_lead_scoped, root_terminal, body, end_fixed_key, end_open_tail,
+            activation_ordinal
+-         ) SELECT json_extract(value, '$[0]'),
+-                json_extract(value, '$[1]'),
+-                json_extract(value, '$[2]'),
+-                json_extract(value, '$[3]'),
+-                json_extract(value, '$[4]'),
+-                json_extract(value, '$[5]'),
+-                json_extract(value, '$[6]'),
+-                json_extract(value, '$[7]'),
+-                json_extract(value, '$[8]'),
+-                json_extract(value, '$[9]'),
+-                json_extract(value, '$[10]'),
+-                jsonb(json_extract(value, '$[11]')),
+-                json_extract(value, '$[12]'),
+-                json_extract(value, '$[13]'),
+-                json_extract(value, '$[14]')
+-         FROM json_each(?1)",
++         ) VALUES",
++        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, jsonb(?), ?, ?, ?)",
+         bundle.path_rows.rows.iter().map(|row| {
+             let root = row.root_endpoint.as_ref().map(|endpoint| {
+                 let mut key = resolution_rows::RootKeyBuilder::default();
+@@ -2023,48 +1996,29 @@ fn insert_row_families(
+     Ok(true)
+ }
+
+-/// Transport one table's rows in insertion order, bounded by SQLite's actual
+-/// connection length limit. Measure encoded bytes, rather than guessing a row
+-/// count: path bodies and spellings have variable lengths. The one parameter
+-/// does not grow the bound-variable count. Nothing survives this publication.
+-fn insert_json_rows<R: serde::Serialize>(
++/// Stream prepared scalars in order through the shared 64/8/1-row writer.
++/// Keep path bodies bounded to one batch and preserve SQL NULL and JSONB types.
++fn insert_resolution_rows<R: super::row_batch::RowBindings>(
+     tx: &Transaction<'_>,
+-    sql: &str,
+-    rows: impl Iterator<Item = R>,
++    prefix: &str,
++    row_sql: &str,
++    mut rows: impl Iterator<Item = R>,
+     cancellation: &CancellationToken,
+ ) -> Result<bool> {
+-    if cancellation.is_cancelled() {
+-        return Ok(false);
+-    }
+-    let limit = usize::try_from(tx.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)?)
+-        .expect("SQLite's length limit is nonnegative");
+-    let mut statement = tx.prepare_cached(sql)?;
+-    let mut batch = String::from("[");
+-    for row in rows {
+-        let row = serde_json::to_string(&row).expect("publication values serialize as JSON");
+-        // Include the separating comma and closing bracket in the measurement.
+-        if batch.len() > 1 && batch.len() + row.len() + 2 > limit {
+-            if cancellation.is_cancelled() {
+-                return Ok(false);
+-            }
+-            batch.push(']');
+-            statement.execute([&batch])?;
+-            batch.clear();
+-            batch.push('[');
++    let mut batch = Vec::with_capacity(64);
++    loop {
++        if cancellation.is_cancelled() {
++            return Ok(false);
+         }
+-        if batch.len() > 1 {
+-            batch.push(',');
++        batch.extend(rows.by_ref().take(64));
++        if batch.is_empty() {
++            return Ok(true);
+         }
+-        batch.push_str(&row);
+-    }
+-    if cancellation.is_cancelled() {
+-        return Ok(false);
+-    }
+-    if batch.len() > 1 {
+-        batch.push(']');
+-        statement.execute([&batch])?;
++        if !super::row_batch::insert_typed_rows(tx, prefix, row_sql, &batch, cancellation)? {
++            return Ok(false);
++        }
++        batch.clear();
+     }
+-    Ok(true)
+ }
+
+ /// Write the blob's `resolution_gaps` and `resolution_gap_reasons` rows
+@@ -2092,13 +2046,10 @@ fn insert_gap_rows(
+         }
+         lookup_ids.push(interner.intern(tx, digest)?);
+     }
+-    if !insert_json_rows(
++    if !insert_resolution_rows(
+         tx,
+-        "INSERT INTO resolution_gap_reasons(blob_id, reason, site, origin) SELECT json_extract(value, '$[0]'),
+-                json_extract(value, '$[1]'),
+-                json_extract(value, '$[2]'),
+-                json_extract(value, '$[3]')
+-         FROM json_each(?1)",
++        "INSERT INTO resolution_gap_reasons(blob_id, reason, site, origin) VALUES",
++        "(?, ?, ?, ?)",
+         bundle
+             .gap_rows
+             .reasons
+@@ -2108,15 +2059,10 @@ fn insert_gap_rows(
+     )? {
+         return Ok(false);
+     }
+-    if !insert_json_rows(
++    if !insert_resolution_rows(
+         tx,
+-        "INSERT INTO resolution_gaps(blob_id, covers, subject, lookup, gap, reason) SELECT json_extract(value, '$[0]'),
+-                json_extract(value, '$[1]'),
+-                json_extract(value, '$[2]'),
+-                json_extract(value, '$[3]'),
+-                json_extract(value, '$[4]'),
+-                json_extract(value, '$[5]')
+-         FROM json_each(?1)",
++        "INSERT INTO resolution_gaps(blob_id, covers, subject, lookup, gap, reason) VALUES",
++        "(?, ?, ?, ?, ?, ?)",
+         bundle.gap_rows.rows.iter().map(|row| {
+             (
+                 blob_id,
+@@ -2169,13 +2115,10 @@ fn insert_typed_fact_rows(
+         tokens.as_ref().map(|tokens| body(tokens))
+     };
+
+-    if !insert_json_rows(
++    if !insert_resolution_rows(
+         tx,
+-        "INSERT INTO resolution_type_frontiers(blob_id, slot, role, identity_reference) SELECT json_extract(value, '$[0]'),
+-                json_extract(value, '$[1]'),
+-                json_extract(value, '$[2]'),
+-                json_extract(value, '$[3]')
+-         FROM json_each(?1)",
++        "INSERT INTO resolution_type_frontiers(blob_id, slot, role, identity_reference) VALUES",
++        "(?, ?, ?, ?)",
+         rows.type_frontiers
+             .iter()
+             .map(|row| (blob_id, row.slot, row.role, row.identity_reference)),

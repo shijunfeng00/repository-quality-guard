@@ -34,10 +34,12 @@
     "bifrost-python-analysis/src/analyzer/python/selected_reverse/written_calls.rs": "48b73f260f382d48a50bf43b72acdfc77985b380217257eed8308bc5346c3334",
     "bifrost-python-analysis/src/analyzer/python/semantic.rs": "89c2ad6d1449af1e6edf52fdbbaa7a0422aed6ba2a13e225f3d6134492e4c8a3",
     "bifrost-python-analysis/src/analyzer/usages/get_definition/python.rs": "cc55498434db31de21fbc02f9b57938c5f619319697399dc3a9575e21a416caf",
+    "bifrost-python/src/regex.rs": "3348a2fee3ddbcc83f52935054766270f06acfe21c1ae52655c1e56d86dc11e3",
     "bifrost-semantic/src/analyzer/semantic/icfg.rs": "bb10963f9245823d3cb283fbc1f8c66d5cfb9a5126a6152bae04e00597ea6227",
     "bifrost-semantic/src/analyzer/semantic/oracle/call.rs": "0a687088911c759ed0085f607fdc5872399e362c67e7709a987e0e2564e586b7",
     "bifrost-semantic/src/analyzer/semantic_model/catalog/mod.rs": "0afaa62ac1ef8f3bbdc474fc04320fbf93c6216b3693d63992298373e17a9e2b",
     "bifrost-store/src/analyzer/store/active_models.rs": "bb2b7e9f7acb548e188e5d54711446536c22350502ac3c34bb3231547a448980",
+    "bifrost-store/src/analyzer/store/resolution.rs": "b5035f00d94f2f7cc99dde5d8889efc2ec8dae5d144566af249d11399a68fba6",
     "bifrost-store/src/analyzer/store/resolution_operation.rs": "0ba97cc46c0ff986009e431e058ea94cbcc600771b6155e7d281be146c54cb85",
     "bifrost-store/src/analyzer/store/resolution_operation/demand.rs": "e0661d12b1abbf16301b9b77cfa01efdf2ec249a00eb0c6ca98fab923130ab17",
     "bifrost-store/src/analyzer/store/resolution_operation/python_demand.rs": "f4fc09bff27e96e13f6909ecd3ccd2b337338d8c8629baf21fd48b5e7b4fac83",
@@ -48,7 +50,7 @@
     "bifrost-store/src/analyzer/store/resolution_operation/services.rs": "2e3c752ae546667918fe5f6d219173d161ab84d33a2d61bca4ee966f266fe8b2"
   },
   "source_tree": "6f0106658f60230a7f445ff8470fdb8f1e85e57a",
-  "restored_tree": "8c54a854e041e594b3015ebe8c1ce05785618a84",
+  "restored_tree": "14f0d685aa3e8a0d6ec914a593bc07a0e172363b",
   "recipe": {
     "Cargo.toml": "4d0146fc9318c5513eec08d1b029cba95ff737340cdbd64331559c57b2bab623",
     "bifrost-analysis/Cargo.toml": "652a9afe551f8aaa65eeb98b9e7f7063136e950b60f55520b136dca462958025",
@@ -79,11 +81,11 @@
     "bifrost-semantic/Cargo.toml": "55b37424515cd40ea2c11a01929b496b6e5c6e406c513d383657c1d3d940fe64",
     "bifrost-store/Cargo.toml": "de56318e491da27d30f7ee8346e476c8a689240a7c2d334ed1b51343e40b7d42",
     "bifrost-tools/Cargo.toml": "ca4756ffe9adc51fb8e2355384bb15a148e39d2c4daef5cf376f54154a445ef3",
-    "restore.py": "569bec14960be2582224a14690b186ac0f9020bc50e3941792cc8963c9397b26",
-    "rqg.patch": "f2e2256b29bdf18f401f3c0a1e30c7853346891f6b61e8185036d1064e83281d",
+    "restore.py": "0dba1980fdcfa82640472aaf17843792f2ba93298feb88b4c3d10a897572f3ff",
+    "rqg.patch": "2b02a7721e8cda7ebdc252b64104ba2d83e77c41ee1c98d8f69cd5a995b1943f",
     "select.json": "a5cedb25fdb2551bef2ce8e182037ed0999239a4fb8d9e8ac241537b5caf9845",
     "workspace-hack/Cargo.toml": "60eb9f9f37008d8800c2a47939ce0d9792a902f4b9a2d511a217ab6982a27d84",
     "workspace-hack/build.rs": "13f6c3ba6785b4fee0cf3bd6cdd57b9b4875475589613609b4b9c5e3d7838b26"
   },
-  "restored_sha256": "7f8e15a976d3fdf5ebab68d3656029692011f6e92166d4d255056d0dbccaa36c"
+  "restored_sha256": "75ae01455050469be43ba926bf919c6d87097713d2590d1d3014ee895218558e"
 }

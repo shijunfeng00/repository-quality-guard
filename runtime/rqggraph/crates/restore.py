@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/BrokkAi/bifrost.git"
 COMMIT = "75e40e74aae46ba90cc675dd95ee46f57ffab727"
 TREE = "8f807b01a5fb3109bec95f07721b45073c18300b"
-EXPECTED = "8c54a854e041e594b3015ebe8c1ce05785618a84"
+EXPECTED = "14f0d685aa3e8a0d6ec914a593bc07a0e172363b"
 
 
 def git(root, *args, data=None):

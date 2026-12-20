@@ -149,28 +149,18 @@ def _scope_bindings(
     conditional_depth = 0
 
     def scan_declarations(node: ast.AST) -> None:
-        if isinstance(
-            node,
-            (
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-                ast.Lambda,
-                ast.ListComp,
-                ast.SetComp,
-                ast.DictComp,
-                ast.GeneratorExp,
-            ),
-        ):
-            return
+        # Global and nonlocal are statements. Expressions, including defaults
+        # and comprehension bodies, cannot contain either declaration.
         if isinstance(node, ast.Global):
             global_names.update(node.names)
-            return
-        if isinstance(node, ast.Nonlocal):
+        elif isinstance(node, ast.Nonlocal):
             nonlocal_names.update(node.names)
-            return
-        for child in ast.iter_child_nodes(node):
-            scan_declarations(child)
+        elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While,
+                               ast.With, ast.AsyncWith, ast.Try, ast.TryStar,
+                               ast.ExceptHandler, ast.Match, ast.match_case)):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+                    scan_declarations(child)
 
     if isinstance(
         scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -270,6 +260,13 @@ def _scope_bindings(
 
     def visit(node: ast.AST) -> None:
         nonlocal has_star_import, conditional_depth
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store):
+                bind(node.id)
+            return
+        if isinstance(node, (ast.Constant, ast.expr_context, ast.operator,
+                             ast.boolop, ast.cmpop, ast.unaryop)):
+            return
         if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try,
                              ast.TryStar, ast.Match, ast.With, ast.AsyncWith)):
             # 条件路径中的唯一赋值也可能未执行，不能据此证明全局唯一别名。
@@ -330,9 +327,7 @@ def _scope_bindings(
             for target in node.targets:
                 bind_target(target)
             return
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            bind(node.id)
-        elif isinstance(node, ast.Import):
+        if isinstance(node, ast.Import):
             for alias in node.names:
                 bound_name = alias.asname or alias.name.split(".", 1)[0]
                 imported = alias.name if alias.asname else bound_name

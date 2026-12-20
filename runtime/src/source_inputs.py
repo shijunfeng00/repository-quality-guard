@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ast
 from dataclasses import asdict, dataclass, replace
-from fnmatch import fnmatch
+from fnmatch import fnmatch, translate
+from functools import lru_cache
 import hashlib
+from os.path import normcase
 from pathlib import Path
+import re
 
 from .config import GuardConfig, PROJECT_CONFIG_FILES, is_test_path, is_test_source_path
 from .git_utils import run_readonly_git_bytes
@@ -264,6 +267,17 @@ UNSUPPORTED_SOURCE_EXTENSIONS: dict[str, str] = {
 }
 
 
+@lru_cache(maxsize=32)
+def _exclude_pattern(patterns: tuple[str, ...]) -> re.Pattern[str]:
+    """Compile a policy once, preserving fnmatch's platform and end anchors."""
+    return re.compile("|".join(translate(normcase(item)) for item in patterns))
+
+
+def _excluded(path: str, config: GuardConfig) -> bool:
+    """Match a path without caching its result across policy changes."""
+    return bool(config.exclude and _exclude_pattern(tuple(config.exclude)).match(normcase(path)))
+
+
 def unsupported_source_language(path: str, config: GuardConfig) -> str:
     """Identify a source-language candidate with no active analysis provider.
 
@@ -277,9 +291,8 @@ def unsupported_source_language(path: str, config: GuardConfig) -> str:
     Returns:
         Candidate language when explicitly recognized but unsupported, else empty.
     """
-    if any(fnmatch(path, pattern) for pattern in config.exclude):
-        return ""
-    return UNSUPPORTED_SOURCE_EXTENSIONS.get(Path(path).suffix.lower(), "")
+    language = UNSUPPORTED_SOURCE_EXTENSIONS.get(Path(path).suffix.lower(), "")
+    return "" if language and _excluded(path, config) else language
 
 
 def source_language(path: str, config: GuardConfig) -> str:
@@ -292,14 +305,8 @@ def source_language(path: str, config: GuardConfig) -> str:
     Returns:
         Canonical language name, or an empty string when the path is not analyzed.
     """
-    if any(fnmatch(path, pattern) for pattern in config.exclude):
-        return ""
-    suffix = Path(path).suffix.lower()
-    return (
-        SUPPORTED_SOURCE_LANGUAGES[suffix]
-        if suffix in SUPPORTED_SOURCE_LANGUAGES
-        else ""
-    )
+    language = SUPPORTED_SOURCE_LANGUAGES.get(Path(path).suffix.lower(), "")
+    return "" if language and _excluded(path, config) else language
 
 
 def script_project_config(path: str, config: GuardConfig) -> bool:
@@ -317,7 +324,7 @@ def script_project_config(path: str, config: GuardConfig) -> bool:
         name.endswith(".json")
         and (name.startswith("tsconfig.") or name.startswith("jsconfig."))
     )
-    return is_config and not any(fnmatch(path, pattern) for pattern in config.exclude)
+    return is_config and not _excluded(path, config)
 
 
 def native_project_config(path: str, config: GuardConfig) -> bool:
@@ -350,7 +357,7 @@ def native_project_config(path: str, config: GuardConfig) -> bool:
             "Cargo.lock",
             "compile_commands.json",
         }
-    ) and not any(fnmatch(path, pattern) for pattern in config.exclude)
+    ) and not _excluded(path, config)
 
 
 def gitlink_source_inputs(

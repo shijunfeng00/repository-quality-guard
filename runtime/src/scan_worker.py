@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import cli
+from .rule_schedule import scan_workers
 from .process_lifecycle import install_isolated_parent_death_guard
 
 
@@ -151,9 +152,10 @@ def main(argv: list[str] | None = None) -> int:
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
     try:
-        _target, report, _interface = cli.scan_target(
-            _legacy_args(options), progress=advance
-        )
+        with scan_workers():
+            _target, report, _interface = cli.scan_target(
+                _legacy_args(options), progress=advance
+            )
         revision = (
             report.baseline.revision
             if report.baseline is not None

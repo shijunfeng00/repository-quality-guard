@@ -169,9 +169,53 @@ class RepositoryScanner:
         self.native_mapping_overrides: dict[str, set[tuple[str, int, str]]] = (
             defaultdict(set)
         )
+        self._prepared_imports = None
         self.native_mapping_local_imports: dict[str, set[tuple[str, str]]] = (
             defaultdict(set)
         )
+
+    def _select_files(self, selected_files):
+        """Apply the original discovery and focus policy to both scheduling and scanning."""
+        files = list(self.discover_python_files())
+        self.local_stdlib_names = frozenset(
+            name
+            for path in files
+            for name in path.relative_to(self.root).with_suffix("").parts
+            if name in sys.stdlib_module_names
+        )
+        if selected_files is not None:
+            normalized = {path.resolve() for path in selected_files}
+            files = [path for path in files if path.resolve() in normalized]
+        return files
+
+    def schedule_topology(self, selected_files, build):
+        """Overlap independent native imports and Python topology on a captured revision.
+
+        Args:
+            selected_files: Optional focus set for the production pass.
+            build: Topology computation reading the same snapshot without Graph requests.
+        Returns:
+            Complete topology, with the selected import receipts held until scan.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import copy_context
+
+        from .native_mapping_overrides import mapping_imports
+        from .rule_schedule import module_pool
+
+        files = self._select_files(selected_files)
+        paths = frozenset(path.relative_to(self.root).as_posix() for path in files)
+        if module_pool(self.config, self.analysis_snapshot, paths) is None:
+            return build()
+        # Only this branch owns the native image until the join. No concurrent
+        # reads from a JSONL session or concurrent mutation of its ExitStack.
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            imports = reader.submit(
+                copy_context().run, mapping_imports, self.analysis_snapshot, paths
+            )
+            topology = build()
+            self._prepared_imports = (paths, imports.result())
+        return topology
 
     def scan(self, selected_files: set[Path] | None = None) -> ScanReport:
         """
@@ -183,23 +227,26 @@ class RepositoryScanner:
         Returns:
             包含静态发现和 docstring 覆盖率的扫描报告。
         """
-        files = list(self.discover_python_files())
-        self.local_stdlib_names = frozenset(
-            name
-            for path in files
-            for name in path.relative_to(self.root).with_suffix("").parts
-            if name in sys.stdlib_module_names
-        )
-        if selected_files is not None:
-            normalized = {path.resolve() for path in selected_files}
-            files = [path for path in files if path.resolve() in normalized]
+        files = self._select_files(selected_files)
         native_notes = ()
         from .native_mapping_overrides import native_mapping_overrides
 
+        from .rule_schedule import module_pool
+        from .native_boolean_calls import submit_boolean_candidates
+
+        paths = frozenset(path.relative_to(self.root).as_posix() for path in files)
+        pool = module_pool(self.config, self.analysis_snapshot, paths)
+        pending = (
+            submit_boolean_candidates(pool, self.analysis_snapshot, paths)
+            if pool
+            else None
+        )
+        prepared, self._prepared_imports = self._prepared_imports, None
         overrides, local_imports = native_mapping_overrides(
             self.analysis_snapshot,
             self.topology,
-            frozenset(path.relative_to(self.root).as_posix() for path in files),
+            paths,
+            prepared[1] if prepared is not None and prepared[0] == paths else None,
         )
         self.native_mapping_overrides.clear()
         self.native_mapping_local_imports.clear()
@@ -298,7 +345,11 @@ class RepositoryScanner:
         native_boolean_cache = {}
         boolean_flow, boolean_notes = (
             parameter_flow_proofs(
-                self.analysis_snapshot, facts, self.config, native_boolean_cache
+                self.analysis_snapshot,
+                facts,
+                self.config,
+                native_boolean_cache,
+                pending,
             )
             if self.analysis_snapshot
             else ({}, ())
@@ -313,7 +364,7 @@ class RepositoryScanner:
 
         with native_inert_calls(self.analysis_snapshot) as inert_call:
             advanced = AdvancedRuleEvaluator(self.config, inert_call, self.topology)
-            findings.extend(advanced.evaluate(definitions, facts))
+            findings.extend(advanced.evaluate(definitions, facts, pool=pool))
         if self.analysis_snapshot is not None and self.topology is not None:
             from .tool_return_graph_rules import (
                 ToolConsumerContractRule,

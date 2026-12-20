@@ -74,7 +74,38 @@ def _local_import_bindings(result, snapshot, audited_paths, root):
     return frozenset(local)
 
 
-def native_mapping_overrides(snapshot, topology, audited_paths):
+def mapping_imports(snapshot, audited_paths):
+    """Bind requested mapping imports independently of cross-module ownership.
+
+    Args:
+        snapshot: Immutable source revision owned by this scan.
+        audited_paths: Selected modules in the current pass.
+    Returns:
+        Exact local import bindings after provider and byte verification.
+    """
+    if shutil.which(get_graph_cli_executable()) is None:
+        return frozenset()
+    # 只为真实 get 消费及其映射类型候选请求原生导入证据；身份验证继续由
+    # 原 provider 的词法作用域、源哈希、完整解析和已证目标文件合同负责。
+    import_paths = [
+        path
+        for path in sorted(audited_paths & snapshot.units.keys())
+        if (unit := snapshot.units[path]).tree is not None
+        and mapping_import_demand(unit.tree)
+    ]
+    if not import_paths:
+        return frozenset()
+    local_imports = set()
+    with native_query_root(snapshot) as root, graph_session(root, timeout_seconds=120):
+        for path in import_paths:
+            imports = query_graph(root, "imports", file=path, language="python")
+            local_imports.update(
+                _local_import_bindings(imports, snapshot, {path}, root)
+            )
+    return frozenset(local_imports)
+
+
+def native_mapping_overrides(snapshot, topology, audited_paths, local_imports=None):
     """Return exact function/receiver pairs whose local class owns get.
 
     Name matches only select candidate declarations. Native positive reference
@@ -85,6 +116,7 @@ def native_mapping_overrides(snapshot, topology, audited_paths):
         snapshot: Immutable repository source bytes and parsed units.
         topology: Existing declaration and method ownership facts.
         audited_paths: Relative paths whose rule findings are requested.
+        local_imports: Same-pass imports collected alongside topology, if available.
 
     Returns:
         Override triples and source-bound native local import bindings.
@@ -197,30 +229,15 @@ def native_mapping_overrides(snapshot, topology, audited_paths):
                     candidates[owner_id].append(
                         (path, symbol.symbol_id, arg.arg, start, end)
                     )
-    # 只为真实 get 消费及其映射类型候选请求原生导入证据；身份验证继续由
-    # 原 provider 的词法作用域、源哈希、完整解析和已证目标文件合同负责。
-    import_paths = [
-        path
-        for path in sorted(audited_paths & snapshot.units.keys())
-        if (unit := snapshot.units[path]).tree is not None
-        and mapping_import_demand(unit.tree)
-    ]
-    if not candidates and not import_paths:
-        return frozenset(), frozenset()
-    local_imports = set()
+    if local_imports is None:
+        local_imports = mapping_imports(snapshot, audited_paths)
+    if not candidates:
+        return frozenset(), local_imports
     with native_query_root(snapshot) as root, graph_session(root, timeout_seconds=120):
-        for path in import_paths:
-            imports = query_graph(root, "imports", file=path, language="python")
-            local_imports.update(
-                _local_import_bindings(imports, snapshot, {path}, root)
-            )
-        if candidates:
-            declarations = query_graph(root, "declarations", language="python")
-            bindings, _ = resolve_native_type_references(
-                snapshot, topology, root, schemas, candidates, declarations
-            )
-        else:
-            bindings = {}
+        declarations = query_graph(root, "declarations", language="python")
+        bindings, _ = resolve_native_type_references(
+            snapshot, topology, root, schemas, candidates, declarations
+        )
     return (
         frozenset(
             (path, next(s.line for s in symbols if s.symbol_id == function), receiver)

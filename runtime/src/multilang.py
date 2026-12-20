@@ -125,6 +125,87 @@ _NEST_NODES = {
 }
 
 
+def _script_snapshot_rows(
+    node: str, parser: Path, environment: dict[str, str], batches: list[list[dict]]
+) -> list[dict] | None:
+    """读取 Node 已原子发布的完整脚本快照，不推断项目级 readset 命中。
+
+    仅消费 multilang_parser.js 的 script-project-v1 键及带摘要的原始字节。
+    任一侧缺失、损坏或工具不确定时整个批次交给原 parser，保留跨侧复用。
+    """
+    directory = environment.get("RQG_SCRIPT_PROJECT_CACHE")
+    if not directory:
+        return None
+    if any(
+        environment.get(flag) for flag in ("NODE_OPTIONS", "RQG_SCRIPT_READSET_TRACE")
+    ):
+        return None
+    try:
+        if not any(Path(directory).glob("[0-9a-f]*.json")):
+            return None
+        modules = Path(environment["RQG_NODE_MODULES"])
+        lock = json.loads(
+            (parser.parent.parent / "dependencies.lock.json").read_bytes()
+        )
+        version = run_bounded_command(
+            [node, "--version"], env=environment, stall_timeout=60
+        )
+        if version.returncode or not version.stdout.startswith("v"):
+            return None
+
+        def digest(path: Path) -> str:
+            """Bind parser and runtime bytes to the same identity as the JS producer.
+
+            Args:
+                path: Installed executable or parser entry point.
+            Returns:
+                Hexadecimal SHA-256 of this file.
+            """
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+
+        prefix = [
+            "script-project-v1",
+            digest(parser),
+            lock["node"]["typescript"],
+            digest(modules / "typescript/lib/typescript.js"),
+            digest(modules / "postcss/lib/postcss.js"),
+            version.stdout.strip(),
+            digest(Path(node)),
+        ]
+        cached = []
+        for batch in batches:
+            inputs = [item for item in batch if item["language"] != "css"]
+            if not any(item["language"] in SCRIPT_LANGUAGES for item in inputs):
+                return None
+            encoded = json.dumps(
+                [*prefix, inputs], ensure_ascii=False, separators=(",", ":")
+            )
+            key = hashlib.sha256(encoded.encode()).hexdigest()
+            with (Path(directory) / f"{key}.json").open("rb") as stream:
+                expected, payload = stream.read(65), stream.read()
+            if hashlib.sha256(payload).hexdigest().encode() + b"\n" != expected:
+                return None
+            record = json.loads(payload)
+            match record:
+                case {
+                    "key": identity,
+                    "facts": {"facts": list(), "readsets": list(views)} as value,
+                } if identity == key:
+                    for view in views:
+                        match view:
+                            case {"configPath": str(), "roots": list()}:
+                                continue
+                            case _:
+                                return None
+                    cached.append(value)
+                case _:
+                    return None
+        return cached
+    except (OSError, ValueError):
+        return None
+
+
 def _node_facts_batch(
     snapshots: list[RepositoryAnalysisSnapshot],
     *,
@@ -194,10 +275,25 @@ def _node_facts_batch(
         environment["RQG_SCRIPT_CACHE_TRACE"] = "1"
         environment["RQG_SCRIPT_WORK_RECEIPTS"] = "1"
     parser = Path(__file__).resolve().parent / "multilang_parser.js"
+    cached = None
+    if (
+        work_receipts is not None
+        and not graph_facts
+        and any(item["language"] in SCRIPT_LANGUAGES for item in items)
+    ):
+        cached = _script_snapshot_rows(node, parser, environment, batches)
+    # 即使完整命中，Node 仍须核对锁定依赖，并按原有外部读集边界解析 CSS。
+    requests = (
+        batches
+        if cached is None
+        else [
+            [item for item in batch if item["language"] == "css"] for batch in batches
+        ]
+    )
     try:
         result = run_bounded_command(
             [node, str(parser)],
-            input_text=json.dumps({"snapshots": batches}, ensure_ascii=False),
+            input_text=json.dumps({"snapshots": requests}, ensure_ascii=False),
             env=environment,
             stall_timeout=60,
         )
@@ -209,7 +305,9 @@ def _node_facts_batch(
     response = json.loads(result.stdout)
     if not isinstance(response, list) or len(response) != len(batches):
         raise RuntimeError("Unexpected snapshot count from multilang parser")
-    for batch, rows in zip(batches, response, strict=True):
+    for index, (batch, rows) in enumerate(zip(batches, response, strict=True)):
+        if cached is not None and isinstance(rows, list):
+            rows.extend(cached[index]["facts"])
         expected = {
             item["path"]: item for item in batch if item["language"] in _NODE_LANGUAGES
         }
@@ -223,6 +321,9 @@ def _node_facts_batch(
             or {row["path"] for row in rows} != expected.keys()
         ):
             raise RuntimeError("多语言 parser 返回的事实文件集合与源码快照不一致")
+        if cached is not None:
+            order = {path: ordinal for ordinal, path in enumerate(expected)}
+            rows.sort(key=lambda row: order[row["path"]])
         for row in rows:
             item = expected[row["path"]]
             if row["language"] != item["language"]:
@@ -241,6 +342,18 @@ def _node_facts_batch(
             not isinstance(row.get("projects"), list) for row in receipts
         ):
             raise RuntimeError("脚本项目执行回执与源码快照不一致")
+        if cached is not None:
+            for receipt, script in zip(receipts, cached, strict=True):
+                receipt["script_project_cache"] = "hit"
+                receipt["projects"] = [
+                    {
+                        "config": view["configPath"],
+                        "roots": view["roots"],
+                        "status": "REUSED",
+                        "reason": "SNAPSHOT_IDENTITY_MATCH",
+                    }
+                    for view in script["readsets"]
+                ]
         work_receipts.extend(receipts)
     return response
 

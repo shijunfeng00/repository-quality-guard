@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import ast
 from copy import deepcopy
+from functools import cached_property
 from pathlib import Path
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .core_rule_contract import CoreQualityRule
 from .case_contract_source_identity import (
@@ -284,6 +285,27 @@ class TestContractContext:
     declared: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None
     base: str = ""
     topology: RepositoryTopology | None = None
+    entrypoints: _EntrypointTopology | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        """Keep the index only when the test path and topology are unchanged.
+
+        Returns:
+            None. A replaced context shares only a matching module index.
+        """
+        if self.topology is None:
+            if self.entrypoints is not None:
+                object.__setattr__(self, "entrypoints", None)
+        elif (
+            self.entrypoints is None
+            or self.entrypoints.topology is not self.topology
+            or self.entrypoints.path != self.path
+        ):
+            object.__setattr__(
+                self, "entrypoints", _EntrypointTopology(self.topology, self.path)
+            )
 
 
 class EmptyTestUnitRule(CoreQualityRule[TestContractContext]):
@@ -419,24 +441,41 @@ def _entrypoint_value_findings(
     """
     result: ast.AST | None = None
     location: ast.AST = method
-    reason = "DECORATED_RETURN_UNRESOLVED" if method.decorator_list else "IMPLICIT_NONE_RETURN"
+    reason = (
+        "DECORATED_RETURN_UNRESOLVED"
+        if method.decorator_list
+        else "IMPLICIT_NONE_RETURN"
+    )
     case = context.statement
-    definitions = [statement for statement in case.body
-                   if method.name in bound_names([statement], skip_nested=True)]
+    definitions = [
+        statement
+        for statement in case.body
+        if method.name in bound_names([statement], skip_nested=True)
+    ]
     if case.decorator_list or definitions != [method]:
         reason = "CASE_METHOD_IDENTITY_UNRESOLVED"
-    for statement in (() if reason.endswith("UNRESOLVED") else method.body):
+    for statement in () if reason.endswith("UNRESOLVED") else method.body:
         if isinstance(statement, ast.Return):
             location = statement.value or statement
             result = statement.value
             reason = "RETURN_VALUE"
             break
-        if isinstance(statement, (
-            ast.Assign, ast.AnnAssign, ast.Import, ast.ImportFrom,
-            ast.FunctionDef, ast.AsyncFunctionDef, ast.Pass,
-        )):
+        if isinstance(
+            statement,
+            (
+                ast.Assign,
+                ast.AnnAssign,
+                ast.Import,
+                ast.ImportFrom,
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.Pass,
+            ),
+        ):
             continue
-        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+        if isinstance(statement, ast.Expr) and isinstance(
+            statement.value, ast.Constant
+        ):
             continue
         location = statement
         reason = "RETURN_CONTROL_FLOW_UNRESOLVED"
@@ -447,7 +486,9 @@ def _entrypoint_value_findings(
         pending = list(method.body)
         while pending:
             node = pending.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            ):
                 pending.extend(outer_definition_expressions(node))
                 continue
             if isinstance(node, (ast.Yield, ast.YieldFrom)):
@@ -471,24 +512,41 @@ def _entrypoint_value_findings(
         or isinstance(result, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict))
     )
     finding = _finding(
-        context.path, location, "QG241",
+        context.path,
+        location,
+        "QG241",
         "get_enterpoint 的确定返回值不可调用，无法满足 TestUnit 的 Callable 合同。"
-        if non_callable else "get_enterpoint 的动态返回值尚未证明可调用，需核对工厂或控制流的返回合同。",
+        if non_callable
+        else "get_enterpoint 的动态返回值尚未证明可调用，需核对工厂或控制流的返回合同。",
         f"{context.statement.name}.get_enterpoint",
     )
-    finding.evidence.update({
-        "contract": "callable_return",
-        "resolution": "NON_CALLABLE" if non_callable else "UNKNOWN",
-        "reason": reason if reason != "RETURN_VALUE" else (
-            "LITERAL_NON_CALLABLE" if non_callable else "DYNAMIC_RESULT_CALLABILITY_UNRESOLVED"
-        ),
-    })
+    finding.evidence.update(
+        {
+            "contract": "callable_return",
+            "resolution": "NON_CALLABLE" if non_callable else "UNKNOWN",
+            "reason": reason
+            if reason != "RETURN_VALUE"
+            else (
+                "LITERAL_NON_CALLABLE"
+                if non_callable
+                else "DYNAMIC_RESULT_CALLABILITY_UNRESOLVED"
+            ),
+        }
+    )
     if non_callable:
         return [finding]
-    return [replace(
-        finding, severity="info", confidence="low",
-        evidence={**finding.evidence, "kind": "UNRESOLVED_TEST_CONTRACT", "absolute_blocker": False},
-    )]
+    return [
+        replace(
+            finding,
+            severity="info",
+            confidence="low",
+            evidence={
+                **finding.evidence,
+                "kind": "UNRESOLVED_TEST_CONTRACT",
+                "absolute_blocker": False,
+            },
+        )
+    ]
 
 
 class AlwaysTrueOracleRule(CoreQualityRule[TestContractContext]):
@@ -613,7 +671,7 @@ class ProductionEntrypointIsolationRule(CoreQualityRule[TestContractContext]):
             witness = entrypoint_call_witness(method, root_refs, context.tree)
             if witness is None:
                 witness = _graph_entrypoint_call_witness(
-                    method, entry, context.topology, context.path
+                    method, entry, context.entrypoints
                 )
             if witness is not None:
                 result.append(
@@ -750,7 +808,7 @@ def _process_entrypoint_findings(
             witness.func = ast.Tuple(elts=[witness.func], ctx=ast.Load())
         if not saw_invocation:
             uncertain = _graph_entrypoint_call_witness(
-                method, declared["get_enterpoint"], context.topology, context.path
+                method, declared["get_enterpoint"], context.entrypoints
             )
         witness = matched if matched is not None else uncertain
         if witness is None:
@@ -779,83 +837,110 @@ def _process_entrypoint_findings(
     return findings
 
 
+class _EntrypointTopology:
+    """Reuse symbol lookup and reverse call proofs within one test module."""
+
+    def __init__(self, topology: RepositoryTopology, path: Path) -> None:
+        """Bind an immutable repository topology to one test module.
+
+        Args:
+            topology: Resolved symbols and direct calls for the current revision.
+            path: Relative path of the test module being evaluated.
+        Returns:
+            None. Symbol lookup is deferred until the first graph proof.
+        """
+        self.topology = topology
+        self.path = path
+        self._last_proof: (
+            tuple[ast.FunctionDef | ast.AsyncFunctionDef, set[str]] | None
+        ) = None
+
+    @cached_property
+    def _symbols(self) -> tuple[dict[int, set[str]], dict[str, str]]:
+        callables: dict[int, set[str]] = {}
+        names: dict[str, str] = {}
+        for symbol in self.topology.symbols:
+            names[symbol.symbol_id] = symbol.name
+            if symbol.kind in {"method", "function"} and symbol.path == self.path:
+                callables.setdefault(symbol.line, set()).add(symbol.symbol_id)
+        return callables, names
+
+    def callable_id(self, line: int) -> str | None:
+        """Resolve a callable only when one identity occupies the line.
+
+        Args:
+            line: Declaration line in the current test module.
+        Returns:
+            The unique symbol ID or None when absent or ambiguous.
+        """
+        ids = self._symbols[0].get(line)
+        return next(iter(ids)) if ids is not None and len(ids) == 1 else None
+
+    def reachable(
+        self, entry: ast.FunctionDef | ast.AsyncFunctionDef, entry_id: str
+    ) -> set[str]:
+        """Find the direct-call closure of the returned callable.
+
+        Args:
+            entry: The Case method returning the production callable.
+            entry_id: Unambiguous symbol of that method in this topology.
+        Returns:
+            The proven target symbols and their transitive callers.
+        """
+        if self._last_proof is not None and self._last_proof[0] is entry:
+            return self._last_proof[1]
+        # An Attribute's parent can also have a CALLABLE_REFERENCE edge.
+        # For a returned Class.method only the leaf qualifies.
+        returns = {
+            node.lineno: node.value
+            for node in ast.walk(entry)
+            if isinstance(node, ast.Return)
+            and isinstance(node.value, (ast.Name, ast.Attribute))
+        }
+        names = self._symbols[1]
+        reachable = {
+            edge.target_id
+            for edge in self.topology.outgoing(
+                entry_id, (UsageKind.CALLABLE_REFERENCE,)
+            )
+            if edge.path == self.path
+            and edge.confidence == "high"
+            and edge.line in returns
+            and (
+                isinstance(returns[edge.line], ast.Name)
+                or names[edge.target_id] == returns[edge.line].attr
+            )
+        }
+        frontier = list(reachable)
+        while frontier:
+            target = frontier.pop()
+            for edge in self.topology.incoming(target, (UsageKind.DIRECT_CALL,)):
+                if edge.confidence == "high" and edge.source_id not in reachable:
+                    reachable.add(edge.source_id)
+                    frontier.append(edge.source_id)
+        self._last_proof = (entry, reachable)
+        return reachable
+
+
 def _graph_entrypoint_call_witness(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
     entry: ast.FunctionDef | ast.AsyncFunctionDef,
-    topology: RepositoryTopology | None,
-    path: Path,
+    index: _EntrypointTopology | None,
 ) -> ast.Call | None:
-    """Prove source/target equality from shared call, lifecycle and schema typed edges.
-
-    Only a high-confidence DIRECT_CALL to an exact callable-reference target
-    qualifies. Dynamic dispatch or an unresolved edge is not upgraded.
-    """
-    if topology is None:
+    """Prove that a high-confidence direct call reaches the Case entrypoint."""
+    if index is None:
         return None
-    entry_ids = {
-        symbol.symbol_id
-        for symbol in topology.symbols
-        if symbol.kind in {"method", "function"}
-        and symbol.path == path
-        and symbol.line == entry.lineno
-    }
-    caller_ids = {
-        symbol.symbol_id
-        for symbol in topology.symbols
-        if symbol.kind in {"method", "function"}
-        and symbol.path == path
-        and symbol.line == method.lineno
-    }
-    if len(entry_ids) != 1 or len(caller_ids) != 1:
+    entry_id = index.callable_id(entry.lineno)
+    caller_id = index.callable_id(method.lineno)
+    if entry_id is None or caller_id is None:
         return None
-    # CALLABLE_REFERENCE also observes the parent of an Attribute.  For a
-    # returned ``Class.method`` only the leaf method is the TestUnit entrypoint;
-    # a ``Class(...)`` receiver in test inputs is a distinct constructor call.
-    returns = {
-        node.lineno: node.value
-        for node in ast.walk(entry)
-        if isinstance(node, ast.Return)
-        and isinstance(node.value, (ast.Name, ast.Attribute))
-    }
-    symbols = {symbol.symbol_id: symbol for symbol in topology.symbols}
-    targets = {
-        edge.target_id
-        for entry_id in entry_ids
-        for edge in topology.outgoing(entry_id, (UsageKind.CALLABLE_REFERENCE,))
-        if edge.path == path
-        and edge.confidence == "high"
-        and edge.line in returns
-        and (
-            isinstance(returns[edge.line], ast.Name)
-            or symbols[edge.target_id].name == returns[edge.line].attr
-        )
-    }
-    if not targets:
+    reachable = index.reachable(entry, entry_id)
+    if not reachable:
         return None
-    # Traverse only real, source-bound direct calls. A helper that calls the
-    # target is still an execution of the production function by the Case.
-    # No MAY_DISPATCH, callback candidate or unproven lexical-name edge enters
-    # this graph proof.
-    reachable = set(targets)
-    frontier = list(targets)
-    # Reuse the topology's already constructed reverse-edge index. Walking
-    # every repository edge for each Case method makes this test rule scale as
-    # O(cases * edges), even though most targets have only a few callers.
-    # Keep the identical high-confidence DIRECT_CALL proof requirement.
-    while frontier:
-        target = frontier.pop()
-        for edge in topology.incoming(target, (UsageKind.DIRECT_CALL,)):
-            if edge.confidence != "high":
-                continue
-            source = edge.source_id
-            if source not in reachable:
-                reachable.add(source)
-                frontier.append(source)
     lines = {
         edge.line
-        for caller_id in caller_ids
-        for edge in topology.outgoing(caller_id, (UsageKind.DIRECT_CALL,))
-        if edge.path == path
+        for edge in index.topology.outgoing(caller_id, (UsageKind.DIRECT_CALL,))
+        if edge.path == index.path
         and edge.confidence == "high"
         and edge.target_id in reachable
     }

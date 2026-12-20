@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
 import shutil
-from typing import Any
+from typing import Any, NamedTuple
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .config import get_graph_cli_executable
@@ -322,13 +322,98 @@ def _identity_blocked_locals(function, nodes, parents, parameters):
     return blocked
 
 
-def _assigned_bool_arguments(snapshot, facts, config):
-    """保留仍可能关联形参的操作数，不查询已明确阻断同值来源的局部量。"""
+class _SourceSpan(NamedTuple):
+    """Source coordinates only. Never send recursively nested call ASTs over IPC."""
+
+    lineno: int
+    col_offset: int
+    end_lineno: int
+    end_col_offset: int
+
+
+def _coordinates(node):
+    """Retain Python UTF-8 offsets for the owner's exact native join."""
+    return _SourceSpan(
+        node.lineno, node.col_offset, node.end_lineno, node.end_col_offset
+    )
+
+
+def _module_calls(module):
+    """Collect possible bool aliases using only the current module's AST."""
     from .ast_utils import parent_nodes
-    from .policy_common import all_parameters, direct_body_nodes, is_boundary_module
+    from .policy_common import all_parameters, direct_body_nodes
     from .state_boundary_rules import resolve_lexical_call_identity
 
-    selected = defaultdict(list)
+    calls = []
+    parents = parent_nodes(module.tree)
+    for function in ast.walk(module.tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        parameters = {argument.arg for argument in all_parameters(function)}
+        if not parameters:
+            continue
+        nodes = direct_body_nodes(function)
+        identity_blocked = _identity_blocked_locals(
+            function, nodes, parents, parameters
+        )
+        assigned = {
+            n.id
+            for n in nodes
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        calls.extend(
+            (_coordinates(call), _coordinates(call.args[0]))
+            for call in nodes
+            if isinstance(call, ast.Call)
+            and len(call.args) == 1
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id in assigned
+            and call.args[0].id not in identity_blocked
+            and resolve_lexical_call_identity(
+                call, module, parents, frozenset({"bool"})
+            )
+            == "builtins.bool"
+        )
+    return calls
+
+
+def _source_calls(path, source):
+    """Run lexical selection on captured bytes. Only source spans are consumed later."""
+    from .facts import ModuleFacts
+    from pathlib import Path
+
+    tree = ast.parse(source, filename=path, type_comments=True)
+    return _module_calls(
+        ModuleFacts(path=Path(path), module="", source=source, tree=tree)
+    )
+
+
+def submit_boolean_candidates(pool, snapshot, paths):
+    """Overlap independent lexical candidates with native ownership queries.
+
+    Args:
+        pool: Current scan's CPU executor.
+        snapshot: Source units shared with the native session.
+        paths: Python paths in the current production or test pass.
+    Returns:
+        File futures for valid units, submitted largest first.
+    """
+    units = [
+        snapshot.units[path]
+        for path in paths
+        if path in snapshot.units and snapshot.units[path].tree is not None
+    ]
+    return {
+        unit.path: pool.submit(_source_calls, unit.path, unit.source)
+        for unit in sorted(units, key=lambda u: len(u.source), reverse=True)
+    }
+
+
+def _assigned_bool_arguments(snapshot, facts, config, pending):
+    """Join lexical results in source order before issuing native proof requests."""
+    from .policy_common import is_boundary_module
+
+    selected = {}
     for module in facts:
         path = module.path.as_posix()
         if (
@@ -337,36 +422,10 @@ def _assigned_bool_arguments(snapshot, facts, config):
             or is_boundary_module(module.module, config.boundary_module_markers)
         ):
             continue
-        parents = parent_nodes(module.tree)
-        for function in ast.walk(module.tree):
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            parameters = {argument.arg for argument in all_parameters(function)}
-            if not parameters:
-                continue
-            nodes = direct_body_nodes(function)
-            identity_blocked = _identity_blocked_locals(
-                function, nodes, parents, parameters
-            )
-            assigned = {
-                n.id
-                for n in nodes
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
-            }
-            selected[path].extend(
-                call
-                for call in nodes
-                if isinstance(call, ast.Call)
-                and len(call.args) == 1
-                and isinstance(call.args[0], ast.Name)
-                and call.args[0].id in assigned
-                and call.args[0].id not in identity_blocked
-                and resolve_lexical_call_identity(
-                    call, module, parents, frozenset({"bool"})
-                )
-                == "builtins.bool"
-            )
-    return {path: calls for path, calls in selected.items() if calls}
+        calls = pending[path].result() if pending is not None else _module_calls(module)
+        if calls:
+            selected[path] = calls
+    return selected
 
 
 def _reaching_establishment(flow, actual, operand_span, path, digest):
@@ -551,7 +610,7 @@ def _bound_bool_origins(result, path, digest, unit, calls):
             offsets[node.end_lineno - 1] + node.end_col_offset,
         )
 
-    by_span = {span(call): call for call in calls}
+    by_span = {span(call): (call, operand) for call, operand in calls}
     assignments = {
         span(node.targets[0]): (node.targets[0].id, bool(node.value.value))
         for node in ast.walk(unit.tree)
@@ -577,9 +636,10 @@ def _bound_bool_origins(result, path, digest, unit, calls):
             loc = call.get("source")
             if not loc or loc["source_path"] != path:
                 continue
-            node = by_span.get(_native_span(loc["source_range"]))
-            if node is None:
+            matched = by_span.get(_native_span(loc["source_range"]))
+            if matched is None:
                 continue
+            node, operand = matched
             key = path, node.lineno, node.col_offset
             if key in seen:
                 ambiguous.add(key)
@@ -592,7 +652,7 @@ def _bound_bool_origins(result, path, digest, unit, calls):
             ):
                 continue
             establish = _reaching_establishment(
-                flow, args[0]["value_id"], span(node.args[0]), path, digest
+                flow, args[0]["value_id"], span(operand), path, digest
             )
             if establish is None:
                 continue
@@ -620,6 +680,7 @@ def parameter_flow_proofs(
     facts,
     config,
     cache: dict[str, GraphQueryResult],
+    pending=None,
 ) -> tuple[dict[tuple[str, int, int], str | bool], tuple[str, ...]]:
     """读取同源原生参数流，并把失败或未请求候选的覆盖缺口交给报告。
 
@@ -627,13 +688,14 @@ def parameter_flow_proofs(
         snapshot: 审计拥有的源码及原生查询根。
         facts: 用于筛选真实内置调用的已解析模块事实。
         config: 当前审计配置及边界模块规则。
+        pending: 当前扫描已调度的词法候选任务。
         cache: 与既有布尔 Witness 附证共用的原生回应。
 
     Returns:
         按文件和调用位置索引的形参或常量正证，以及逐候选 UNKNOWN 说明。
         缺少正证不生成别名报警，也不隐去已请求查询的失败。
     """
-    selected = _assigned_bool_arguments(snapshot, facts, config)
+    selected = _assigned_bool_arguments(snapshot, facts, config, pending)
     if not selected:
         return {}, ()
     proofs = {}
@@ -653,7 +715,7 @@ def parameter_flow_proofs(
         """
         notes.extend(
             f"QG033 原生参数流覆盖 UNKNOWN：{path}:{call.lineno}:{call.col_offset + 1}；{reason}"
-            for call in calls
+            for call, _ in calls
         )
         handled.add(path)
 

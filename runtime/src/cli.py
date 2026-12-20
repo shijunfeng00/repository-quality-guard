@@ -1218,11 +1218,22 @@ def _scan_target_impl(
         if target.focus_files
         else None
     )
-    production_topology = normalized_topology(
-        current_relation_graph,
-        StaticPythonDependencyResolver.from_environment(),
-        selected_paths=selected_snapshot_paths,
-        quality_config=base_config,
+    selected_files = (
+        set(target.focus_files)
+        if target.focus_files and not target.git_enabled
+        else None
+    )
+    production_scanner = RepositoryScanner(
+        target.root, production_config, active_analysis
+    )
+    production_topology = production_scanner.schedule_topology(
+        selected_files,
+        lambda: normalized_topology(
+            current_relation_graph,
+            StaticPythonDependencyResolver.from_environment(),
+            selected_paths=selected_snapshot_paths,
+            quality_config=base_config,
+        ),
     )
     compiler_entry = os.environ.get("RQG_PYRIGHT_ENTRY")
     checker = None
@@ -1273,18 +1284,8 @@ def _scan_target_impl(
     shared_snapshot_findings = snapshot_only_rule_findings(
         active_analysis, selected_snapshot_paths, current_relation_graph
     )
-    production_scanner = RepositoryScanner(
-        target.root,
-        production_config,
-        active_analysis,
-        production_topology,
-        shared_snapshot_findings,
-    )
-    selected_files = (
-        set(target.focus_files)
-        if target.focus_files and not target.git_enabled
-        else None
-    )
+    production_scanner.topology = production_topology
+    production_scanner.shared_snapshot_findings = shared_snapshot_findings
     if progress is not None:
         progress("production_rules")
     report = production_scanner.scan(selected_files=selected_files)

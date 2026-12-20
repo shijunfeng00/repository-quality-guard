@@ -1077,6 +1077,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         view.verify()?;
         baseline.bind_image(&view.origin, &view.scope)?;
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let mut trim_after_build = image.is_some();
     SESSION_IMAGE.with(|slot| *slot.borrow_mut() = image);
     SESSION_ACTIVE.with(|flag| flag.set(true));
     let stdin = io::stdin();
@@ -1234,6 +1236,18 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         serde_json::to_writer(&mut writer, &response)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
+        // Private audits keep the workspace while Python starts its worker pool.
+        // Return unused construction pages once, after the first model response.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if trim_after_build && SESSION_WORKSPACE.with(|slot| slot.borrow().is_some()) {
+            trim_after_build = false;
+            drop(response);
+            unsafe extern "C" {
+                fn malloc_trim(pad: usize) -> std::ffi::c_int;
+            }
+            // SAFETY: glibc's thread-safe trim takes a byte count, no pointers.
+            unsafe { malloc_trim(0); }
+        }
     }
     SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
     Ok(())

@@ -839,6 +839,9 @@ def _graph_process(
     stderr = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
     if binding:
         env["RQG_PRIVATE_AUDIT_IMAGE"] = binding
+        # Private scans retain a writer while Python workers and test rules run.
+        # Bound its page cache per process without overriding an explicit budget.
+        env.setdefault("BIFROST_SQLITE_WRITER_CACHE_KIB", "131072")
     try:
         process = subprocess.Popen(
             [executable, "session", "--repo", str(root)],

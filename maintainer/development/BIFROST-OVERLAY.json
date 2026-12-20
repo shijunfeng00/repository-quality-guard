@@ -49,7 +49,7 @@
     "bifrost-store/src/analyzer/store/resolution_operation/python_reverse.rs": "c39b048dacf0858495227c227eb39dbfa358fcbcf360b87bf9808c55a69bb376",
     "bifrost-store/src/analyzer/store/resolution_operation/services.rs": "2e3c752ae546667918fe5f6d219173d161ab84d33a2d61bca4ee966f266fe8b2"
   },
-  "source_tree": "6f0106658f60230a7f445ff8470fdb8f1e85e57a",
+  "source_tree": "8851fc8773976ac4dc61cbd5bd87c03ee08bf16a",
   "restored_tree": "14f0d685aa3e8a0d6ec914a593bc07a0e172363b",
   "recipe": {
     "Cargo.toml": "4d0146fc9318c5513eec08d1b029cba95ff737340cdbd64331559c57b2bab623",

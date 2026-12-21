@@ -1282,26 +1282,37 @@ def query_graph(
     cached = _cached_answer(image, query_key)
     if cached is not None:
         return cached
-    try:
-        document = _read_graph_document(root, operation, arguments, timeout_seconds)
-    except RuntimeError as error:
-        if (
-            local_origins
-            or language is None
-            or isinstance(error, GraphSessionUnusableError)
-        ):
-            raise
-        # The two older CLI families reject an unrecognized option or restrict
-        # the supported option to imports. A native query failure is final.
-        first_line = str(error).partition("\n")[0]
-        if not first_line.endswith(
-            ("unknown option: --language", "--language is valid only for imports")
-        ):
-            raise
-        document = _read_graph_document(
-            root, operation, [operation, *arguments[3:]], timeout_seconds
-        )
-        language = None
+    evidence_cache = (
+        _VARIABLE_NATIVE_CACHE.get()
+        if timeout_seconds is None and operation in {"calls", "flow-state"}
+        else None
+    )
+    document = evidence_cache[0].load(query_key) if evidence_cache else None
+    cache_hit = (
+        isinstance(document, dict)
+        and document.get("source_snapshot", {}).get("sha256") == evidence_cache[1]
+    )
+    if not cache_hit:
+        try:
+            document = _read_graph_document(root, operation, arguments, timeout_seconds)
+        except RuntimeError as error:
+            if (
+                local_origins
+                or language is None
+                or isinstance(error, GraphSessionUnusableError)
+            ):
+                raise
+            # The two older CLI families reject an unrecognized option or restrict
+            # the supported option to imports. A native query failure is final.
+            first_line = str(error).partition("\n")[0]
+            if not first_line.endswith(
+                ("unknown option: --language", "--language is valid only for imports")
+            ):
+                raise
+            document = _read_graph_document(
+                root, operation, [operation, *arguments[3:]], timeout_seconds
+            )
+            language = None
 
     result = _decode_graph(
         document,
@@ -1312,6 +1323,14 @@ def query_graph(
         local_origins,
         target_id=target_id if procedure_flow else None,
     )
+    if (
+        evidence_cache
+        and not cache_hit
+        and result.snapshot.get("sha256") == evidence_cache[1]
+    ):
+        _stage_trace(
+            evidence_cache[0], query_key, document, result, reusable_edge=False
+        )
     _remember_answer(image, query_key, result)
     return result
 
@@ -2123,10 +2142,11 @@ def source_excerpt(
 
 
 _TRACE_CACHE = contextvars.ContextVar("trace_cache", default=None)
+_VARIABLE_NATIVE_CACHE = contextvars.ContextVar("variable_native_cache", default=None)
 
 
 @contextmanager
-def _trace_session(root):
+def _trace_session(root, *, variable=False):
     """Enable cross-process reuse exclusively for interactive native evidence."""
     from .config import trace_cache_enabled
     from .trace_cache import trace_identity
@@ -2138,7 +2158,12 @@ def _trace_session(root):
         Returns:
             当前代次键，无法安全复用时返回 None。
         """
-        reply = _read_graph_document(root, "snapshot-key", ["snapshot-key"], None)
+        try:
+            reply = _read_graph_document(root, "snapshot-key", ["snapshot-key"], None)
+        except RuntimeError as error:
+            if variable and "unknown command: snapshot-key" in str(error):
+                return None
+            raise
         if reply.get("schema") != "rqg.graph.snapshot_key.v1" or not reply.get(
             "sha256"
         ):
@@ -2146,11 +2171,14 @@ def _trace_session(root):
         if not reply["reusable"]:
             return None
         try:
-            return reply["sha256"], trace_identity(root, "", reply["configuration"])
+            configuration = reply["configuration"]
+            if variable:
+                configuration += ":variable-eager"
+            return reply["sha256"], trace_identity(root, "", configuration)
         except (OSError, RuntimeError):
             return None
 
-    with graph_session(root, trace_only=True):
+    with graph_session(root, trace_only=not variable):
         if (
             _ACTIVE_GRAPH_SESSION.get() is None
             or CURRENT_IMAGE.get() is not None
@@ -2161,11 +2189,15 @@ def _trace_session(root):
         identity = generation()
         cache = TraceSessionCache(root, identity) if identity else None
         token = _TRACE_CACHE.set(cache)
+        variable_token = _VARIABLE_NATIVE_CACHE.set(
+            (cache, identity[0]) if variable and cache is not None else None
+        )
         try:
             yield
             if identity and identity != generation():
                 raise RuntimeError("Graph 查询期间输入身份变化，请重试")
         finally:
+            _VARIABLE_NATIVE_CACHE.reset(variable_token)
             _TRACE_CACHE.reset(token)
     if cache is not None:
         cache.commit()
@@ -2194,7 +2226,7 @@ def _trace_declarations(root):
     return result
 
 
-def _stage_trace(cache, selector, doc, result):
+def _stage_trace(cache, selector, doc, result, *, reusable_edge=True):
     """只暂存有完整来源身份且独立于语义模型的成功响应。
 
     Args:
@@ -2202,6 +2234,7 @@ def _stage_trace(cache, selector, doc, result):
         selector: 规范化查询键。
         doc: 原始响应文档。
         result: 解码后的状态和来源。
+        reusable_edge: 此选择器是否可用于跨快照的静态调用边投影。
 
     Returns:
         无返回值。
@@ -2216,7 +2249,7 @@ def _stage_trace(cache, selector, doc, result):
         and result.status in {"COMPLETE", "PARTIAL"}
     ):
         cache.stage(selector, doc)
-        if result.operation == "calls":
+        if reusable_edge and result.operation == "calls":
             cache.stage_edge(*selector, doc)
 
 
@@ -2960,14 +2993,14 @@ def _render_native_evidence(
 ) -> tuple[str, int]:
     """保留原生 Evidence；未导出的 Python 局部参数使用独立源码证据领域。"""
     relative_file = _repository_file(repository, parsed.file)
-    trace = (
-        parsed.variable is None
-        and parsed.to is None
-        and not parsed.references
-        and not parsed.contract_evidence
+    variable = parsed.variable is not None
+    trace = parsed.to is None and not parsed.references and not parsed.contract_evidence
+    session = (
+        _trace_session(repository, variable=variable)
+        if trace
+        else graph_session(repository)
     )
-    session = _trace_session if trace else graph_session
-    with session(repository):
+    with session:
         declarations = _trace_declarations(repository)
         if declarations.query_failed:
             raise RuntimeError("Graph declarations 查询失败")

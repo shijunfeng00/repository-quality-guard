@@ -1187,7 +1187,12 @@ def query_graph(
         raise ValueError(f"源码根目录不是目录: {root}")
 
     targeted = operation in ("references", "calls", "inheritance", "contract-evidence")
-    if targeted != (target_id is not None or target_fqn is not None):
+    procedure_flow = operation == "flow-state" and target_id is not None
+    if procedure_flow and (language is not None or local_origins):
+        raise ValueError("过程 Flow 只支持无过滤的原生语义范围")
+    if (targeted or procedure_flow) != (
+        target_id is not None or target_fqn is not None
+    ):
         raise ValueError(f"{operation} 的 target-id / target-fqn 参数不符合命令合同")
     if target_id is not None and target_fqn is not None:
         raise ValueError("target-id 与 target-fqn 只能选择其一")
@@ -1299,7 +1304,13 @@ def query_graph(
         language = None
 
     result = _decode_graph(
-        document, operation, parameter_ports, file, language, local_origins
+        document,
+        operation,
+        parameter_ports,
+        file,
+        language,
+        local_origins,
+        target_id=target_id if procedure_flow else None,
     )
     _remember_answer(image, query_key, result)
     return result
@@ -1528,6 +1539,8 @@ def _decode_graph(
     file=None,
     language=None,
     local_origins=False,
+    *,
+    target_id=None,
 ):
     """Validate live, batched and stored Graph documents identically."""
     schema = {
@@ -1577,11 +1590,11 @@ def _decode_graph(
         or any(character not in "0123456789abcdef" for character in model_digest)
     ):
         raise ValueError("Graph semantic_model_sha256 必须是原生 SHA256 摘要")
-    if (
-        parameter_ports
-        and provider.get("query_scope") != f"flow-state:parameter-ports:file:{file}"
-    ):
-        raise ValueError("Graph 形参追踪范围回执不符")
+    if parameter_ports or target_id is not None:
+        projection = ":parameter-ports" if parameter_ports else ""
+        target = f":target:{target_id}" if target_id is not None else ""
+        if provider.get("query_scope") != f"flow-state{projection}:file:{file}{target}":
+            raise ValueError("Graph Flow 范围回执不符")
     if language == "python" and operation == "imports":
         expected_scope = (
             f"imports:language:python:file:{file}"

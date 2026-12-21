@@ -55,7 +55,15 @@ def _ports(result, owner):
 
 
 def parameter_trace(
-    repository, root, document, parsed, snapshot, initial, *, parameter_ports=False
+    repository,
+    root,
+    document,
+    parsed,
+    snapshot,
+    initial,
+    *,
+    parameter_ports=False,
+    load_sibling_ports=None,
 ):
     """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。
     Args:
@@ -66,6 +74,7 @@ def parameter_trace(
         snapshot: 固定的源码快照身份。
         initial: 初始目标记录。
         parameter_ports: 按符号身份索引的参数端口。
+        load_sibling_ports: 同文件其他声明的按需原生参数端口加载器。
 
     Returns:
         已验证的上下游参数关系及开放边界。
@@ -109,10 +118,18 @@ def parameter_trace(
         key = owner["declaration_id"]
         if key not in ports:
             path = owner["source_path"]
-            if path not in files:
-                options = {"parameter_ports": True} if parameter_ports else {}
-                files[path] = checked("flow-state", file=path, **options)
-            ports[key] = _ports(files[path], owner)
+            if (
+                load_sibling_ports is not None
+                and path == root["source_path"]
+                and key != root["declaration_id"]
+            ):
+                flow = load_sibling_ports(owner)
+            else:
+                if path not in files:
+                    options = {"parameter_ports": True} if parameter_ports else {}
+                    files[path] = checked("flow-state", file=path, **options)
+                flow = files[path]
+            ports[key] = _ports(flow, owner)
         return ports[key]
 
     traces = {}

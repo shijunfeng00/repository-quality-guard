@@ -561,6 +561,36 @@ fn procedure_record(
         } else { json!({"outcome": "call_handle_unavailable"}) };
         call_record(procedure, call, dispatch)
     }).collect::<Vec<_>>();
+    let deferred_tasks = task_activation_record(
+        provider, procedure, flow, snapshots, &mut SemanticRequest::new(budget, cancellation),
+    );
+    let mut record = json!({
+        "callee_body_completion": crate::contract_evidence_closure::callee_body_normal_completion(
+            procedure, &snapshots.hashes, cancellation
+        ).then(|| json!({
+            "callee_body_normal_completion": "PROVEN",
+            "scope": "CALLEE_BODY_AFTER_ENTRY_ONLY",
+            "caller_evaluation_and_exceptional_continuation": "OPEN",
+        })),
+        "entry_point_id": semantics.entry_point().get(), "normal_exit_point_id": semantics.normal_exit_point().get(),
+        "exceptional_exit_point_id": semantics.exceptional_exit_point().get(),
+        "calls": calls,
+        "deferred_async_result_uses": deferred_async_result_uses(procedure, deferred_results, flow),
+        "deferred_task_activations": deferred_tasks,
+        "gaps": semantics.gaps().iter().map(|gap| json!({"gap_id":gap.id.get(),"point_id":gap.point.get(),"subject":gap_subject(gap.subject),"capability":gap.capability.label(),"impacts":gap.impacts.iter().map(|impact| impact.label()).collect::<Vec<_>>(),"kind":gap.kind.label(),"detail":gap.detail,"source_mapping_id":gap.source.get(),"evidence_id":gap.evidence.get()})).collect::<Vec<_>>(),
+    });
+    record.as_object_mut().expect("procedure record object")
+        .extend(procedure_body_record(procedure, snapshots));
+    record
+}
+
+// Lexical identities and body returns are available without deriving sibling
+// Flow or resolving their calls.
+fn procedure_body_record(
+    procedure: &ProcedureHandle,
+    snapshots: &SnapshotEvidence<'_>,
+) -> serde_json::Map<String, Value> {
+    let semantics = procedure.semantics();
     let execution_events = semantics.points().iter().flat_map(|point| point.events.iter().filter_map(move |event| {
         let detail = match &event.effect {
             SemanticEffect::AsyncSuspend { awaited, normal_resume, exceptional_resume } => json!({
@@ -576,28 +606,11 @@ fn procedure_record(
         };
         Some(json!({"point_id":point.id.get(), "kind": event.effect.label(), "source_mapping_id":event.source.get(), "evidence_id":event.evidence.get(), "detail":detail}))
     })).collect::<Vec<_>>();
-    let deferred_tasks = task_activation_record(
-        provider, procedure, flow, snapshots, &mut SemanticRequest::new(budget, cancellation),
-    );
-    let mut record = json!({
-        "callee_body_completion": crate::contract_evidence_closure::callee_body_normal_completion(
-            procedure, &snapshots.hashes, cancellation
-        ).then(|| json!({
-            "callee_body_normal_completion": "PROVEN",
-            "scope": "CALLEE_BODY_AFTER_ENTRY_ONLY",
-            "caller_evaluation_and_exceptional_continuation": "OPEN",
-        })),
-        "entry_point_id": semantics.entry_point().get(), "normal_exit_point_id": semantics.normal_exit_point().get(),
-        "exceptional_exit_point_id": semantics.exceptional_exit_point().get(),
-        "calls": calls, "execution_events": execution_events,
-        "deferred_async_result_uses": deferred_async_result_uses(procedure, deferred_results, flow),
-        "deferred_task_activations": deferred_tasks,
-        "gaps": semantics.gaps().iter().map(|gap| json!({"gap_id":gap.id.get(),"point_id":gap.point.get(),"subject":gap_subject(gap.subject),"capability":gap.capability.label(),"impacts":gap.impacts.iter().map(|impact| impact.label()).collect::<Vec<_>>(),"kind":gap.kind.label(),"detail":gap.detail,"source_mapping_id":gap.source.get(),"evidence_id":gap.evidence.get()})).collect::<Vec<_>>(),
-        "evidence": semantics.evidence_rows().iter().map(|row| json!({"evidence_id":row.id.get(),"proof":row.proof.label(),"completeness":row.completeness.label(),"proof_detail":format!("{:?}",row.proof),"completeness_detail":format!("{:?}",row.completeness),"sources":row.sources.iter().map(|id| id.get()).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-        "source_mappings": semantics.source_mappings().iter().map(|row| json!({"source_mapping_id":row.id.get(),"source":locator_record(&row.locator),"kind":row.kind.label()})).collect::<Vec<_>>(),
-    });
-    record.as_object_mut().expect("procedure record object")
-        .extend(procedure_declaration_record(procedure, snapshots));
+    let mut record = procedure_declaration_record(procedure, snapshots);
+    record.insert("execution_events".to_owned(), json!(execution_events));
+    record.insert("evidence".to_owned(), json!(semantics.evidence_rows().iter().map(|row| json!({"evidence_id":row.id.get(),"proof":row.proof.label(),"completeness":row.completeness.label(),"proof_detail":format!("{:?}",row.proof),"completeness_detail":format!("{:?}",row.completeness),"sources":row.sources.iter().map(|id| id.get()).collect::<Vec<_>>()})).collect::<Vec<_>>()));
+    record.insert("source_mappings".to_owned(), json!(semantics.source_mappings().iter().map(|row| json!({"source_mapping_id":row.id.get(),"source":locator_record(&row.locator),"kind":row.kind.label()})).collect::<Vec<_>>()));
+
     record
 }
 
@@ -606,6 +619,7 @@ pub(crate) enum Projection {
     Full,
     LocalOrigins,
     ParameterPorts,
+    Variable(ProcedureId),
 }
 
 pub(crate) fn inventory(
@@ -1066,19 +1080,28 @@ fn inventory_selected(
         pool
     });
     let procedures = procedures.iter()
-        .map(|procedure| procedure_record(
-            &provider, dispatch_pool.as_ref(), procedure, budget, cancellation, &snapshots,
-            flow_by_procedure.get(&procedure.id()).copied(),
-        ))
+        .map(|procedure| {
+            if matches!(projection, Projection::Variable(target) if target != procedure.id()) {
+                return Value::Object(procedure_body_record(procedure, &snapshots));
+            }
+            procedure_record(
+                &provider, dispatch_pool.as_ref(), procedure, budget, cancellation, &snapshots,
+                flow_by_procedure.get(&procedure.id()).copied(),
+            )
+        })
         .collect::<Vec<_>>();
     let contextual = caller.and_then(|(caller, cap)| artifact.procedure_handle(caller)
         .map(|root| contextual_callback_dispatch(&provider, &root, cap, &snapshots, cancellation, budget)));
     // The existing native renderer supplies the full diagnostic CFG/IR view.
     // Machine consumers use the structured rows above, never parse this text.
     let selection = caller.map_or(SemanticIrSelection::Artifact, |(id, _)| SemanticIrSelection::Procedure(id));
-    let diagnostic_ir = match render_semantic_ir(artifact, selection, SemanticIrLimits::default()) {
-        Ok(view) => json!({"text": view.semantic_ir, "truncated": view.truncated}),
-        Err(error) => json!({"outcome":"error", "diagnostic":error.to_string()}),
+    let diagnostic_ir = if matches!(projection, Projection::Variable(_)) {
+        Value::Null
+    } else {
+        match render_semantic_ir(artifact, selection, SemanticIrLimits::default()) {
+            Ok(view) => json!({"text": view.semantic_ir, "truncated": view.truncated}),
+            Err(error) => json!({"outcome":"error", "diagnostic":error.to_string()}),
+        }
     };
     // 文件 materialization 与子查询分别完成；不能将后续 dispatch/binder
     // 失败或预算拒绝包装成完整、空的语义清单。
@@ -1108,6 +1131,8 @@ fn inventory_selected(
         "contextual_callback_dispatch": contextual,
         "coverage_scope": if caller.is_some() {
             "selected_caller_candidate_queries_not_global_completion"
+        } else if matches!(projection, Projection::Variable(_)) {
+            "selected_procedure_flow_and_file_body_returns"
         } else {
             "file_materialization_and_candidate_queries_not_global_completion"
         },

@@ -123,7 +123,7 @@ struct Arguments {
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  rqg-graph session --repo PATH (JSONL argv: calls-batch incoming|outgoing JSON-array-of-{target_id,file} or snapshot-key)\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins] | --parameter-ports] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
+    "Usage:\n  rqg-graph session --repo PATH (JSONL argv: calls-batch incoming|outgoing JSON-array-of-{target_id,file} or snapshot-key)\n  rqg-graph declarations --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph references --repo PATH (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-usages N] [--language python] [--format json] [--pretty]\n  rqg-graph imports --repo PATH [--file REL_PATH] [--language python] [--format json] [--pretty]\n  rqg-graph exports --repo PATH [--file REL_PATH] [--format json] [--pretty]\n  rqg-graph calls --repo PATH --direction incoming|outgoing (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--max-files N] [--max-sites N] [--format json] [--pretty]\n  rqg-graph inheritance --repo PATH --direction ancestors|descendants|member-family (--target-id ID --file REL_PATH | --target-fqn FQ_NAME [--file REL_PATH]) [--format json] [--pretty]\n  rqg-graph flow-state --repo PATH --file REL_PATH [--language python [--local-origins] | [--target-id ID] [--parameter-ports]] [--format json] [--pretty]\n  rqg-graph async-usage --repo PATH --file REL_PATH [--language python] [--format json] [--pretty]\n  rqg-graph contract-evidence --repo PATH --target-id ID --file REL_PATH --contracts-json PATH [--format json] [--pretty]\n  rqg-graph --help\n\nExport native Bifrost facts with semantic evidence for the selected operation and source scope."
 }
 
 fn next_value(
@@ -452,7 +452,8 @@ fn parse_arguments_from(
             if file.is_none() {
                 return Err(format!("{operation} requires --file REL_PATH"));
             }
-            if target_fqn.is_some() || target_id.is_some() || max_files_seen || max_usages_seen {
+            let scoped = command == Command::FlowState && !python_only;
+            if target_fqn.is_some() || (!scoped && target_id.is_some()) || max_files_seen || max_usages_seen {
                 return Err(format!("{operation} accepts only a file-scoped query"));
             }
             if direction_seen || max_sites_seen {
@@ -915,6 +916,7 @@ fn declarations_document(
         "workspace": {
             "session_snapshot_check": true,
             "parameter_ports": true,
+            "variable_procedure_flow": cfg!(feature = "flow"),
             "files_total": files.len(),
             "files_analyzed": analyzed_files,
             "files_partial": partial_files,
@@ -1032,7 +1034,7 @@ fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
             repository: arguments.repository,
             file: arguments.file.expect("flow-state file validated"),
             python_only: arguments.python_only,
-        }, arguments.local_origins, arguments.parameter_ports)?,
+        }, arguments.local_origins, arguments.parameter_ports, arguments.target_id.as_deref())?,
         #[cfg(not(feature = "flow"))]
         Command::FlowState => return Err("flow-state requires the Graph 'flow' feature".into()),
         #[cfg(feature = "flow")]

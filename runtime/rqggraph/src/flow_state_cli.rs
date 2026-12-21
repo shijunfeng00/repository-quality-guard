@@ -13,7 +13,7 @@ use brokk_bifrost_flow::analyzer::semantic::{
 };
 use brokk_bifrost_flow::flow_state::{
     FlowRelation, FlowStateAxis, FlowStateDerivation, FlowStateRequest, FlowSubject,
-    FlowSubjectKind, StateEventClass, flow_state_for_materialized_artifact,
+    FlowSubjectKind, StateEventClass, flow_state_for_materialized_artifact, flow_state_for_materialized_procedure,
 };
 use rqg_graph::provenance::{ProviderRun, QueryBudget, QueryTermination};
 use rqg_graph::{AnalyzerConfig, FactsAdapter, FilesystemProject};
@@ -586,8 +586,8 @@ fn procedure_record(
     record
 }
 
-pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool) -> Result<Value, Box<dyn Error>> {
-    let mut results = run_files(arguments.repository, vec![arguments.file], arguments.python_only, local_origins, parameter_ports)?;
+pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool, target_id: Option<&str>) -> Result<Value, Box<dyn Error>> {
+    let mut results = run_files(arguments.repository, vec![arguments.file], arguments.python_only, local_origins, parameter_ports, target_id)?;
     Ok(results.remove(0))
 }
 
@@ -596,7 +596,7 @@ pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>, local_origins: boo
     if paths.is_empty() || paths.len() > 32 {
         return Err("flow-state batch requires 1..32 files".into());
     }
-    let results = run_files(repository, paths, true, local_origins, false)?;
+    let results = run_files(repository, paths, true, local_origins, false, None)?;
     let model = &results[0]["provider_run"]["semantic_model_sha256"];
     if results.iter().any(|r| &r["provider_run"]["semantic_model_sha256"] != model)
         || !provider_panic_diagnostics().is_empty() {
@@ -607,7 +607,7 @@ pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>, local_origins: boo
     Ok(reply)
 }
 
-fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_origins: bool, parameter_ports: bool) -> Result<Vec<Value>, Box<dyn Error>> {
+fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_origins: bool, parameter_ports: bool, target_id: Option<&str>) -> Result<Vec<Value>, Box<dyn Error>> {
     for path in &paths { validate_relative_path(path)?; }
     let project = FilesystemProject::new(repository)?;
     let (files, omissions) = project.all_files_with_omissions()?;
@@ -669,8 +669,26 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             if local_origins {
                 request = request.for_local_origins();
             }
-            let state = flow_state_for_materialized_artifact(&workspace, file, outcome, &mut request);
-            Ok::<_, Box<dyn Error>>((state, artifact, materialization))
+            let selected = if let Some(target_id) = target_id {
+                let artifact = artifact.as_ref().ok_or("variable flow has no semantic artifact")?;
+                let declarations = adapter.declarations(file);
+                let mut matches = declarations.iter().filter(|unit| {
+                    matches!(unit.kind().identity_label(), "function" | "method")
+                        && unit.declaration_id().to_string() == target_id
+                });
+                let (Some(target), None) = (matches.next(), matches.next()) else {
+                    return Err("variable flow could not resolve a unique declaration".into());
+                };
+                Some(crate::contract_evidence_cli::procedure_for_declaration(analyzer, artifact, target)
+                    .ok_or("variable flow could not resolve a unique procedure")?)
+            } else {
+                None
+            };
+            let state = match &selected {
+                Some(procedure) => flow_state_for_materialized_procedure(&workspace, file, outcome, procedure, &mut request),
+                None => flow_state_for_materialized_artifact(&workspace, file, outcome, &mut request),
+            };
+            Ok::<_, Box<dyn Error>>((state, artifact, materialization, selected.map(|procedure| procedure.id())))
         }));
 
         let analyzed = analyzer.is_analyzed(file);
@@ -682,7 +700,7 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         let mut native_semantics = json!({"outcome": "unavailable"});
         let execution_failure;
         let (procedures, mut status, mut diagnostics) = match flow_state {
-            Ok(Ok((flow_state, artifact, materialization))) => {
+            Ok(Ok((flow_state, artifact, materialization, selected))) => {
                 execution_failure = crate::native_semantics_cli::flow_query_termination(&flow_state, &cancellation);
                 native_semantics = catch_unwind(AssertUnwindSafe(|| {
                     use crate::native_semantics_cli::Projection;
@@ -690,6 +708,8 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
                         Projection::ParameterPorts
                     } else if local_origins {
                         Projection::LocalOrigins
+                    } else if let Some(procedure) = selected {
+                        Projection::Variable(procedure)
                     } else {
                         Projection::Full
                     };
@@ -802,6 +822,10 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         } else {
             format!("flow-state:file:{file_path}")
         };
+        let query_scope = match target_id {
+            Some(id) => format!("{query_scope}:target:{id}"),
+            None => query_scope,
+        };
         let provider_run = ProviderRun::capture(
             project.as_ref(),
             &AnalyzerConfig::default(),
@@ -879,7 +903,7 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
             "status": status,
             "query": {
-                "scope": "single_file",
+                "scope": if target_id.is_some() { "single_procedure" } else { "single_file" },
                 "file": path.to_string_lossy(),
                 "parse_completeness": parse_completeness,
                 "procedures": procedures.len(),

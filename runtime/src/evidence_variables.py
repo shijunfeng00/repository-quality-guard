@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 
 from .source_call_contracts import python_source_span, source_function_signature
@@ -526,6 +527,41 @@ def _source_gaps(procedure, mappings, path, raw, max_edges):
     return rows
 
 
+class _ScopedFlowUnavailable(Exception):
+    """An indexed procedure cannot cover the requested evidence."""
+
+
+def _query_procedure_flow(repository, owner, snapshot, *, parameter_ports=False):
+    """Load the validated Flow row for one indexed declaration."""
+    from .evidence_lookup import query_graph
+
+    result = query_graph(
+        repository,
+        "flow-state",
+        file=owner["source_path"],
+        target_id=owner["declaration_id"],
+        parameter_ports=parameter_ports,
+    )
+    if result.snapshot.get("sha256") != snapshot:
+        raise RuntimeError("变量与声明查询的源码快照不一致")
+    native = result.coverage.get("native_semantics") or {}
+    if result.query_failed or len(result.records) != 1:
+        raise _ScopedFlowUnavailable
+    wire_id = result.records[0]["procedure_wire_id"]
+    matches = [
+        row
+        for row in native.get("procedures", ())
+        if row["identity"]["procedure_wire_id"] == wire_id
+        and row["identity"]["snapshot_match"]
+        and row["identity"]["source"]["source_path"] == owner["source_path"]
+        and matches_declaration(row["identity"]["source"], owner)
+        and row["kind"] not in {"lambda", "initializer"}
+    ]
+    if len(matches) != 1:
+        raise _ScopedFlowUnavailable
+    return result
+
+
 def render_variable_context(parsed, repository, declarations, indexed, path):
     """Render one bounded public Evidence response from source-verified Graph records.
 
@@ -541,10 +577,35 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
     """
     from .evidence_lookup import query_graph
 
-    snapshot = declarations.snapshot["sha256"]
     if path is None:
         raise ValueError("变量查询目标未解析，请使用 --file 与 --line 或 --symbol")
-    result = query_graph(repository, "flow-state", file=path)
+    try:
+        if (
+            indexed is None
+            or indexed["kind"] not in {"function", "method"}
+            or indexed["source_path"] != path
+            or declarations.coverage.get("workspace", {}).get("variable_procedure_flow")
+            is not True
+        ):
+            raise _ScopedFlowUnavailable
+        scoped = _query_procedure_flow(
+            repository, indexed, declarations.snapshot["sha256"]
+        )
+        return _render_variable_flow(
+            parsed, repository, declarations, indexed, path, scoped, scoped_flow=True
+        )
+    except _ScopedFlowUnavailable:
+        result = query_graph(repository, "flow-state", file=path)
+        return _render_variable_flow(
+            parsed, repository, declarations, indexed, path, result
+        )
+
+
+def _render_variable_flow(
+    parsed, repository, declarations, indexed, path, result, *, scoped_flow=False
+):
+    """Project Flow and assemble the source-bound cross-procedure evidence."""
+    snapshot = declarations.snapshot["sha256"]
     if result.snapshot["sha256"] != snapshot:
         raise RuntimeError("变量与声明查询的源码快照不一致")
     document = {
@@ -564,6 +625,15 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
     native = result.coverage.get("native_semantics") or {}
     procedures = native.get("procedures", ())
     procedure = _procedure(procedures, indexed, parsed.symbol, parsed.line, path)
+    if scoped_flow and (
+        procedure is None
+        or procedure["identity"]["procedure_wire_id"]
+        != result.records[0]["procedure_wire_id"]
+        or procedure["lexical_parent_id"] is not None
+        or procedure["captures"]
+        or (result.status == "COMPLETE" and len(procedures) > 1)
+    ):
+        raise _ScopedFlowUnavailable
     if result.query_failed:
         reasons.append("native_flow_query_stopped")
     elif procedure is None:
@@ -589,6 +659,8 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
         annotations, signature = (
             _python_signature(raw, source_range) if path.endswith(".py") else ({}, None)
         )
+        if scoped_flow and target != indexed:
+            raise _ScopedFlowUnavailable
         document["target"] = {
             **identity,
             "declaration": target,
@@ -714,6 +786,16 @@ def render_variable_context(parsed, repository, declarations, indexed, path):
                 "parameter_ports"
             )
             is True,
+            load_sibling_ports=(
+                partial(
+                    _query_procedure_flow,
+                    repository,
+                    snapshot=snapshot,
+                    parameter_ports=True,
+                )
+                if scoped_flow
+                else None
+            ),
         )
     from .evidence_lookup import confirm_graph_snapshot
 

@@ -950,11 +950,22 @@ def _read_graph_document(
             _poison_graph_session(process, stderr, reader, state)
             raise GraphSessionUnusableError("Graph Session 已提前退出或 stdin 不可用")
         request_id = next(request_ids)
-        request = json.dumps(
-            {"id": request_id, "argv": arguments},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
+        command = {"id": request_id, "argv": arguments}
+        trace_cache = _TRACE_CACHE.get()
+        receipt_key = ["native-read-receipt-v1", arguments]
+        if (
+            trace_cache is not None
+            and trace_cache.root == root
+            and state.get("interactive_reads") is True
+            and timeout_seconds is None
+            and session_timeout is None
+            and operation in {"calls", "calls-batch", "flow-state"}
+        ):
+            command["rqg_read_scope"] = trace_cache.facts.identity
+            previous = trace_cache.facts.load(receipt_key)
+            if previous is not None:
+                command["rqg_prior_reads"] = previous
+        request = json.dumps(command, ensure_ascii=False, separators=(",", ":"))
         try:
             process.stdin.write(request + "\n")
             process.stdin.flush()
@@ -1002,6 +1013,11 @@ def _read_graph_document(
         if not isinstance(document, dict):
             _poison_graph_session(process, stderr, reader, state)
             raise GraphSessionUnusableError("Graph Session result 必须是 JSON object")
+        if operation == "snapshot-key":
+            state["interactive_reads"] = document.get("interactive_reads") is True
+        receipt = document.pop("rqg_interactive_read_receipt", None)
+        if receipt is not None and "rqg_read_scope" in command:
+            trace_cache.facts.stage(receipt_key, receipt)
     else:
         command = [
             get_graph_cli_executable(),
@@ -1153,6 +1169,7 @@ def query_graph(
     contract_input: ContractEvidenceInput | None = None,
     local_origins: bool = False,
     parameter_ports: bool = False,
+    parameter_read_at: tuple[int, int] | None = None,
     language: str | None = None,
     timeout_seconds: float | None = None,
 ) -> GraphQueryResult:
@@ -1172,6 +1189,7 @@ def query_graph(
         contract_input: Source-bound TypedDict domain DTO required by
             ``contract-evidence``; it contains no Python-derived graph/guard/effect proof.
         parameter_ports: Preserve full flow and only project native parameter identities.
+        parameter_read_at: Optional exact argument byte interval for a scoped port probe.
         local_origins: Request local scalar provenance without cross-call pruning or field analysis.
         language: Optional Python analyzer scope. Older CLIs that reject the
             scope option retain their original full-workspace query behavior.
@@ -1246,6 +1264,11 @@ def query_graph(
         if operation != "flow-state" or language is not None or local_origins:
             raise ValueError("形参追踪仅适用于无语言过滤的 flow-state")
         arguments.append("--parameter-ports")
+    if parameter_read_at is not None:
+        start, end = parameter_read_at
+        if not parameter_ports or target_id is None or not 0 <= start < end:
+            raise ValueError("形参读取需要目标声明与有效的实参字节范围")
+        arguments.extend(("--parameter-read-at", f"{start}:{end}"))
     if local_origins:
         if operation != "flow-state" or language != "python":
             raise ValueError("局部控制流仅适用于 Python flow-state")
@@ -1322,6 +1345,7 @@ def query_graph(
         language,
         local_origins,
         target_id=target_id if procedure_flow else None,
+        parameter_read_at=parameter_read_at,
     )
     if (
         evidence_cache
@@ -1560,6 +1584,7 @@ def _decode_graph(
     local_origins=False,
     *,
     target_id=None,
+    parameter_read_at=None,
 ):
     """Validate live, batched and stored Graph documents identically."""
     schema = {
@@ -1612,6 +1637,8 @@ def _decode_graph(
     if parameter_ports or target_id is not None:
         projection = ":parameter-ports" if parameter_ports else ""
         target = f":target:{target_id}" if target_id is not None else ""
+        if parameter_read_at is not None:
+            target += f":read:{parameter_read_at[0]}:{parameter_read_at[1]}"
         if provider.get("query_scope") != f"flow-state{projection}:file:{file}{target}":
             raise ValueError("Graph Flow 范围回执不符")
     if language == "python" and operation == "imports":

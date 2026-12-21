@@ -63,6 +63,7 @@ def parameter_trace(
     initial,
     *,
     parameter_ports=False,
+    parameter_read_at=False,
     load_sibling_ports=None,
 ):
     """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。
@@ -74,6 +75,7 @@ def parameter_trace(
         snapshot: 固定的源码快照身份。
         initial: 初始目标记录。
         parameter_ports: 按符号身份索引的参数端口。
+        parameter_read_at: 当前原生会话支持按实参字节范围探测入口参数。
         load_sibling_ports: 同文件其他声明的按需原生参数端口加载器。
 
     Returns:
@@ -107,30 +109,44 @@ def parameter_trace(
             reasons.append("trace_budget_reached")
         return result
 
-    def lookup(owner):
+    def lookup(owner, span=None):
         """按声明所有者取得或缓存其参数端口。
+
         Args:
             owner: 原生声明所有者记录。
+            span: 实参的字节范围，或 None 表示读取全部端口。
 
         Returns:
             该声明对应的参数端口集合。
         """
+        path = owner["source_path"]
         key = owner["declaration_id"]
-        if key not in ports:
-            path = owner["source_path"]
-            if (
-                load_sibling_ports is not None
-                and path == root["source_path"]
-                and key != root["declaration_id"]
-            ):
-                flow = load_sibling_ports(owner)
+        sibling = (
+            load_sibling_ports is not None
+            and path == root["source_path"]
+            and key != root["declaration_id"]
+        )
+        probe = span if sibling and parameter_read_at else None
+        cache_key = (key, probe)
+        if (key, None) in ports:
+            return ports[key, None]
+        if cache_key not in ports:
+            if sibling:
+                flow = load_sibling_ports(owner, parameter_read_at=probe)
             else:
                 if path not in files:
                     options = {"parameter_ports": True} if parameter_ports else {}
                     files[path] = checked("flow-state", file=path, **options)
                 flow = files[path]
-            ports[key] = _ports(flow, owner)
-        return ports[key]
+            if (
+                probe is not None
+                and flow.coverage["query"].get("local_read_probe_used") is True
+            ):
+                ports[cache_key] = ({}, set())
+            else:
+                ports[key, None] = _ports(flow, owner)
+                return ports[key, None]
+        return ports[cache_key]
 
     traces = {}
     for direction, context in document["indexed_calls"].items():
@@ -179,7 +195,8 @@ def parameter_trace(
                         continue
                     if upstream and name != formal:
                         continue
-                    actual = lookup(caller)[0].get(_span(arg))
+                    span = _span(arg)
+                    actual = lookup(caller, span)[0].get(span)
                     if not upstream and actual != name:
                         if (
                             level != 1

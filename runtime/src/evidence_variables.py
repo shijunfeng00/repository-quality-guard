@@ -531,7 +531,9 @@ class _ScopedFlowUnavailable(Exception):
     """An indexed procedure cannot cover the requested evidence."""
 
 
-def _query_procedure_flow(repository, owner, snapshot, *, parameter_ports=False):
+def _query_procedure_flow(
+    repository, owner, snapshot, *, parameter_ports=False, parameter_read_at=None
+):
     """Load the validated Flow row for one indexed declaration."""
     from .evidence_lookup import query_graph
 
@@ -541,6 +543,7 @@ def _query_procedure_flow(repository, owner, snapshot, *, parameter_ports=False)
         file=owner["source_path"],
         target_id=owner["declaration_id"],
         parameter_ports=parameter_ports,
+        parameter_read_at=parameter_read_at,
     )
     if result.snapshot.get("sha256") != snapshot:
         raise RuntimeError("变量与声明查询的源码快照不一致")
@@ -784,6 +787,10 @@ def _render_variable_flow(
             result,
             parameter_ports=declarations.coverage.get("workspace", {}).get(
                 "parameter_ports"
+            )
+            is True,
+            parameter_read_at=declarations.coverage.get("workspace", {}).get(
+                "parameter_read_at"
             )
             is True,
             load_sibling_ports=(

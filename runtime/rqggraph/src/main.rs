@@ -13,6 +13,7 @@ mod contract_evidence_guards;
 #[cfg(feature = "flow")]
 mod contract_evidence_observations;
 mod declaration_projection;
+mod interactive_reads;
 mod catalog_syntax;
 mod entry_coverage;
 mod exports_cli;
@@ -119,6 +120,7 @@ struct Arguments {
     contracts_json: Option<PathBuf>,
     local_origins: bool,
     parameter_ports: bool,
+    parameter_read_at: Option<(usize, usize)>,
     python_only: bool,
 }
 
@@ -194,6 +196,7 @@ fn parse_arguments_from(
     let mut contracts_json = None;
     let mut local_origins = false;
     let mut parameter_ports = false;
+    let mut parameter_read_at = None;
     let mut python_only = false;
     let mut query_options_seen = false;
 
@@ -215,6 +218,17 @@ fn parse_arguments_from(
                 }
             }
             Some("--parameter-ports") if !parameter_ports => parameter_ports = true,
+            Some("--parameter-read-at") if parameter_read_at.is_none() => {
+                let value = next_value(&mut arguments, "--parameter-read-at")?;
+                let (start, end) = value.to_str().and_then(|s| s.split_once(':'))
+                    .ok_or("--parameter-read-at requires START:END bytes")?;
+                let start = start.parse::<usize>().map_err(|_| "invalid start byte")?;
+                let end = end.parse::<usize>().map_err(|_| "invalid end byte")?;
+                if start >= end {
+                    return Err("invalid parameter read span".into());
+                }
+                parameter_read_at = Some((start, end));
+            }
             Some("--local-origins") if !local_origins => local_origins = true,
             Some("--pretty") => pretty = true,
             Some("--language") => {
@@ -324,6 +338,9 @@ fn parse_arguments_from(
     }
     if parameter_ports && (command != Command::FlowState || python_only || local_origins) {
         return Err("--parameter-ports requires flow-state without a language filter".into());
+    }
+    if parameter_read_at.is_some() && (!parameter_ports || target_id.is_none()) {
+        return Err("--parameter-read-at requires --parameter-ports and --target-id".into());
     }
     if local_origins && (command != Command::FlowState || !python_only) {
         return Err("--local-origins requires flow-state --language python".into());
@@ -491,6 +508,7 @@ fn parse_arguments_from(
         contracts_json,
         local_origins,
         parameter_ports,
+        parameter_read_at,
         python_only,
     }))
 }
@@ -917,6 +935,7 @@ fn declarations_document(
             "session_snapshot_check": true,
             "parameter_ports": true,
             "variable_procedure_flow": cfg!(feature = "flow"),
+            "parameter_read_at": cfg!(feature = "flow"),
             "files_total": files.len(),
             "files_analyzed": analyzed_files,
             "files_partial": partial_files,
@@ -1034,7 +1053,7 @@ fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
             repository: arguments.repository,
             file: arguments.file.expect("flow-state file validated"),
             python_only: arguments.python_only,
-        }, arguments.local_origins, arguments.parameter_ports, arguments.target_id.as_deref())?,
+        }, arguments.local_origins, arguments.parameter_ports, arguments.target_id.as_deref(), arguments.parameter_read_at)?,
         #[cfg(not(feature = "flow"))]
         Command::FlowState => return Err("flow-state requires the Graph 'flow' feature".into()),
         #[cfg(feature = "flow")]
@@ -1168,11 +1187,13 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                     "sha256":current.sha256,
                     "configuration": format!("{:#?}", AnalyzerConfig::default()),
                     "reusable":plain_source_session(&repository)?,
+                    "interactive_reads":true,
                 }));
             }
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
-            let document = if let Some((direction, items)) = batch {
+            let run = || -> Result<Value, Box<dyn Error>> {
+              let doc = if let Some((direction, items)) = batch {
                 clear_provider_panic_diagnostics();
                 calls_cli::batch(repository.clone(), direction, items)?
             } else if let Some(paths) = flow_batch {
@@ -1203,6 +1224,18 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                        "sha256":snapshot.sha256, "provider_run":run})
             } else {
                 document_for(arguments)?
+            };
+              Ok(doc)
+            };
+            let document = if let Some(scope) = request["rqg_read_scope"].as_str()
+                && let Some(snapshot) = SESSION_VERIFIED_SNAPSHOT.with(|slot| slot.borrow().clone())
+            {
+                interactive_reads::query(
+                    &repository, &snapshot, args, scope,
+                    request.get("rqg_prior_reads").cloned(), run,
+                )?
+            } else {
+                run()?
             };
             SESSION_IMAGE.with(|slot| slot.borrow().as_ref().map(SessionImage::verify).transpose())?;
             // 只读元数据不发布模型，不改变该会话的已激活身份。

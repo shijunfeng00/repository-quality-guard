@@ -586,8 +586,8 @@ fn procedure_record(
     record
 }
 
-pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool, target_id: Option<&str>) -> Result<Value, Box<dyn Error>> {
-    let mut results = run_files(arguments.repository, vec![arguments.file], arguments.python_only, local_origins, parameter_ports, target_id)?;
+pub(crate) fn document(arguments: Arguments, local_origins: bool, parameter_ports: bool, target_id: Option<&str>, parameter_read_at: Option<(usize, usize)>) -> Result<Value, Box<dyn Error>> {
+    let mut results = run_files(arguments.repository, vec![arguments.file], arguments.python_only, local_origins, parameter_ports, target_id, parameter_read_at)?;
     Ok(results.remove(0))
 }
 
@@ -596,7 +596,7 @@ pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>, local_origins: boo
     if paths.is_empty() || paths.len() > 32 {
         return Err("flow-state batch requires 1..32 files".into());
     }
-    let results = run_files(repository, paths, true, local_origins, false, None)?;
+    let results = run_files(repository, paths, true, local_origins, false, None, None)?;
     let model = &results[0]["provider_run"]["semantic_model_sha256"];
     if results.iter().any(|r| &r["provider_run"]["semantic_model_sha256"] != model)
         || !provider_panic_diagnostics().is_empty() {
@@ -607,7 +607,7 @@ pub(crate) fn batch(repository: PathBuf, paths: Vec<PathBuf>, local_origins: boo
     Ok(reply)
 }
 
-fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_origins: bool, parameter_ports: bool, target_id: Option<&str>) -> Result<Vec<Value>, Box<dyn Error>> {
+fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_origins: bool, parameter_ports: bool, target_id: Option<&str>, parameter_read_at: Option<(usize, usize)>) -> Result<Vec<Value>, Box<dyn Error>> {
     for path in &paths { validate_relative_path(path)?; }
     let project = FilesystemProject::new(repository)?;
     let (files, omissions) = project.all_files_with_omissions()?;
@@ -684,11 +684,39 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             } else {
                 None
             };
-            let state = match &selected {
+            // The binding read inventory is built from the same immutable IR
+            // before applying its control mask. Property Flow adds property
+            // events and kills, never additional ordinary binding reads.
+            let probe = selected.as_ref().zip(parameter_read_at).and_then(|(procedure, span)| {
+                if procedure.semantics().properties().is_async || !procedure.semantics().captures().is_empty() {
+                    return None;
+                }
+                let mut local = FlowStateRequest::new(&cancellation).for_local_origins();
+                let state = flow_state_for_materialized_procedure(&workspace, file, outcome.clone(), procedure, &mut local);
+                let [row] = state.procedures.as_slice() else { return None };
+                if crate::native_semantics_cli::flow_query_termination(&state, &cancellation).is_some() {
+                    return None;
+                }
+                let mut bindings = row.events.iter().filter_map(|event| {
+                    (event.event_class == StateEventClass::Read
+                        && &event.site.file == file
+                        && (event.site.range.start_byte, event.site.range.end_byte) == span)
+                        .then_some(&event.subject)
+                }).filter_map(|subject| match subject {
+                    FlowSubject::Binding { value } => Some(*value),
+                    _ => None,
+                });
+                let (Some(binding), None) = (bindings.next(), bindings.next()) else { return None };
+                procedure.semantics().value(binding)
+                    .is_some_and(|value| value.kind == SemanticValueKind::Local)
+                    .then_some(state)
+            });
+            let used_read_probe = probe.is_some();
+            let state = probe.unwrap_or_else(|| match &selected {
                 Some(procedure) => flow_state_for_materialized_procedure(&workspace, file, outcome, procedure, &mut request),
                 None => flow_state_for_materialized_artifact(&workspace, file, outcome, &mut request),
-            };
-            Ok::<_, Box<dyn Error>>((state, artifact, materialization, selected.map(|procedure| procedure.id())))
+            });
+            Ok::<_, Box<dyn Error>>((state, artifact, materialization, selected.map(|procedure| procedure.id()), used_read_probe))
         }));
 
         let analyzed = analyzer.is_analyzed(file);
@@ -699,8 +727,10 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
         };
         let mut native_semantics = json!({"outcome": "unavailable"});
         let execution_failure;
+        let mut read_probe_used = false;
         let (procedures, mut status, mut diagnostics) = match flow_state {
-            Ok(Ok((flow_state, artifact, materialization, selected))) => {
+            Ok(Ok((flow_state, artifact, materialization, selected, used_read_probe))) => {
+                read_probe_used = used_read_probe;
                 execution_failure = crate::native_semantics_cli::flow_query_termination(&flow_state, &cancellation);
                 native_semantics = catch_unwind(AssertUnwindSafe(|| {
                     use crate::native_semantics_cli::Projection;
@@ -826,6 +856,10 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             Some(id) => format!("{query_scope}:target:{id}"),
             None => query_scope,
         };
+        let query_scope = match parameter_read_at {
+            Some((start, end)) => format!("{query_scope}:read:{start}:{end}"),
+            None => query_scope,
+        };
         let provider_run = ProviderRun::capture(
             project.as_ref(),
             &AnalyzerConfig::default(),
@@ -896,7 +930,7 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             })
             .sum::<usize>();
 
-        Ok(json!({
+        let mut document = json!({
             "schema": "rqg.graph.flow_state.v1",
             "provider": "bifrost-native-flow-state",
             "provider_version": rqg_graph::provenance::BIFROST_VERSION,
@@ -921,7 +955,11 @@ fn run_files(repository: PathBuf, paths: Vec<PathBuf>, python_only: bool, local_
             "source_snapshot": source_snapshot_record,
             "provider_panics": provider_panics,
             "omissions": omission_rows,
-        }))
+        });
+        if parameter_read_at.is_some() {
+            document["query"]["local_read_probe_used"] = json!(read_probe_used);
+        }
+        Ok(document)
     };
     if paths.len() == 1 { return Ok(vec![evaluate(&paths[0])?]); }
     // Share verified inputs. Dispatch larger files first and return results in request order.

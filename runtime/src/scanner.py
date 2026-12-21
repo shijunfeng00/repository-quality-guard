@@ -35,25 +35,21 @@ from .topology_facts import (
 )
 
 
-def snapshot_only_rule_findings(
+def snapshot_source_findings(
     analysis_snapshot: RepositoryAnalysisSnapshot,
     selected_paths: set[str] | frozenset[str] | None = None,
-    relation_graph: RepositoryRelationGraph | None = None,
 ) -> tuple[tuple[Finding, ...], ...]:
-    """在同一不可变源码快照上共享局部规则及关系合同发现。
+    """从已捕获的源码计算不依赖原生会话的局部规则和调用合同。
 
     Args:
-        analysis_snapshot: Parsed source units and path order; callers own
-            repository-wide topology and selected-file policy separately.
-        selected_paths: 可选审计文件范围；未指定时扫描所有已解析单元。
-        relation_graph: 由审计调用方已建立的同源关系图，直接扫描时按需构建。
+        analysis_snapshot: 本次审计的不可变源码和 AST。
+        selected_paths: 可选审计文件范围；未指定时检查全部已解析单元。
 
     Returns:
-        局部规则、源码调用合同以及参数必要性发现的分组。
+        局部规则与源码调用合同发现，分组顺序用于后续审计合并。
     """
     from .constructor_read_order import constructor_read_order_findings
     from .exception_handler_rule_objects import exception_handler_rule_findings
-    from .evidence_parameters import local_default_contract_findings
     from .partial_commit_flow import partial_commit_findings
     from .source_call_contracts import source_bound_call_findings
 
@@ -121,14 +117,39 @@ def snapshot_only_rule_findings(
         local[1],
         local[2] + local[3],
         tuple(source_bound_call_findings(analysis_snapshot, selected_paths)),
-        tuple(
-            local_default_contract_findings(
-                relation_graph
-                if relation_graph is not None
-                else RepositoryRelationGraph(analysis_snapshot),
-                selected_paths,
-            )
-        ),
+    )
+
+
+def snapshot_only_rule_findings(
+    analysis_snapshot: RepositoryAnalysisSnapshot,
+    selected_paths: set[str] | frozenset[str] | None = None,
+    relation_graph: RepositoryRelationGraph | None = None,
+    *,
+    source_findings: tuple[tuple[Finding, ...], ...] | None = None,
+) -> tuple[tuple[Finding, ...], ...]:
+    """合并本地源码发现与可能请求原生证据的参数合同。
+
+    Args:
+        analysis_snapshot: 本次审计的不可变源码和 AST。
+        selected_paths: 可选审计文件范围。
+        relation_graph: 审计已建立的同源图，直接扫描时按需构建。
+        source_findings: 预先计算的同一快照和范围的源码发现。
+
+    Returns:
+        生产和测试扫描共同使用的已排序发现分组。
+    """
+    from .evidence_parameters import local_default_contract_findings
+
+    if source_findings is None:
+        source_findings = snapshot_source_findings(analysis_snapshot, selected_paths)
+    graph = (
+        relation_graph
+        if relation_graph is not None
+        else RepositoryRelationGraph(analysis_snapshot)
+    )
+    return (
+        *source_findings,
+        tuple(local_default_contract_findings(graph, selected_paths)),
     )
 
 
@@ -169,7 +190,7 @@ class RepositoryScanner:
         self.native_mapping_overrides: dict[str, set[tuple[str, int, str]]] = (
             defaultdict(set)
         )
-        self._prepared_imports = None
+        self._prepared_inputs = None
         self.native_mapping_local_imports: dict[str, set[tuple[str, str]]] = (
             defaultdict(set)
         )
@@ -189,23 +210,25 @@ class RepositoryScanner:
         return files
 
     def schedule_topology(self, selected_files, build):
-        """Overlap independent native imports and Python topology on a captured revision.
+        """Overlap native imports with source computations on a captured revision.
 
         Args:
             selected_files: Optional focus set for the production pass.
-            build: Topology computation reading the same snapshot without Graph requests.
+            build: Source computation that does not issue native Graph requests.
         Returns:
-            Complete topology, with the selected import receipts held until scan.
+            Computed source facts. Import receipts and lexical futures are consumed by scan.
         """
         from concurrent.futures import ThreadPoolExecutor
         from contextvars import copy_context
 
+        from .native_boolean_calls import submit_boolean_candidates
         from .native_mapping_overrides import mapping_imports
         from .rule_schedule import module_pool
 
         files = self._select_files(selected_files)
         paths = frozenset(path.relative_to(self.root).as_posix() for path in files)
-        if module_pool(self.config, self.analysis_snapshot, paths) is None:
+        pool = module_pool(self.config, self.analysis_snapshot, paths)
+        if pool is None:
             return build()
         # Only this branch owns the native image until the join. No concurrent
         # reads from a JSONL session or concurrent mutation of its ExitStack.
@@ -213,9 +236,10 @@ class RepositoryScanner:
             imports = reader.submit(
                 copy_context().run, mapping_imports, self.analysis_snapshot, paths
             )
-            topology = build()
-            self._prepared_imports = (paths, imports.result())
-        return topology
+            candidates = submit_boolean_candidates(pool, self.analysis_snapshot, paths)
+            source_facts = build()
+            self._prepared_inputs = (paths, imports.result(), candidates)
+        return source_facts
 
     def scan(self, selected_files: set[Path] | None = None) -> ScanReport:
         """
@@ -236,17 +260,18 @@ class RepositoryScanner:
 
         paths = frozenset(path.relative_to(self.root).as_posix() for path in files)
         pool = module_pool(self.config, self.analysis_snapshot, paths)
-        pending = (
-            submit_boolean_candidates(pool, self.analysis_snapshot, paths)
-            if pool
-            else None
-        )
-        prepared, self._prepared_imports = self._prepared_imports, None
+        prepared, self._prepared_inputs = self._prepared_inputs, None
+        if prepared is not None and prepared[0] == paths:
+            _, prior_imports, pending = prepared
+        else:
+            prior_imports = None
+            pending = (
+                submit_boolean_candidates(pool, self.analysis_snapshot, paths)
+                if pool is not None
+                else None
+            )
         overrides, local_imports = native_mapping_overrides(
-            self.analysis_snapshot,
-            self.topology,
-            paths,
-            prepared[1] if prepared is not None and prepared[0] == paths else None,
+            self.analysis_snapshot, self.topology, paths, prior_imports
         )
         self.native_mapping_overrides.clear()
         self.native_mapping_local_imports.clear()

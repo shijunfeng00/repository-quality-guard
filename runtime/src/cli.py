@@ -109,7 +109,11 @@ from .relation_impact_reporting import (
 )
 from .python_dependency_facts import StaticPythonDependencyResolver
 from .ruff_runner import RuffRunner
-from .scanner import RepositoryScanner, snapshot_only_rule_findings
+from .scanner import (
+    RepositoryScanner,
+    snapshot_only_rule_findings,
+    snapshot_source_findings,
+)
 from .scoped_rule_policy import ScopedRuleMatcher
 from .semantic_heuristic_candidates import semantic_heuristic_candidate_findings
 from .semantic_review import (
@@ -1212,7 +1216,6 @@ def _scan_target_impl(
         profile=profile,
     )
 
-    current_relation_graph = RepositoryRelationGraph(active_analysis)
     selected_snapshot_paths = (
         {path.relative_to(target.root).as_posix() for path in target.focus_files}
         if target.focus_files
@@ -1226,14 +1229,21 @@ def _scan_target_impl(
     production_scanner = RepositoryScanner(
         target.root, production_config, active_analysis
     )
-    production_topology = production_scanner.schedule_topology(
-        selected_files,
-        lambda: normalized_topology(
-            current_relation_graph,
+
+    def prepare_source_facts():
+        """Build Python relation and rule facts while the native import reader runs."""
+        graph = RepositoryRelationGraph(active_analysis)
+        topology = normalized_topology(
+            graph,
             StaticPythonDependencyResolver.from_environment(),
             selected_paths=selected_snapshot_paths,
             quality_config=base_config,
-        ),
+        )
+        findings = snapshot_source_findings(active_analysis, selected_snapshot_paths)
+        return graph, topology, findings
+
+    current_relation_graph, production_topology, source_findings = (
+        production_scanner.schedule_topology(selected_files, prepare_source_facts)
     )
     compiler_entry = os.environ.get("RQG_PYRIGHT_ENTRY")
     checker = None
@@ -1282,7 +1292,10 @@ def _scan_target_impl(
             ),
         )
     shared_snapshot_findings = snapshot_only_rule_findings(
-        active_analysis, selected_snapshot_paths, current_relation_graph
+        active_analysis,
+        selected_snapshot_paths,
+        current_relation_graph,
+        source_findings=source_findings,
     )
     production_scanner.topology = production_topology
     production_scanner.shared_snapshot_findings = shared_snapshot_findings

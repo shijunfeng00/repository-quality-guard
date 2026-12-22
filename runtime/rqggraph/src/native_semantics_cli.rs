@@ -1060,22 +1060,29 @@ fn inventory_selected(
     let flow_by_procedure: BTreeMap<_, _> = flow.into_iter().flat_map(|flow| &flow.procedures)
         .map(|row| (row.procedure, row))
         .collect();
-    let provider = WorkspaceValueFlowProvider::new(workspace, ValueFlowCache::default());
+    let query_cache = crate::dependency_frontier::query_cache();
+    let provider = WorkspaceValueFlowProvider::new(workspace, query_cache.clone());
     let procedures = artifact.procedures().iter()
         .filter(|row| caller.is_none_or(|(caller, _)| row.id() == caller))
         .filter_map(|row| artifact.procedure_handle(row.id()))
         .collect::<Vec<_>>();
-    // These Python flow documents visit every call on this exact artifact.
+    // Queue only calls that the selected projection will visit.
     // With active models the task inventory also consumes dispatch and must
     // keep sharing the original value-flow provider's memoized outcomes.
     let dispatch_pool = (flow.is_some() && caller.is_none()
         && artifact.key().language().language() == Language::Python
         && provider.oracle().active_semantic_models().is_none()).then(|| {
         let pool = provider.oracle().prepare_workspace_dispatch_pool();
-        let calls = procedures.iter().flat_map(|procedure| {
+        let calls = procedures.iter()
+            .filter(|procedure| !crate::dependency_frontier::variable_enabled()
+                || !matches!(projection, Projection::Variable(target) if target != procedure.id()))
+            .flat_map(|procedure| {
             procedure.semantics().call_sites().iter()
                 .filter_map(|call| procedure.call_site_handle(call.id))
         }).collect::<Vec<_>>();
+        if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+            eprintln!("[RQG-PROFILE] flow dispatch prefetch sites={}", calls.len());
+        }
         pool.expect_calls(calls.iter());
         pool
     });
@@ -1092,6 +1099,7 @@ fn inventory_selected(
         .collect::<Vec<_>>();
     let contextual = caller.and_then(|(caller, cap)| artifact.procedure_handle(caller)
         .map(|root| contextual_callback_dispatch(&provider, &root, cap, &snapshots, cancellation, budget)));
+    crate::dependency_frontier::profile_cache(&query_cache);
     // The existing native renderer supplies the full diagnostic CFG/IR view.
     // Machine consumers use the structured rows above, never parse this text.
     let selection = caller.map_or(SemanticIrSelection::Artifact, |(id, _)| SemanticIrSelection::Procedure(id));

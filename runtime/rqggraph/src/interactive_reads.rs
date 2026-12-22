@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::cell::RefCell;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 
 use brokk_bifrost_analysis::analyzer::content_identity::WorkspaceContentIdentity;
@@ -20,7 +22,8 @@ use brokk_bifrost_analysis::analyzer::{
     analysis_epoch_digest, verify_read_set_for_artifact,
 };
 use brokk_bifrost_core::analyzer::project::Project;
-use brokk_bifrost_core::gitblob::ParseVariant;
+use brokk_bifrost_core::gitblob::{self, ParseVariant};
+use brokk_bifrost_analysis::analyzer::{IndexFamily, WorkspaceAnalyzer};
 use brokk_bifrost_core::analyzer::Language;
 use rqg_graph::{AnalyzerConfig, FactsAdapter, FilesystemProject, SourceSnapshot};
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,7 @@ type Answer = Result<Value, Box<dyn Error>>;
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Key {
     File { language: Language, path: Box<str>, blob: String, variant: Option<[u8; 32]> },
+    Index { family: String, name: Box<[u8]> },
     Absent { language: Language, path: Box<str> },
     Lookup { family: String, question: Box<LookupQuestion>, digest: StableDigest },
     Artifact { kind_name: String, path: Option<Box<str>>, digest: StableDigest },
@@ -78,6 +82,13 @@ const ARTIFACTS: &[DerivedArtifactKind] = &[
     DerivedArtifactKind::StructuralIndex,
 ];
 
+const INDEX_FAMILIES: &[IndexFamily] = &[
+    IndexFamily::DefinitionExact, IndexFamily::DefinitionNormalizedTail,
+    IndexFamily::DefinitionIdentifier, IndexFamily::ReferenceIdentifier,
+    IndexFamily::ImportPathSegment, IndexFamily::PackageMembership,
+    IndexFamily::Supertype, IndexFamily::SupertypeLookupPath, IndexFamily::PathSymbol,
+];
+
 impl Key {
     fn encode(key: &ReadKey) -> Option<Self> {
         match key {
@@ -87,6 +98,9 @@ impl Key {
                     ParseVariant::Empty => None,
                     ParseVariant::Digest(bytes) => Some(*bytes),
                 },
+            }),
+            ReadKey::Index { family, key } if crate::dependency_frontier_enabled() => Some(Self::Index {
+                family: family.stable_label().to_owned(), name: key.clone(),
             }),
             ReadKey::PathAbsent { language, rel_path } => Some(Self::Absent { language: *language, path: rel_path.clone() }),
             ReadKey::Lookup { kind, question, digest } => {
@@ -108,6 +122,10 @@ impl Key {
             Self::File { language, path, blob, variant } => ReadKey::file(
                 language, path, Oid::from_str(&blob).ok()?, variant.map_or(ParseVariant::Empty, ParseVariant::Digest),
             ),
+            Self::Index { family, name } => ReadKey::Index {
+                family: *INDEX_FAMILIES.iter().find(|item| item.stable_label() == family)?,
+                key: name,
+            },
             Self::Absent { language, path } => ReadKey::path_absent(language, path),
             Self::Lookup { family, question, digest } => ReadKey::lookup(lookup_kind(&family)?, *question, digest),
             Self::Artifact { kind_name, path, digest } => {
@@ -128,6 +146,8 @@ struct Receipt {
     source: Value,
     coverage: StableDigest,
     read_digest: StableDigest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    committed_tree: Option<String>,
     reads: Vec<Key>,
     document: Value,
 }
@@ -204,22 +224,72 @@ fn reusable_answer(document: &Value) -> bool {
         && document["native_semantics"]["query_stopped"] != true
 }
 
+fn variable_first_enabled() -> bool {
+    std::env::var_os("RQG_EXPERIMENT_VARIABLE_FIRST").as_deref()
+        != Some(std::ffi::OsStr::new("0"))
+}
+
 fn verify_current(
     workspace: &brokk_bifrost_analysis::analyzer::WorkspaceAnalyzer,
     head: &HeadInputs,
     identity: DerivedArtifactId,
     reads: &[ReadKey],
+    changed: Option<&ChangedFacts>,
 ) -> bool {
+    let start = std::time::Instant::now();
     let deadline = CancellationToken::default().with_timeout(std::time::Duration::from_secs(2));
     let _scope = AnalyzerQueryScope::with_cancellation(workspace.analyzer(), &deadline);
+    let unknown = ChangedFacts::without_base();
+    // Check cheap structural inputs before replaying expensive workspace lookups.
+    // The receipt is authenticated in its canonical order before this replay.
+    let mut ordered;
+    let reads = if variable_first_enabled() {
+        ordered = reads.to_vec();
+        ordered.sort_by_key(|key| match key {
+            ReadKey::File { .. } | ReadKey::PathAbsent { .. } | ReadKey::Index { .. } | ReadKey::Models(_) => 0,
+            ReadKey::Scope { .. } => 1,
+            _ => 2,
+        });
+        ordered.as_slice()
+    } else {
+        reads
+    };
+    let mut memo = LookupMemo::new();
     let verdict = verify_read_set_for_artifact(
-        identity, workspace, &ChangedFacts::without_base(), head, reads,
-        LookupReplayLimits::default(), &NoSummaryAnswers, &mut LookupMemo::new(),
+        identity, workspace, changed.unwrap_or(&unknown), head, reads,
+        LookupReplayLimits::default(), &NoSummaryAnswers, &mut memo,
     );
     if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
-        eprintln!("[RQG-PROFILE] verified read receipt keys={} verdict={:?}", reads.len(), verdict.changed());
+        eprintln!("[RQG-PROFILE] verified read receipt keys={} verdict={:?} elapsed_ms={} replay_ms={} deadline={} lookup_count={}",
+            reads.len(), verdict.changed(), start.elapsed().as_millis(), memo.replay_elapsed().as_millis(),
+            deadline.soft_deadline_passed() || deadline.is_cancelled(), memo.len());
+    }
+    if std::env::var_os("RQG_DIAGNOSE_SPELLINGS").is_some()
+        && let Some((kind, question, expected)) = reads.iter().find_map(|key| match key {
+            ReadKey::Lookup { kind, question, digest } if matches!(question,
+                LookupQuestion::WorkspaceFact { family: brokk_bifrost_analysis::analyzer::read_ledger::WorkspaceFactFamily::PythonModuleSpellings, .. })
+                => Some((*kind, question, *digest)),
+            _ => None,
+        })
+    {
+        drop(_scope);
+        let start = std::time::Instant::now();
+        let answer = LookupMemo::new().answer(workspace, kind, question, LookupReplayLimits::default(), &NoSummaryAnswers);
+        eprintln!("[RQG-PROFILE] independent PythonModuleSpellings replay present={} equal={} elapsed_ms={}",
+            answer.is_some(), answer == Some(expected), start.elapsed().as_millis());
     }
     matches!(verdict, ReadVerdict::Unchanged) && !deadline.is_cancelled()
+}
+
+pub(super) fn workspace_coverage(
+    analyzer: &dyn brokk_bifrost_analysis::analyzer::i_analyzer::IAnalyzer,
+    adapter: &FactsAdapter<'_>,
+    files: &std::collections::BTreeSet<brokk_bifrost_core::analyzer::ProjectFile>,
+) -> Result<StableDigest, serde_json::Error> {
+    Ok(StableDigest::sha256(serde_json::to_vec(
+        &files.iter().map(|file| (file.rel_path(), adapter.parse_completeness(file).label(),
+            analyzer.is_analyzed(file))).collect::<Vec<_>>(),
+    )?))
 }
 
 pub(super) fn query(
@@ -244,55 +314,180 @@ pub(super) fn query(
     let workspace = crate::open_workspace_with_progress(project, config)?;
     let analyzer = workspace.analyzer();
     let adapter = FactsAdapter::new(analyzer);
-    let coverage = StableDigest::sha256(serde_json::to_vec(
-        &files.iter().map(|file| (file.rel_path(), adapter.parse_completeness(file).label(), analyzer.is_analyzed(file))).collect::<Vec<_>>(),
-    )?);
-    let current = source_record(snapshot);
+    let coverage = workspace_coverage(analyzer, &adapter, &files)?;
     let selector = json!(selector);
-    let hashes = snapshot.files.iter().map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
-    let empty = StableDigest::sha256([]);
-    let epoch = analysis_epoch_digest();
-    let head = HeadInputs {
-        models: current_model_set_read_digest(analyzer).unwrap_or(empty),
-        policy_semantic_hash: empty, policy_source: empty, configuration: empty, epoch,
-    };
-    if let Some(mut old) = prior.and_then(|value| serde_json::from_value::<Receipt>(value).ok())
-        && old.selector == selector && old.scope == scope && old.coverage == coverage
-        && old.source["analysis_generation"] == current["analysis_generation"]
-        && old.source["coverage"] == current["coverage"]
-        && reusable_answer(&old.document)
-        && output_sources(&old.document, &hashes)
+    let context = Context::new(root, snapshot, &workspace, coverage);
+    let reusable = prior.and_then(|value| context.replay(selector.clone(), scope, value));
+    if let Some(document) = reusable {
+        return Ok(document);
+    }
+    context.capture(selector, scope, operation, execute, false)
+}
+
+struct BaseDelta {
+    root: String,
+    current: String,
+    tree: String,
+    facts: Arc<ChangedFacts>,
+}
+
+thread_local! {
+    static DELTA: RefCell<Option<BaseDelta>> = const { RefCell::new(None) };
+    static CLEAN: RefCell<Option<(String, Option<String>)>> = const { RefCell::new(None) };
+}
+
+fn committed_input(root: &Path, snapshot: &SourceSnapshot) -> Option<String> {
+    if !crate::dependency_frontier_enabled() {
+        return None;
+    }
+    CLEAN.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some((identity, tree)) = &*slot && identity == &snapshot.sha256 {
+            return tree.clone();
+        }
+        let tree = snapshot.git_tree.as_ref().cloned().filter(|_| {
+            let status = Command::new("git").args(["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all"])
+                .current_dir(root).output();
+            status.is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+                && snapshot.files.iter().all(|source| source.origin == "disk")
+        });
+        *slot = Some((snapshot.sha256.clone(), tree.clone()));
+        tree
+    })
+}
+
+fn base_delta(root: &Path, snapshot: &SourceSnapshot, workspace: &WorkspaceAnalyzer, tree: &str) -> Option<Arc<ChangedFacts>> {
+    if !crate::dependency_frontier_enabled() || snapshot.git_tree.as_deref() != Some(tree)
+        || tree.len() != 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        let identity = DerivedArtifactId::new(DerivedArtifactKind::DerivedQueryLayer, old.read_digest);
-        if let Some(reads) = std::mem::take(&mut old.reads).into_iter().map(Key::decode).collect::<Option<Vec<_>>>()
-            && !reads.is_empty()
-            && brokk_bifrost_analysis::analyzer::read_ledger::read_set_digest(&reads).digest() == old.read_digest
-            && verify_current(&workspace, &head, identity, &reads)
-            && refresh_source(&mut old.document, &old.source, &current).is_some()
+        return None;
+    }
+    DELTA.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(delta) = &*slot && delta.current == snapshot.sha256 && delta.root == snapshot.root
+            && delta.tree == tree
         {
-            if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
-                eprintln!("[RQG-PROFILE] interactive read reuse {operation} keys={}", reads.len());
+            return Some(Arc::clone(&delta.facts));
+        }
+        let repo = gitblob::discover(root)?;
+        if repo.workdir()?.canonicalize().ok()? != root {
+            return None;
+        }
+        let listing = Command::new("git").args(["ls-tree", "-rz", "--full-tree", tree])
+            .current_dir(root).output().ok()?;
+        if !listing.status.success() {
+            return None;
+        }
+        let mut blobs = Vec::new();
+        for entry in listing.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+            let (metadata, path) = std::str::from_utf8(entry).ok()?.split_once('\t')?;
+            let mut metadata = metadata.split(' ');
+            let mode = metadata.next()?;
+            let kind = metadata.next()?;
+            let oid = metadata.next()?;
+            if kind == "commit" || mode == "120000" {
+                return None;
             }
-            return Ok(old.document);
+            if kind == "blob" {
+                blobs.push((Box::from(path), Oid::from_str(oid).ok()?));
+            }
+        }
+        let started = std::time::Instant::now();
+        let facts = Arc::new(ChangedFacts::from_committed_tree(workspace, &blobs, &|oid| {
+            String::from_utf8(gitblob::read_blob(&repo, &oid.to_string()).ok()?).ok()
+        }));
+        if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+            eprintln!("[RQG-PROFILE] native_index_delta complete={} paths={} ns={} missing={:?}",
+                facts.is_complete(), blobs.len(), started.elapsed().as_nanos(), facts.incompleteness());
+        }
+        *slot = Some(BaseDelta { root: snapshot.root.clone(), current: snapshot.sha256.clone(),
+            tree: tree.to_owned(), facts: Arc::clone(&facts) });
+        Some(facts)
+    })
+}
+
+pub(super) struct Context<'a> {
+    root: &'a Path,
+    snapshot: &'a SourceSnapshot,
+    workspace: &'a WorkspaceAnalyzer,
+    current: Value,
+    hashes: BTreeMap<&'a str, &'a str>,
+    coverage: StableDigest,
+    head: HeadInputs,
+    pub(super) committed_tree: Option<String>,
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn new(root: &'a Path, snapshot: &'a SourceSnapshot, workspace: &'a WorkspaceAnalyzer,
+        coverage: StableDigest,
+    ) -> Self {
+        let empty = StableDigest::sha256([]);
+        Self {
+            root, snapshot, workspace, current: source_record(snapshot), coverage,
+            hashes: snapshot.files.iter().map(|file| (file.path.as_str(), file.sha256.as_str())).collect(),
+            head: HeadInputs {
+                models: current_model_set_read_digest(workspace.analyzer()).unwrap_or(empty),
+                policy_semantic_hash: empty, policy_source: empty, configuration: empty, epoch: analysis_epoch_digest(),
+            },
+            committed_tree: committed_input(root, snapshot),
         }
     }
 
-    let (result, ledger) = capture_query_reads(analyzer, execute);
-    let mut document = result?;
-    let keys = ledger.publishable_keys();
-    let encoded = keys.as_ref().and_then(|keys| keys.iter().map(Key::encode).collect::<Option<Vec<_>>>());
-    if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
-        let unsupported = keys.as_ref().and_then(|keys| keys.iter().find(|key| Key::encode(key).is_none()));
-        eprintln!("[RQG-PROFILE] interactive reads {operation} keys={} channels={:?} unsupported={unsupported:?}", ledger.len(), ledger.channels());
+    pub(super) fn replay(&self, selector: Value, scope: &str, prior: Value) -> Option<Value> {
+        let mut old: Receipt = serde_json::from_value(prior).ok()?;
+        if old.selector != selector || old.scope != scope || old.coverage != self.coverage
+            || old.source["analysis_generation"] != self.current["analysis_generation"]
+            || old.source["coverage"] != self.current["coverage"]
+            || !reusable_answer(&old.document)
+            || !output_sources(&old.document, &self.hashes)
+        {
+            return None;
+        }
+        let identity = DerivedArtifactId::new(DerivedArtifactKind::DerivedQueryLayer, old.read_digest);
+        let reads = std::mem::take(&mut old.reads).into_iter().map(Key::decode).collect::<Option<Vec<_>>>()?;
+        if reads.is_empty()
+            || brokk_bifrost_analysis::analyzer::read_ledger::read_set_digest(&reads).digest() != old.read_digest
+        {
+            return None;
+        }
+        let changed = reads.iter().any(|key| matches!(key, ReadKey::Index { .. }))
+            .then(|| old.committed_tree.as_deref()
+                .and_then(|tree| base_delta(self.root, self.snapshot, self.workspace, tree))).flatten();
+        if !verify_current(self.workspace, &self.head, identity, &reads, changed.as_deref()) {
+            return None;
+        }
+        refresh_source(&mut old.document, &old.source, &self.current)?;
+        if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+            eprintln!("[RQG-PROFILE] interactive read reuse {} keys={}", selector[0].as_str().unwrap_or("partition"), reads.len());
+        }
+        Some(old.document)
     }
-    if let Some(reads) = encoded && !reads.is_empty() && ledger.budget_dependences() == 0
-        && reusable_answer(&document) && output_sources(&document, &hashes)
-    {
-        let receipt = Receipt {
-            selector, scope: scope.to_owned(), source: current, coverage, read_digest: ledger.digest().digest(),
-            reads, document: document.clone(),
-        };
-        document["rqg_interactive_read_receipt"] = serde_json::to_value(receipt)?;
+
+    pub(super) fn capture(
+        &self, selector: Value, scope: &str, operation: &str, execute: impl FnOnce() -> Answer,
+        committed_only: bool,
+    ) -> Answer {
+        if committed_only && self.committed_tree.is_none() {
+            return execute();
+        }
+        let (result, ledger) = capture_query_reads(self.workspace.analyzer(), execute);
+        let mut document = result?;
+        let keys = ledger.publishable_keys();
+        let encoded = keys.as_ref().and_then(|keys| keys.iter().map(Key::encode).collect::<Option<Vec<_>>>());
+        if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+            let unsupported = keys.as_ref().and_then(|keys| keys.iter().find(|key| Key::encode(key).is_none()));
+            eprintln!("[RQG-PROFILE] interactive reads {operation} keys={} channels={:?} unsupported={unsupported:?} first_refusal={:?}", ledger.len(), ledger.channels(), ledger.first_refusal());
+        }
+        if let Some(reads) = encoded && !reads.is_empty() && ledger.budget_dependences() == 0
+            && reusable_answer(&document) && output_sources(&document, &self.hashes)
+        {
+            let receipt = Receipt {
+                selector, scope: scope.to_owned(), source: self.current.clone(), coverage: self.coverage,
+                read_digest: ledger.digest().digest(), reads, document: document.clone(),
+                committed_tree: self.committed_tree.clone(),
+            };
+            document["rqg_interactive_read_receipt"] = serde_json::to_value(receipt)?;
+        }
+        Ok(document)
     }
-    Ok(document)
 }

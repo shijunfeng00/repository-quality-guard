@@ -2,7 +2,7 @@
 name: repository-quality-guard
 description: 在新增功能、修复缺陷和重构时，先检索可复用接口、追踪调用与数据流，开发中运行受影响测试，交付前审计 Git 差异并复核修改证据。也支持裸目录审计。
 metadata:
-  version: "0.22.8"
+  version: "0.22.9"
   status: stable
 ---
 

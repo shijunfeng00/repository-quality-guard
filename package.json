@@ -1,6 +1,6 @@
 {
   "name": "repository-quality-guard-bootstrap",
-  "version": "0.22.8",
+  "version": "0.22.9",
   "private": true,
   "bin": {
     "rqg-bootstrap": "bootstrap/install.cjs"

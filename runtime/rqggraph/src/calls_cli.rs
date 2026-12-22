@@ -273,7 +273,7 @@ fn query_termination(
 }
 
 pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
-    execute(arguments, None)
+    execute(arguments, None, None)
 }
 
 #[derive(serde::Deserialize)]
@@ -288,6 +288,7 @@ pub(crate) fn batch(
     repository: PathBuf,
     direction: Direction,
     items: Vec<Selector>,
+    partitions: Option<Value>,
 ) -> Result<Value, Box<dyn Error>> {
     execute(
         Arguments {
@@ -300,10 +301,13 @@ pub(crate) fn batch(
             max_sites: crate::DEFAULT_MAX_USAGES,
         },
         Some(items),
+        partitions,
     )
 }
 
-fn execute(arguments: Arguments, batch: Option<Vec<Selector>>) -> Result<Value, Box<dyn Error>> {
+fn execute(
+    arguments: Arguments, batch: Option<Vec<Selector>>, partitions: Option<Value>,
+) -> Result<Value, Box<dyn Error>> {
     if let Some(file) = arguments.file.as_deref() {
         validate_relative_path(file)?;
     }
@@ -403,7 +407,10 @@ fn execute(arguments: Arguments, batch: Option<Vec<Selector>>) -> Result<Value, 
             // The same binder powers call_semantics witnesses; this keeps the
             // native calls.v1 rows and semantic witnesses on one algorithm.
             let binding_evidence = bind_call_sites_with_evidence(analyzer, &mut result.sites);
-            let (return_diagnostics, witnesses) = call_return_projection(&workspace, &result.sites);
+            let (return_diagnostics, witnesses) = {
+                let _scope = brokk_bifrost_core::profiling::scope("rqg.calls.return_projection");
+                call_return_projection(&workspace, &result.sites)
+            };
             for witness in witnesses {
                 let snapshot_match = source_hashes.get(&witness.caller_path)
                     == Some(&witness.caller_sha256)
@@ -567,6 +574,7 @@ fn execute(arguments: Arguments, batch: Option<Vec<Selector>>) -> Result<Value, 
 
         // 已解析的唯一 caller 自带真实文件；FQN 查询无需额外文件开关。
         let native_semantics: Option<Value> = if arguments.direction == Direction::Outgoing {
+            let _scope = brokk_bifrost_core::profiling::scope("rqg.calls.native_projection");
             #[cfg(feature = "flow")]
             {
                 Some(match targets {
@@ -738,20 +746,84 @@ fn execute(arguments: Arguments, batch: Option<Vec<Selector>>) -> Result<Value, 
         }
         rows.push(row);
     }
-    let facts = match arguments.direction {
-        Direction::Incoming if !targets.is_empty() => catch_unwind(AssertUnwindSafe(|| {
-            adapter.incoming_batch(&targets, arguments.max_files, arguments.max_sites)
-        }))
-        .unwrap_or_else(|_| serial(&targets)),
-        _ => serial(&targets),
+    let partition_scope = partitions.as_ref().and_then(|request| request["scope"].as_str());
+    let prior = partitions.as_ref().and_then(|request| request["items"].as_array())
+        .filter(|prior| prior.len() == rows.len());
+    let read_context = if prior.is_some() && partition_scope.is_some()
+        && arguments.direction == Direction::Outgoing
+        && crate::plain_source_session(project.root())?
+        && source_snapshot.coverage.listing_complete
+    {
+        let coverage = crate::interactive_reads::workspace_coverage(analyzer, &adapter, &files)?;
+        Some(crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, coverage))
+    } else {
+        None
     };
-    if facts.len() != targets.len() {
-        return Err("incomplete call batch".into());
-    }
-    for ((index, target), fact) in slots.into_iter().zip(&targets).zip(facts) {
-        match render(std::slice::from_ref(target), vec![fact]) {
-            Ok(document) => rows[index]["result"] = document,
-            Err(error) => rows[index]["error"] = json!(error.to_string()),
+    let selectors = slots.iter().map(|&index| json!(["outgoing", rows[index]["file"], rows[index]["target_id"]]))
+        .collect::<Vec<_>>();
+    let reused = slots.iter().zip(&selectors).map(|(&index, selector)| {
+        let old = prior?.get(index)?.clone();
+        if old.is_null() {
+            return None;
+        }
+        read_context.as_ref()?.replay(selector.clone(), partition_scope?, old)
+    }).collect::<Vec<_>>();
+    let capture_partitions = read_context.as_ref().is_some_and(|context| context.committed_tree.is_some());
+    let outgoing = |index: usize| {
+        if let Some(document) = &reused[index] {
+            return Ok(document.clone());
+        }
+        let target = std::slice::from_ref(&targets[index]);
+        let execute = || render(target, serial(target));
+        if let Some(context) = &read_context && let Some(scope) = partition_scope {
+            context.capture(selectors[index].clone(), scope, "outgoing_partition", execute, true)
+        } else {
+            execute()
+        }
+    };
+    #[cfg(feature = "flow")]
+    let concurrent = if arguments.direction == Direction::Outgoing && !capture_partitions
+        && let Some(memo) = crate::dependency_frontier::active_memo()
+    {
+        crate::dependency_frontier::map(targets.len(), analyzer, memo, |index| {
+            outgoing(index).map_err(|error| error.to_string())
+        })
+    } else {
+        None
+    };
+    #[cfg(not(feature = "flow"))]
+    let concurrent: Option<Vec<Result<Value, String>>> = None;
+
+    if let Some(documents) = concurrent {
+        for (index, document) in slots.into_iter().zip(documents) {
+            match document {
+                Ok(document) => rows[index]["result"] = document,
+                Err(error) => rows[index]["error"] = json!(error),
+            }
+        }
+    } else if read_context.is_some() {
+        for (position, index) in slots.into_iter().enumerate() {
+            match outgoing(position) {
+                Ok(document) => rows[index]["result"] = document,
+                Err(error) => rows[index]["error"] = json!(error.to_string()),
+            }
+        }
+    } else {
+        let facts = match arguments.direction {
+            Direction::Incoming if !targets.is_empty() => catch_unwind(AssertUnwindSafe(|| {
+                adapter.incoming_batch(&targets, arguments.max_files, arguments.max_sites)
+            }))
+            .unwrap_or_else(|_| serial(&targets)),
+            _ => serial(&targets),
+        };
+        if facts.len() != targets.len() {
+            return Err("incomplete call batch".into());
+        }
+        for ((index, target), fact) in slots.into_iter().zip(&targets).zip(facts) {
+            match render(std::slice::from_ref(target), vec![fact]) {
+                Ok(document) => rows[index]["result"] = document,
+                Err(error) => rows[index]["error"] = json!(error.to_string()),
+            }
         }
     }
     let mut models = rows

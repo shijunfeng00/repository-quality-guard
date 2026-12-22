@@ -953,6 +953,7 @@ def _read_graph_document(
         command = {"id": request_id, "argv": arguments}
         trace_cache = _TRACE_CACHE.get()
         receipt_key = ["native-read-receipt-v1", arguments]
+        partition_keys = None
         if (
             trace_cache is not None
             and trace_cache.root == root
@@ -962,9 +963,23 @@ def _read_graph_document(
             and operation in {"calls", "calls-batch", "flow-state"}
         ):
             command["rqg_read_scope"] = trace_cache.facts.identity
-            previous = trace_cache.facts.load(receipt_key)
-            if previous is not None:
-                command["rqg_prior_reads"] = previous
+            if (
+                state.get("partition_reads") is True
+                and operation == "calls-batch"
+                and arguments[1] == "outgoing"
+            ):
+                partition_keys = [
+                    ["native-outgoing-partition-v1", item["file"], item["target_id"]]
+                    for item in json.loads(arguments[2])
+                ]
+                command["rqg_partition_reads"] = {
+                    "scope": trace_cache.facts.identity,
+                    "items": [trace_cache.facts.load(key) for key in partition_keys],
+                }
+            else:
+                previous = trace_cache.facts.load(receipt_key)
+                if previous is not None:
+                    command["rqg_prior_reads"] = previous
         request = json.dumps(command, ensure_ascii=False, separators=(",", ":"))
         try:
             process.stdin.write(request + "\n")
@@ -1015,6 +1030,14 @@ def _read_graph_document(
             raise GraphSessionUnusableError("Graph Session result 必须是 JSON object")
         if operation == "snapshot-key":
             state["interactive_reads"] = document.get("interactive_reads") is True
+            state["partition_reads"] = document.get("partition_reads") is True
+        if partition_keys is not None:
+            for key, row in zip(partition_keys, document["items"], strict=True):
+                result = row.get("result")
+                if isinstance(result, dict):
+                    partition = result.pop("rqg_interactive_read_receipt", None)
+                    if partition is not None:
+                        trace_cache.facts.stage(key, partition)
         receipt = document.pop("rqg_interactive_read_receipt", None)
         if receipt is not None and "rqg_read_scope" in command:
             trace_cache.facts.stage(receipt_key, receipt)

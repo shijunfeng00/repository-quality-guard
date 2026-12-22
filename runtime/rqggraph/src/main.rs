@@ -14,6 +14,8 @@ mod contract_evidence_guards;
 mod contract_evidence_observations;
 mod declaration_projection;
 mod interactive_reads;
+#[cfg(feature = "flow")]
+mod dependency_frontier;
 mod catalog_syntax;
 mod entry_coverage;
 mod exports_cli;
@@ -790,8 +792,46 @@ fn declarations_document(
         .filter(|file| local_files.contains(file.rel_path()) || analyzer.is_analyzed(file)).collect::<Vec<_>>();
     analyzed.sort_by(|left, right| left.rel_path().cmp(right.rel_path()));
     phase("declaration_collect");
+    #[cfg(feature = "flow")]
+    let parallel_rows = if dependency_frontier::variable_enabled()
+        && std::env::var_os("RQG_EXPERIMENT_PARALLEL_DECLARATIONS").as_deref() != Some(std::ffi::OsStr::new("0"))
+        && local.is_empty() && cache.is_some() && analyzed.len() >= 64
+        && !analyzer.read_ledger_attached() && analyzer.active_query_cancellation().is_none()
+        && SESSION_VERIFIED_SNAPSHOT.with(|slot| slot.borrow().is_some())
+        && plain_source_session(project.root())?
+    {
+        let count = dependency_frontier::worker_count(analyzed.len().div_ceil(32));
+        if count > 1 {
+            let started = std::time::Instant::now();
+            let cache = cache.as_ref();
+            let rows = std::thread::scope(|scope| {
+                let pending = analyzed.chunks(analyzed.len().div_ceil(count))
+                    .map(|chunk| scope.spawn(move || {
+                        chunk.iter().map(|file| declaration_projection::rows(analyzer, file, cache)).collect::<Vec<_>>()
+                    }))
+                    .collect::<Vec<_>>();
+                let results = pending.into_iter().map(|worker| worker.join()).collect::<Vec<_>>();
+                results.into_iter().collect::<Result<Vec<_>, _>>().ok()
+                    .map(|chunks| chunks.into_iter().flatten().collect::<Vec<_>>())
+            });
+            if profile {
+                eprintln!("[RQG-PROFILE] parallel declaration projections workers={count} elapsed_ms={} complete={}",
+                    started.elapsed().as_millis(), rows.is_some());
+            }
+            rows
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(not(feature = "flow"))]
+    let parallel_rows: Option<Vec<(Vec<Value>, bool)>> = None;
+    let mut parallel_rows = parallel_rows.map(Vec::into_iter);
     for file in analyzed {
-        let (rows, hit) = local.remove(file.rel_path()).unwrap_or_else(|| declaration_projection::rows(analyzer, file, cache.as_ref()));
+        let (rows, hit) = parallel_rows.as_mut().and_then(Iterator::next).unwrap_or_else(|| {
+            local.remove(file.rel_path()).unwrap_or_else(|| declaration_projection::rows(analyzer, file, cache.as_ref()))
+        });
         if hit {
             reused += 1;
         } else {
@@ -957,6 +997,18 @@ fn declarations_document(
     Ok(document)
 }
 
+fn frontier_enabled() -> bool {
+    #[cfg(feature = "flow")]
+    return dependency_frontier_enabled();
+    #[cfg(not(feature = "flow"))]
+    false
+}
+
+fn dependency_frontier_enabled() -> bool {
+    std::env::var_os("RQG_EXPERIMENT_DEPENDENCY_FRONTIER").as_deref()
+        != Some(std::ffi::OsStr::new("0"))
+}
+
 fn clear_provider_panic_diagnostics() {
     if let Some(diagnostics) = PROVIDER_PANICS.get() {
         diagnostics
@@ -1102,6 +1154,13 @@ fn run_session() -> Result<(), Box<dyn Error>> {
     let mut trim_after_build = image.is_some();
     SESSION_IMAGE.with(|slot| *slot.borrow_mut() = image);
     SESSION_ACTIVE.with(|flag| flag.set(true));
+    let frozen_calls = (env::var_os("RQG_EXPERIMENT_FROZEN_CALLS").as_deref() != Some(std::ffi::OsStr::new("0"))
+        && plain_source_session(&repository)?)
+        .then(brokk_bifrost_python_analysis::analyzer::python::native_request::FrozenCallTargets::default);
+    #[cfg(feature = "flow")]
+    let frontier_cache = (frozen_calls.is_some() && dependency_frontier::enabled())
+        .then(dependency_frontier::new_cache);
+    let profile_frozen_calls = env::var_os("RQG_GRAPH_PROFILE").is_some();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut writer = stdout.lock();
@@ -1117,6 +1176,10 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             .and_then(|x| x.get("id"))
             .cloned()
             .unwrap_or(Value::Null);
+        let request_span = brokk_bifrost_core::profiling::scope_with(|| {
+            let operation = parsed.as_ref().ok().and_then(|row| row["argv"][0].as_str()).unwrap_or("invalid");
+            format!("rqg.session.request.{operation}")
+        });
         let result = (|| -> Result<Value, Box<dyn Error>> {
             let request = parsed?;
             let args = request
@@ -1188,14 +1251,20 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                     "configuration": format!("{:#?}", AnalyzerConfig::default()),
                     "reusable":plain_source_session(&repository)?,
                     "interactive_reads":true,
+                    "partition_reads":frontier_enabled(),
                 }));
             }
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
+            let partitions = (frontier_enabled()
+                && batch.as_ref().is_some_and(|(direction, _)| *direction == calls_cli::Direction::Outgoing))
+                .then(|| request.get("rqg_partition_reads").cloned())
+                .flatten();
+            let partitioned = partitions.is_some();
             let run = || -> Result<Value, Box<dyn Error>> {
               let doc = if let Some((direction, items)) = batch {
                 clear_provider_panic_diagnostics();
-                calls_cli::batch(repository.clone(), direction, items)?
+                calls_cli::batch(repository.clone(), direction, items, partitions)?
             } else if let Some(paths) = flow_batch {
                 clear_provider_panic_diagnostics();
                 #[cfg(feature = "flow")]
@@ -1227,7 +1296,13 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             };
               Ok(doc)
             };
-            let document = if let Some(scope) = request["rqg_read_scope"].as_str()
+            #[cfg(feature = "flow")]
+            let run = || dependency_frontier::with_cache(frontier_cache.as_ref(), run);
+            let run = || match &frozen_calls {
+                Some(memo) => memo.enter(run),
+                None => run(),
+            };
+            let document = if !partitioned && let Some(scope) = request["rqg_read_scope"].as_str()
                 && let Some(snapshot) = SESSION_VERIFIED_SNAPSHOT.with(|slot| slot.borrow().clone())
             {
                 interactive_reads::query(
@@ -1257,9 +1332,30 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             Ok(document)
         })();
         SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
+        if result.is_err() || !provider_panic_diagnostics().is_empty() {
+            if let Some(memo) = &frozen_calls { memo.clear(); }
+            #[cfg(feature = "flow")]
+            if let Some(cache) = &frontier_cache {
+                cache.replace(dependency_frontier::empty_cache());
+            }
+        }
         if result.is_err() {
             SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });
         }
+        if profile_frozen_calls {
+            let (solves, hits, retained, refused, refused_reads, refused_outcome) =
+                brokk_bifrost_python_analysis::analyzer::python::native_request::take_frozen_call_metrics();
+            if dependency_frontier_enabled() {
+                let (lock, flight) = brokk_bifrost_python_analysis::analyzer::python::native_request::FrozenCallTargets::take_wait_ns();
+                if solves + hits > 0 {
+                    eprintln!("[RQG-PROFILE] dependency_memo lock_ns={lock} flight_ns={flight}");
+                }
+            }
+            if solves + hits != 0 {
+                eprintln!("[RQG-PROFILE] frozen_python_calls solves={solves} hits={hits} retained={retained} refused={refused} refused_reads={refused_reads} refused_outcome={refused_outcome}");
+            }
+        }
+        drop(request_span);
         let response = match result {
             Ok(document) => {
                 json!({"schema":"rqg.graph.session.v1", "id":request_id, "flow_batch":cfg!(feature = "flow"), "local_batch":cfg!(feature = "flow"), "result":document})

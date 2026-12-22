@@ -2325,172 +2325,6 @@ index e9fd59c184bea321e3ad877a755710b47e143dce..6cf3785e3a26cdcf2d692219767e9af6
              environments.push(stored::PythonRuntimeEnvironmentInput {
                  declared_environment: declared.and(environment.declared_environment.clone()),
                  project_config: declared.map(|proof| proof.project_config().clone()),
-diff --git a/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs b/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
-index d628afa82a385e40d0378e5c4bde29c58f9fe752..c67c14062568de5be5cb8173cf2f783bb8959618 100644
---- a/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
-+++ b/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
-@@ -37,6 +37,21 @@ use brokk_bifrost_core::analyzer::usages::resolution_session::{
-     BoundedResolution, ResolutionSession,
- };
- 
-+fn imported_call_argument_count(query: &BoundedReceiverQuery<'_>) -> Option<u32> {
-+    query
-+        .tree
-+        .and_then(|tree| {
-+            crate::analyzer::python::external_authority::python_imported_callee_shape(
-+                tree,
-+                query.site.focus_start_byte,
-+                query.site.focus_end_byte,
-+                || query.cancellation.is_none_or(|token| !token.is_cancelled()),
-+            )
-+        })
-+        .and_then(|(_, call)| call.child_by_field_name("arguments"))
-+        .map(|arguments| u32::try_from(arguments.named_child_count()).expect("call arguments fit u32"))
-+}
-+
- /// Add work done earlier in the same request to every outcome's work.
- fn with_prior_work<T>(
-     result: BoundedResolution<T>,
-@@ -527,6 +542,14 @@ impl<'a> PythonReceiverRequest<'a> {
-     pub(crate) fn resolve_definition_with_call_evidence_bounded(
-         &mut self,
-         query: BoundedReceiverQuery<'_>,
-+    ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
-+        self.resolve_definition_and_call_target_bounded(query, false)
-+    }
-+
-+    pub(crate) fn resolve_definition_and_call_target_bounded(
-+        &mut self,
-+        query: BoundedReceiverQuery<'_>,
-+        resolving_call_target: bool,
-     ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
-         self.begin_receiver_query();
-         // The operation is reusable, but work and sticky stops belong to one
-@@ -546,10 +569,21 @@ impl<'a> PythonReceiverRequest<'a> {
-                 };
-             }
-         };
-+        let bare_call = resolving_call_target && query.tree.is_some_and(|tree| {
-+            crate::analyzer::python::external_authority::python_selected_callee_call(
-+                tree,
-+                query.site.focus_start_byte,
-+                query.site.focus_end_byte,
-+                || session.scope_step(),
-+            ).is_some_and(|(callee, call)| {
-+                callee.kind() == "identifier" && call.child_by_field_name("function") == Some(callee)
-+            })
-+        });
-         let result = request.operation.python_definition_at(
-             &request.environment,
-             query.file,
-             query.site.focus_start_byte..query.site.focus_end_byte,
-+            bare_call,
-             &session,
-         );
-         match result {
-@@ -656,6 +690,17 @@ impl<'a> PythonReceiverRequest<'a> {
-                             Language::Python,
-                             answer.reference,
-                         );
-+                        if answer.imported_callable_alias
-+                            && outcome.status == DefinitionLookupStatus::Resolved
-+                            && outcome.definitions.len() == 1
-+                            && outcome.lexical_definition.is_none()
-+                        {
-+                            evidence.call_application = brokk_bifrost_analysis::analyzer::usages::get_definition::CallApplicationKind::PackageFunction;
-+                            evidence.dispatch_extensibility = Some(
-+                                brokk_bifrost_analysis::analyzer::semantic::DispatchExtensibility::Closed,
-+                            );
-+                            return session.finish((outcome, evidence));
-+                        }
-                         // A loaded-library symbol has source-proven callable identity
-                         // even when native member lookup has an open receiver frontier.
-                         // Use the same proof as symbol aliases; it also rejects lexical
-@@ -699,6 +744,27 @@ impl<'a> PythonReceiverRequest<'a> {
-                                 reference.text = symbol.qualified_name.clone();
-                                 outcome.reference = Some(reference);
-                             }
-+                            if resolving_call_target
-+                                && model_binding_complete
-+                                && let Some(call) = answer.stdlib_class_call
-+                                && let [symbol] = outcome.modeled_definitions.as_slice()
-+                                && symbol.kind == brokk_bifrost_analysis::analyzer::semantic_model::SemanticModelSymbolKind::Class
-+                                && let Some((owner, member)) = brokk_bifrost_analysis::analyzer::semantic::split_canonical_qualified_callee(&symbol.qualified_name, Language::Python)
-+                                && let Some(count) = imported_call_argument_count(&query)
-+                            {
-+                                use brokk_bifrost_analysis::analyzer::usages::get_definition::ExactExternalCallProof;
-+                                let mut proof = ExactExternalCallProof::python_imported_call(
-+                                    symbol.qualified_name.clone(), count,
-+                                );
-+                                proof.python_model_manifest_sha256 =
-+                                    Some(call.selection.model_manifest_sha256().into());
-+                                proof.python_stdlib_selection = Some(call.selection);
-+                                proof.python_formal_slots = Some(call.formals);
-+                                evidence.call_application = proof.call_application();
-+                                evidence.dispatch_extensibility = proof.dispatch_extensibility();
-+                                evidence.external_callee_identity = Some(brokk_bifrost_analysis::analyzer::semantic::ResolverOwnedExternalCalleeIdentity::new(Language::Python, owner, member));
-+                                evidence.exact_external_call = Some(proof);
-+                            }
-                             if descriptor_binding_unknown {
-                                 evidence.call_application = brokk_bifrost_analysis::analyzer::usages::get_definition::CallApplicationKind::ReceiverBindingUnknown;
-                             }
-@@ -748,6 +814,7 @@ impl<'a> PythonReceiverRequest<'a> {
-                                 &request.environment,
-                                 query.file,
-                                 root,
-+                                false,
-                                 &session,
-                             ) {
-                                 Ok(BoundedResolution::Complete {
-@@ -798,7 +865,7 @@ impl<'a> PythonReceiverRequest<'a> {
-                         }
-                         let active = query.analyzer.active_semantic_model_snapshot();
-                         let cancellation = query.cancellation.cloned().unwrap_or_default();
--                        let parameter_count = query.tree.and_then(|tree| crate::analyzer::python::external_authority::python_imported_callee_shape(tree, query.site.focus_start_byte, query.site.focus_end_byte, || !cancellation.is_cancelled())).and_then(|(_, call)| call.child_by_field_name("arguments")).map(|arguments| u32::try_from(arguments.named_child_count()).expect("call arguments fit u32"));
-+                        let parameter_count = imported_call_argument_count(&query);
-                         if let Some(active) = active.as_ref().filter(|_| {
-                             selected_imports
-                                 .iter()
-@@ -928,6 +995,19 @@ impl<'a> PythonReceiverRequest<'a> {
-                                             .model_symbol(query.analyzer)
-                                         {
-                                             Ok(symbol) => {
-+                                                // 已校验标准库构造器保留同次 native import 的环境回执，
-+                                                // 交给现有 initializer 选择与 formal binder；普通模型不获此授权。
-+                                                if let Some(proof) = parameter_count.and_then(|count| identity.call_proof(count)) {
-+                                                    evidence.call_application = proof.call_application();
-+                                                    evidence.dispatch_extensibility = proof.dispatch_extensibility();
-+                                                    let (member, owner) = identity.canonical().split_last().expect("已校验标准库成员");
-+                                                    evidence.external_callee_identity = Some(
-+                                                        brokk_bifrost_analysis::analyzer::semantic::ResolverOwnedExternalCalleeIdentity::new(
-+                                                            Language::Python, owner.join("."), member.clone(),
-+                                                        ),
-+                                                    );
-+                                                    evidence.exact_external_call = Some(proof);
-+                                                }
-                                                 outcome.modeled_definitions = vec![symbol];
-                                                 outcome.status = DefinitionLookupStatus::Resolved;
-                                                 brokk_bifrost_analysis::analyzer::usages::get_definition::trace::record_selected_modeled(&outcome);
-@@ -1226,8 +1306,9 @@ impl PythonReceiverRequest<'_> {
-     }
- }
- 
--pub(crate) fn resolve_definition_with_call_evidence_bounded(
-+pub(crate) fn resolve_definition_or_call_target_bounded(
-     query: BoundedReceiverQuery<'_>,
-+    resolving_call_target: bool,
- ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
-     let Some(python) = resolve_analyzer::<PythonAnalyzer>(query.analyzer) else {
-         return ResolutionSession::bounded(query.budget, query.cancellation).finish((
-@@ -1241,7 +1322,7 @@ pub(crate) fn resolve_definition_with_call_evidence_bounded(
-     };
-     let cancellation = query.cancellation.cloned().unwrap_or_default();
-     PythonReceiverRequest::open(python, &cancellation)
--        .resolve_definition_with_call_evidence_bounded(query)
-+        .resolve_definition_and_call_target_bounded(query, resolving_call_target)
- }
- 
- pub(crate) fn resolve_type_bounded(
 diff --git a/bifrost-python-analysis/src/analyzer/python/runtime_artifact.rs b/bifrost-python-analysis/src/analyzer/python/runtime_artifact.rs
 index e37e8a8d07582c06c0f2e72c57e356c8d4203827..5b8ff18c32dca5fdbda3ef1691ae7f6afb0f6c7c 100644
 --- a/bifrost-python-analysis/src/analyzer/python/runtime_artifact.rs
@@ -27800,3 +27634,469 @@ index 2c75f4a2203b172a646743bb1627aeab46464710..a01b8617d2f8184838bd21e2ee2ebda4
      let semantics = procedure.semantics();
      // A use-site field spelling is a canonical member only when its field
      // identity gap has been discharged. Otherwise even different anchors
+diff --git a/bifrost-python-analysis/src/analyzer/python/native_request.rs b/bifrost-python-analysis/src/analyzer/python/native_request.rs
+index 658988d..655a26a 100644
+--- a/bifrost-python-analysis/src/analyzer/python/native_request.rs
++++ b/bifrost-python-analysis/src/analyzer/python/native_request.rs
+@@ -1,6 +1,10 @@
+ //! Request-local selection of the production Python environment.
+ 
+ pub(crate) mod definition_lookup;
++mod frozen_call_targets;
++
++#[doc(hidden)]
++pub use frozen_call_targets::{FrozenCallTargets, take_frozen_call_metrics};
+ 
+ use super::{PythonAnalyzer, native_environment::python_environment_root};
+ use brokk_bifrost_analysis::CancellationToken;
+diff --git a/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs b/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
+index d628afa..5163f9e 100644
+--- a/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
++++ b/bifrost-python-analysis/src/analyzer/python/native_request/definition_lookup.rs
+@@ -37,6 +37,21 @@ use brokk_bifrost_core::analyzer::usages::resolution_session::{
+     BoundedResolution, ResolutionSession,
+ };
+ 
++fn imported_call_argument_count(query: &BoundedReceiverQuery<'_>) -> Option<u32> {
++    query
++        .tree
++        .and_then(|tree| {
++            crate::analyzer::python::external_authority::python_imported_callee_shape(
++                tree,
++                query.site.focus_start_byte,
++                query.site.focus_end_byte,
++                || query.cancellation.is_none_or(|token| !token.is_cancelled()),
++            )
++        })
++        .and_then(|(_, call)| call.child_by_field_name("arguments"))
++        .map(|arguments| u32::try_from(arguments.named_child_count()).expect("call arguments fit u32"))
++}
++
+ /// Add work done earlier in the same request to every outcome's work.
+ fn with_prior_work<T>(
+     result: BoundedResolution<T>,
+@@ -528,6 +543,43 @@ impl<'a> PythonReceiverRequest<'a> {
+         &mut self,
+         query: BoundedReceiverQuery<'_>,
+     ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
++        self.resolve_definition_and_call_target_bounded(query, false)
++    }
++
++    pub(crate) fn resolve_definition_and_call_target_bounded(
++        &mut self,
++        query: BoundedReceiverQuery<'_>,
++        resolving_call_target: bool,
++    ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
++        if resolving_call_target && !self.reader_excludes_store_access()
++            && let PythonNativeOpen::Ready(request) = &self.opened
++        {
++            if let Some(memo) = super::frozen_call_targets::current() {
++                let identity = super::frozen_call_targets::Authority {
++                    snapshot: request.snapshot.clone(),
++                    environment: request.environment,
++                    analyzer: query.analyzer as *const dyn IAnalyzer as *const () as usize,
++                    project_generation: query.analyzer.project().analysis_generation(),
++                };
++                return memo.resolve(identity, query, || {
++                    self.solve_definition_and_call_target_bounded(query, resolving_call_target)
++                });
++            }
++        }
++        self.solve_definition_and_call_target_bounded(query, resolving_call_target)
++    }
++
++    fn solve_definition_and_call_target_bounded(
++        &mut self,
++        query: BoundedReceiverQuery<'_>,
++        resolving_call_target: bool,
++    ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
++        let _profile = brokk_bifrost_core::profiling::scope(if resolving_call_target {
++            super::frozen_call_targets::count_solve();
++            "python.native_call_target.solve"
++        } else {
++            "python.native_definition.solve"
++        });
+         self.begin_receiver_query();
+         // The operation is reusable, but work and sticky stops belong to one
+         // query. A warm request must still charge the current query's reads.
+@@ -546,10 +598,21 @@ impl<'a> PythonReceiverRequest<'a> {
+                 };
+             }
+         };
++        let bare_call = resolving_call_target && query.tree.is_some_and(|tree| {
++            crate::analyzer::python::external_authority::python_selected_callee_call(
++                tree,
++                query.site.focus_start_byte,
++                query.site.focus_end_byte,
++                || session.scope_step(),
++            ).is_some_and(|(callee, call)| {
++                callee.kind() == "identifier" && call.child_by_field_name("function") == Some(callee)
++            })
++        });
+         let result = request.operation.python_definition_at(
+             &request.environment,
+             query.file,
+             query.site.focus_start_byte..query.site.focus_end_byte,
++            bare_call,
+             &session,
+         );
+         match result {
+@@ -656,6 +719,17 @@ impl<'a> PythonReceiverRequest<'a> {
+                             Language::Python,
+                             answer.reference,
+                         );
++                        if answer.imported_callable_alias
++                            && outcome.status == DefinitionLookupStatus::Resolved
++                            && outcome.definitions.len() == 1
++                            && outcome.lexical_definition.is_none()
++                        {
++                            evidence.call_application = brokk_bifrost_analysis::analyzer::usages::get_definition::CallApplicationKind::PackageFunction;
++                            evidence.dispatch_extensibility = Some(
++                                brokk_bifrost_analysis::analyzer::semantic::DispatchExtensibility::Closed,
++                            );
++                            return session.finish((outcome, evidence));
++                        }
+                         // A loaded-library symbol has source-proven callable identity
+                         // even when native member lookup has an open receiver frontier.
+                         // Use the same proof as symbol aliases; it also rejects lexical
+@@ -699,6 +773,27 @@ impl<'a> PythonReceiverRequest<'a> {
+                                 reference.text = symbol.qualified_name.clone();
+                                 outcome.reference = Some(reference);
+                             }
++                            if resolving_call_target
++                                && model_binding_complete
++                                && let Some(call) = answer.stdlib_class_call
++                                && let [symbol] = outcome.modeled_definitions.as_slice()
++                                && symbol.kind == brokk_bifrost_analysis::analyzer::semantic_model::SemanticModelSymbolKind::Class
++                                && let Some((owner, member)) = brokk_bifrost_analysis::analyzer::semantic::split_canonical_qualified_callee(&symbol.qualified_name, Language::Python)
++                                && let Some(count) = imported_call_argument_count(&query)
++                            {
++                                use brokk_bifrost_analysis::analyzer::usages::get_definition::ExactExternalCallProof;
++                                let mut proof = ExactExternalCallProof::python_imported_call(
++                                    symbol.qualified_name.clone(), count,
++                                );
++                                proof.python_model_manifest_sha256 =
++                                    Some(call.selection.model_manifest_sha256().into());
++                                proof.python_stdlib_selection = Some(call.selection);
++                                proof.python_formal_slots = Some(call.formals);
++                                evidence.call_application = proof.call_application();
++                                evidence.dispatch_extensibility = proof.dispatch_extensibility();
++                                evidence.external_callee_identity = Some(brokk_bifrost_analysis::analyzer::semantic::ResolverOwnedExternalCalleeIdentity::new(Language::Python, owner, member));
++                                evidence.exact_external_call = Some(proof);
++                            }
+                             if descriptor_binding_unknown {
+                                 evidence.call_application = brokk_bifrost_analysis::analyzer::usages::get_definition::CallApplicationKind::ReceiverBindingUnknown;
+                             }
+@@ -748,6 +843,7 @@ impl<'a> PythonReceiverRequest<'a> {
+                                 &request.environment,
+                                 query.file,
+                                 root,
++                                false,
+                                 &session,
+                             ) {
+                                 Ok(BoundedResolution::Complete {
+@@ -798,7 +894,7 @@ impl<'a> PythonReceiverRequest<'a> {
+                         }
+                         let active = query.analyzer.active_semantic_model_snapshot();
+                         let cancellation = query.cancellation.cloned().unwrap_or_default();
+-                        let parameter_count = query.tree.and_then(|tree| crate::analyzer::python::external_authority::python_imported_callee_shape(tree, query.site.focus_start_byte, query.site.focus_end_byte, || !cancellation.is_cancelled())).and_then(|(_, call)| call.child_by_field_name("arguments")).map(|arguments| u32::try_from(arguments.named_child_count()).expect("call arguments fit u32"));
++                        let parameter_count = imported_call_argument_count(&query);
+                         if let Some(active) = active.as_ref().filter(|_| {
+                             selected_imports
+                                 .iter()
+@@ -928,6 +1024,19 @@ impl<'a> PythonReceiverRequest<'a> {
+                                             .model_symbol(query.analyzer)
+                                         {
+                                             Ok(symbol) => {
++                                                // 已校验标准库构造器保留同次 native import 的环境回执，
++                                                // 交给现有 initializer 选择与 formal binder；普通模型不获此授权。
++                                                if let Some(proof) = parameter_count.and_then(|count| identity.call_proof(count)) {
++                                                    evidence.call_application = proof.call_application();
++                                                    evidence.dispatch_extensibility = proof.dispatch_extensibility();
++                                                    let (member, owner) = identity.canonical().split_last().expect("已校验标准库成员");
++                                                    evidence.external_callee_identity = Some(
++                                                        brokk_bifrost_analysis::analyzer::semantic::ResolverOwnedExternalCalleeIdentity::new(
++                                                            Language::Python, owner.join("."), member.clone(),
++                                                        ),
++                                                    );
++                                                    evidence.exact_external_call = Some(proof);
++                                                }
+                                                 outcome.modeled_definitions = vec![symbol];
+                                                 outcome.status = DefinitionLookupStatus::Resolved;
+                                                 brokk_bifrost_analysis::analyzer::usages::get_definition::trace::record_selected_modeled(&outcome);
+@@ -1226,8 +1335,9 @@ impl PythonReceiverRequest<'_> {
+     }
+ }
+ 
+-pub(crate) fn resolve_definition_with_call_evidence_bounded(
++pub(crate) fn resolve_definition_or_call_target_bounded(
+     query: BoundedReceiverQuery<'_>,
++    resolving_call_target: bool,
+ ) -> BoundedResolution<(DefinitionLookupOutcome, CallEvidence)> {
+     let Some(python) = resolve_analyzer::<PythonAnalyzer>(query.analyzer) else {
+         return ResolutionSession::bounded(query.budget, query.cancellation).finish((
+@@ -1241,7 +1351,7 @@ pub(crate) fn resolve_definition_with_call_evidence_bounded(
+     };
+     let cancellation = query.cancellation.cloned().unwrap_or_default();
+     PythonReceiverRequest::open(python, &cancellation)
+-        .resolve_definition_with_call_evidence_bounded(query)
++        .resolve_definition_and_call_target_bounded(query, resolving_call_target)
+ }
+ 
+ pub(crate) fn resolve_type_bounded(
+diff --git a/bifrost-python-analysis/src/analyzer/python/native_request/frozen_call_targets.rs b/bifrost-python-analysis/src/analyzer/python/native_request/frozen_call_targets.rs
+new file mode 100644
+index 0000000..d015274
+--- /dev/null
++++ b/bifrost-python-analysis/src/analyzer/python/native_request/frozen_call_targets.rs
+@@ -0,0 +1,250 @@
++//! Reuse one bounded native Python call answer inside a verified Graph session.
++use std::cell::{Cell, RefCell};
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
++use std::time::Instant;
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++
++use brokk_bifrost_analysis::analyzer::i_analyzer::{capture_query_reads, replay_query_reads};
++use brokk_bifrost_analysis::analyzer::languages::BoundedReceiverQuery;
++use brokk_bifrost_analysis::analyzer::semantic::ids::StableDigest;
++use brokk_bifrost_analysis::analyzer::store::WorkspaceSnapshotId;
++use brokk_bifrost_analysis::analyzer::usages::get_definition::{
++    CallEvidence, DefinitionLookupOutcome, DefinitionLookupStatus,
++};
++use brokk_bifrost_analysis::analyzer::{AnalyzerQueryScope, ReadLedger};
++use brokk_bifrost_core::analyzer::Range;
++use brokk_bifrost_core::analyzer::usages::receiver_analysis::{
++    ReceiverAnalysisBudget, ReceiverAnalysisWork,
++};
++use brokk_bifrost_core::analyzer::usages::resolution_session::BoundedResolution;
++
++use super::PythonSelectedEnvironment;
++
++type Resolution = BoundedResolution<(DefinitionLookupOutcome, CallEvidence)>;
++
++#[derive(Clone, PartialEq, Eq)]
++pub(super) struct Authority {
++    pub snapshot: WorkspaceSnapshotId,
++    pub environment: PythonSelectedEnvironment,
++    pub analyzer: usize,
++    pub project_generation: u64,
++}
++
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct Point {
++    path: String,
++    source: StableDigest,
++    range: Range,
++    focus: (usize, usize),
++    text: String,
++    budget: ReceiverAnalysisBudget,
++}
++
++struct Answer {
++    value: (DefinitionLookupOutcome, CallEvidence),
++    work: ReceiverAnalysisWork,
++    reads: Arc<ReadLedger>,
++}
++
++#[derive(Default)]
++struct Entries {
++    authority: Option<Authority>,
++    by_point: HashMap<Point, Arc<OnceLock<Option<Answer>>>>,
++    read_count: usize,
++}
++
++const MAX_POINTS: usize = 1024;
++const MAX_READS: usize = 32_768;
++static SOLVES: AtomicUsize = AtomicUsize::new(0);
++static HITS: AtomicUsize = AtomicUsize::new(0);
++static RETAINED: AtomicUsize = AtomicUsize::new(0);
++static REFUSED: AtomicUsize = AtomicUsize::new(0);
++static REFUSED_READS: AtomicUsize = AtomicUsize::new(0);
++static LOCK_WAIT_NS: AtomicU64 = AtomicU64::new(0);
++static FLIGHT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
++static REFUSED_OUTCOME: AtomicUsize = AtomicUsize::new(0);
++
++pub(super) fn count_solve() {
++    SOLVES.fetch_add(1, Ordering::Relaxed);
++}
++
++#[doc(hidden)]
++pub fn take_frozen_call_metrics() -> (usize, usize, usize, usize, usize, usize) {
++    (
++        SOLVES.swap(0, Ordering::Relaxed),
++        HITS.swap(0, Ordering::Relaxed),
++        RETAINED.swap(0, Ordering::Relaxed),
++        REFUSED.swap(0, Ordering::Relaxed),
++        REFUSED_READS.swap(0, Ordering::Relaxed),
++        REFUSED_OUTCOME.swap(0, Ordering::Relaxed),
++    )
++}
++
++#[derive(Clone, Default)]
++#[doc(hidden)]
++pub struct FrozenCallTargets(Arc<Mutex<Entries>>);
++
++thread_local! {
++    static PRODUCING: Cell<bool> = const { Cell::new(false) };
++    static ACTIVE: RefCell<Option<FrozenCallTargets>> = const { RefCell::new(None) };
++}
++
++struct Restore(Option<FrozenCallTargets>);
++
++impl Drop for Restore {
++    fn drop(&mut self) {
++        ACTIVE.with(|slot| slot.replace(self.0.take()));
++    }
++}
++
++pub(super) fn current() -> Option<FrozenCallTargets> {
++    ACTIVE.with(|slot| slot.borrow().clone())
++}
++
++struct Producing;
++
++impl Drop for Producing {
++    fn drop(&mut self) {
++        PRODUCING.set(false);
++    }
++}
++
++impl FrozenCallTargets {
++    pub fn active() -> Option<Self> {
++        current()
++    }
++
++    pub fn take_wait_ns() -> (u64, u64) {
++        (LOCK_WAIT_NS.swap(0, Ordering::Relaxed), FLIGHT_WAIT_NS.swap(0, Ordering::Relaxed))
++    }
++
++    fn entries(&self) -> MutexGuard<'_, Entries> {
++        let begin = Instant::now();
++        let state = self.0.lock().expect("frozen call entries lock");
++        LOCK_WAIT_NS.fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
++        state
++    }
++
++    /// Its owner verifies the source snapshot before each request and clears
++    /// the memo after any provider error. Neither results nor keys leave it.
++    pub fn enter<T>(&self, request: impl FnOnce() -> T) -> T {
++        let _restore = Restore(ACTIVE.with(|slot| slot.replace(Some(self.clone()))));
++        request()
++    }
++
++    pub fn clear(&self) {
++        *self.entries() = Entries::default();
++    }
++
++    pub(super) fn resolve(
++        &self,
++        authority: Authority,
++        query: BoundedReceiverQuery<'_>,
++        solve: impl FnOnce() -> Resolution,
++    ) -> Resolution {
++        let active_cancellation = query.analyzer.active_query_cancellation();
++        let interrupted = || [query.cancellation, active_cancellation.as_ref()].into_iter().flatten()
++            .any(|token| token.is_cancelled() || token.soft_deadline_passed());
++        if interrupted() || query.tree.is_none() || PRODUCING.get() {
++            return solve();
++        }
++
++        let point = Point {
++            path: query.site.path.clone(),
++            source: StableDigest::sha256(query.source.as_bytes()),
++            range: query.site.range,
++            focus: (query.site.focus_start_byte, query.site.focus_end_byte),
++            text: query.site.text.clone(),
++            budget: query.budget,
++        };
++        let expanded = std::env::var_os("RQG_EXPERIMENT_DEPENDENCY_FRONTIER").as_deref()
++            != Some(std::ffi::OsStr::new("0"));
++        let flight = {
++            let mut state = self.entries();
++            if state.authority.as_ref() != Some(&authority) {
++                *state = Entries { authority: Some(authority.clone()), ..Entries::default() };
++            }
++            if let Some(existing) = state.by_point.get(&point) {
++                Arc::clone(existing)
++            } else if state.by_point.len() < MAX_POINTS {
++                let flight = Arc::new(OnceLock::new());
++                state.by_point.insert(point.clone(), Arc::clone(&flight));
++                flight
++            } else {
++                drop(state);
++                return solve();
++            }
++        };
++
++        let mut solve = Some(solve);
++        let mut original = None;
++        let wait_start = Instant::now();
++        let answer = flight.get_or_init(|| {
++            PRODUCING.set(true);
++            let _producing = Producing;
++            let ((result, clean), reads) = capture_query_reads(query.analyzer, || {
++                let scope = AnalyzerQueryScope::capturing_read_incompleteness(query.analyzer);
++                let result = solve.take().expect("call producer owns its solver")();
++                let clean = scope.store_error().is_none() && scope.captured_read_incompleteness().is_empty();
++                (result, clean)
++            });
++            let complete_reads = clean && !interrupted() && !reads.is_empty() && reads.is_bounded();
++            let answer = if complete_reads
++                && let BoundedResolution::Complete { value, work } = &result
++                && (matches!(value.0.status, DefinitionLookupStatus::Resolved | DefinitionLookupStatus::NoDefinition)
++                    || expanded && reads.budget_dependences() == 0 && reads.execution_dependences() == 0
++                        && matches!(value.0.status, DefinitionLookupStatus::Incomplete
++                            | DefinitionLookupStatus::UnresolvableImportBoundary))
++                && value.0.modeled_definitions.is_empty()
++                && !value.0.diagnostics.iter().any(|item| {
++                    brokk_bifrost_analysis::analyzer::usages::common::is_native_operation_failure(&item.kind)
++                })
++            {
++                let mut state = self.entries();
++                if state.authority.as_ref() == Some(&authority)
++                    && state.read_count + reads.len() <= MAX_READS
++                {
++                    state.read_count += reads.len();
++                    RETAINED.fetch_add(1, Ordering::Relaxed);
++                    Some(Answer { value: value.clone(), work: *work, reads })
++                } else {
++                    None
++                }
++            } else {
++                None
++            };
++            if answer.is_none() {
++                REFUSED.fetch_add(1, Ordering::Relaxed);
++                if complete_reads {
++                    REFUSED_OUTCOME.fetch_add(1, Ordering::Relaxed);
++                } else {
++                    REFUSED_READS.fetch_add(1, Ordering::Relaxed);
++                }
++            }
++            original = Some(result);
++            answer
++        });
++        if let Some(result) = original {
++            if answer.is_none() {
++                let mut state = self.entries();
++                if state.by_point.get(&point).is_some_and(|item| Arc::ptr_eq(item, &flight)) {
++                    state.by_point.remove(&point);
++                }
++            }
++            return result;
++        }
++
++        FLIGHT_WAIT_NS.fetch_add(wait_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
++        if let Some(answer) = answer && !interrupted() {
++            HITS.fetch_add(1, Ordering::Relaxed);
++            let _profile = brokk_bifrost_core::profiling::scope("python.native_call_target.hit");
++            replay_query_reads(query.analyzer, &answer.reads);
++            return BoundedResolution::Complete {
++                value: answer.value.clone(),
++                work: answer.work,
++            };
++        }
++        solve.expect("non-producing request owns its fallback")()
++    }
++}

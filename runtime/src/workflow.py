@@ -29,6 +29,7 @@ from .compact_report import (
 )
 from .gate_status import code_status
 from .report_schema import BASELINE_GATE_EXEMPT_CODES
+from .review_deferral import load_review_deferral
 from .scan_snapshot import scan_target_cached
 
 REPORT_GATE_EXIT_CODE = 3
@@ -127,6 +128,11 @@ def build_parser() -> argparse.ArgumentParser:
     verify = subparsers.add_parser("verify", help="最终只读重扫并验证报告。")
     _common_target_options(verify)
     verify.add_argument("--details", action="store_true")
+    verify.add_argument(
+        "--review-deferral",
+        type=Path,
+        help="本次全仓 Verify 使用的外部延期确认 JSON，绑定干净的 Git HEAD 和报告。",
+    )
     verify.add_argument(
         "--report-output",
         default=None,
@@ -772,12 +778,23 @@ def _run_verify(options: argparse.Namespace) -> int:
         _write_cli_line(f"verify REJECT：缺少报告 {report_path}", error=True)
         return 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
     text = report_path.read_text(encoding="utf-8")
+    deferred = frozenset()
+    if options.review_deferral is not None:
+        if (
+            options.mode != "ignore-diff"
+            or not target.git_repository
+            or options.files
+            or Path(options.path).resolve() != target.root.resolve()
+        ):
+            raise ValueError("延期确认仅适用于 Git 仓库根的全量 ignore-diff Verify")
+        deferred = load_review_deferral(options.review_deferral, target.root, text)
     validation = validate_compact_report(
         text,
         report,
         revision=revision,
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
+        deferred_semantics=deferred,
     )
     _write_cli_line(_scope_summary(report, validation))
     if validation.issues:
@@ -803,6 +820,11 @@ def _run_verify(options: argparse.Namespace) -> int:
             f"verify REJECT static={static_status} semantic={validation.semantic_status}"
         )
         return 1
+    if validation.semantic_status == "REVIEW_REQUIRED":
+        _write_cli_line(
+            f"verify REVIEW_REQUIRED：本次人工延期 {len(deferred)} 个低置信度语义项。"
+        )
+        return REVIEW_REQUIRED_EXIT_CODE
     if static_status == "REVIEW_REQUIRED":
         _write_cli_line(
             "verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。"

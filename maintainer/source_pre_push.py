@@ -34,6 +34,7 @@ def main() -> int:
         )
         return 2
     mode = os.environ.get("RQG_PREPUSH_AUDIT_MODE", "normal") or "normal"
+    review_deferral = os.environ.get("RQG_PREPUSH_REVIEW_DEFERRAL")
     if mode not in {"normal", "ignore-diff"}:
         print(f"RQG source pre-push: invalid audit mode {mode!r}", file=sys.stderr)
         return 2
@@ -123,6 +124,8 @@ def main() -> int:
                 print("RQG source pre-push: cannot resolve audit base", file=sys.stderr)
                 return 2
             command.extend(["--diff-base", base.stdout.strip().splitlines()[0]])
+        if review_deferral:
+            command.extend(["--review-deferral", review_deferral])
         if tuple(command) in verified:
             continue
         code = subprocess.run(command, cwd=root, check=False).returncode

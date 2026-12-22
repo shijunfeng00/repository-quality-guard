@@ -103,6 +103,12 @@ rqg verify --diff-base BASE --details
 
 经授权全量复审时可用 `rqg audit . --mode ignore-diff --semantic-cache` 读取同一项目的上次报告。相同快照保留已填内容。快照变化后，证据匹配的旧说明仅作草稿。核实函数、调用方和上下游契约，修复真实问题，再用当前证据逐项裁决。Verify 始终重新扫描。
 
+### 本次 Verify 的人工延期
+
+有权审批人可以在仓库外准备一次延期确认 JSON，再执行 `rqg verify --mode ignore-diff --review-deferral FILE`。该记录包含 `schema`（值为 `rqg-review-deferral-v1`）、当前干净 Git checkout 的完整 `commit`、当前报告 UTF-8 文本（统一换行）的 `report_sha256`、`approver`、`reason` 和要延期的 `items`（SEM ID 数组）。源码仓库的推送钩子可仅在本次推送设置 `RQG_PREPUSH_REVIEW_DEFERRAL` 指向同一文件，并用已授权的 ignore-diff 模式复验。
+
+只允许尚待裁决的低置信度 Info 语义项。当前报告仍保留这些项目，延期不会进入审阅缓存。若其余报告证据完整，Verify 以 REVIEW_REQUIRED 返回。已标记为阻断的裁决、绝对阻断、中高置信度项目和架构审阅继续按原合同校验。
+
 ## Git 推送门禁
 
 1. 在宿主项目根目录执行 `git rev-parse --git-path hooks/pre-push`，检查钩子内容和执行权限。若为非 RQG 钩子，保留原文件并报告冲突。发现共享 hooksPath 时先确认影响范围。RQG 源码仓库自身仅使用 `python maintainer/install_dev_hooks.py .`，不要安装宿主钩子。

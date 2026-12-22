@@ -1643,9 +1643,13 @@ def _addition_issues(text: str, facts: ReportFacts, digest: str) -> list[str]:
 
 
 def _semantic_issues(
-    text: str, items: tuple[SemanticItem, ...], digest: str
+    text: str,
+    items: tuple[SemanticItem, ...],
+    digest: str,
+    report: ScanReport,
+    deferred: frozenset[str],
 ) -> tuple[list[str], bool]:
-    """验证本轮新增、触及历史及无基线当前语义义务。"""
+    """验证语义义务，识别本次 Verify 提交的待审低置信度说明项。"""
     issues: list[str] = []
     rows = _existing_sem_rows(text)
     due = tuple(item for item in items if item.due)
@@ -1654,12 +1658,25 @@ def _semantic_issues(
         issues.append(
             "SEM 裁决表必须恰好覆盖本轮新增、触及文件的历史语义项或无基线当前语义项。"
         )
+    issues.extend(
+        f"延期项不在当前报告范围：{key}" for key in sorted(deferred - expected)
+    )
     blocking = False
     for item in due:
         if item.item_id not in rows:
             issues.append(f"缺少 {item.item_id} 语义裁决。")
             continue
         verdict, reason, action, evidence = rows[item.item_id]
+        if item.item_id in deferred:
+            finding = item.finding
+            if (
+                verdict == "PENDING"
+                and finding.confidence == "low"
+                and finding.severity == "info"
+                and not is_absolute_blocker_finding(finding, report)
+            ):
+                continue
+            issues.append(f"{item.item_id} 不符合低置信度待审说明项的延期条件。")
         if _review_binding(digest, item.item_id) not in evidence.split():
             issues.append(f"{item.item_id} 缺少当前快照的证据绑定。")
         issues.extend(_semantic_verdict_issues(item, verdict))
@@ -1806,6 +1823,8 @@ def validate_compact_report(
     revision: str,
     debt_mode: str = "progressive",
     audit_mode: str = "normal",
+    *,
+    deferred_semantics: frozenset[str] = frozenset(),
 ) -> ReportValidation:
     """
     验证机器事实、ADD/SEM/十一问和 Reduction Pass 均与最新源码一致。
@@ -1816,9 +1835,10 @@ def validate_compact_report(
         revision: 当前报告必须绑定的 Git baseline revision。
         debt_mode: `progressive` 或 `cleanup` 存量债务责任策略。
         audit_mode: 显式请求的审计模式；用于识别报告身份不匹配。
+        deferred_semantics: 本次 Verify 已绑定当前快照的明确审批项目。
 
     Returns:
-        报告契约问题与语义 PASS/REJECT 状态。
+        报告契约问题与语义 PASS/REVIEW_REQUIRED/REJECT 状态。
     """
     facts = build_report_facts(report, revision, debt_mode=debt_mode)
     items = _semantic_items(report, facts)
@@ -1833,11 +1853,16 @@ def validate_compact_report(
     )
     if front_matter(text).get("audit_mode") != expected_mode:
         issues.append("审计模式与 audit/verify 请求不一致。")
+    if deferred_semantics and audit_mode != "ignore-diff":
+        issues.append("延期确认仅用于全量 ignore-diff Verify。")
+        deferred_semantics = frozenset()
     sections = [("报告", len(issues))]
     digest = _report_digest(report, facts, items)
     issues.extend(_addition_issues(text, facts, digest))
     sections.append(("ADD", len(issues)))
-    semantic_issues, semantic_blocking = _semantic_issues(text, items, digest)
+    semantic_issues, semantic_blocking = _semantic_issues(
+        text, items, digest, report, deferred_semantics
+    )
     issues.extend(semantic_issues)
     sections.append(("SEM", len(issues)))
     issues.extend(_debt_issues(text, facts))
@@ -1858,7 +1883,11 @@ def validate_compact_report(
     sections.append(("Reduction", len(issues)))
     issues.extend(_commit_issues(text, report))
     sections.append(("Commit", len(issues)))
-    status = "REJECT" if semantic_blocking or question_blocking else "PASS"
+    status = "PASS"
+    if deferred_semantics and not issues:
+        status = "REVIEW_REQUIRED"
+    if semantic_blocking or question_blocking:
+        status = "REJECT"
     changed = (
         len(facts.changed_files)
         + len(facts.test_changed_files)

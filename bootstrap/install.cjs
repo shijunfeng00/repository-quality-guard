@@ -61,6 +61,7 @@ function installSource(argv) {
       python: { type: 'string', multiple: true },
       profile: { type: 'string', multiple: true },
       build_type: { type: 'string', multiple: true },
+      tag: { type: 'string', multiple: true },
     },
   });
   for (const [name, items] of Object.entries(values)) {
@@ -71,6 +72,10 @@ function installSource(argv) {
     throw new Error('expected --build_type=fat-lto|thin-lto|debug');
   }
   const profile = values.profile?.[0];
+  const tag = values.tag?.[0];
+  if (tag && (mode !== '--github' || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag))) {
+    throw new Error('--tag requires --github and an exact release tag such as v0.22.9');
+  }
   const python = values.python?.[0] || (process.platform === 'win32' ? 'python' : 'python3');
   const destination = mode === '--github' ? directory : values.destination?.[0];
   if (mode === '--github' && values.destination) throw new Error('duplicate destination');
@@ -79,13 +84,16 @@ function installSource(argv) {
   try {
     const root = temporary || fs.realpathSync(directory);
     if (temporary) {
-      const tag = 'v' + require('../package.json').version;
-      const clone = spawnSync('git', [
-        'clone', '--depth', '1', '--branch', tag, '--',
-        'https://github.com/shijunfeng00/repository-quality-guard.git', root,
-      ], { stdio: 'inherit' });
+      const args = ['clone', '--depth', '1'];
+      if (tag) args.push('--branch', tag);
+      args.push('--', 'https://github.com/shijunfeng00/repository-quality-guard.git', root);
+      const clone = spawnSync('git', args, { stdio: 'inherit' });
       if (clone.error) throw clone.error;
       if (clone.status !== 0) return clone.status ?? 1;
+      const checkout = spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], {encoding: 'utf8'});
+      if (checkout.error) throw checkout.error;
+      if (checkout.status !== 0) return checkout.status ?? 1;
+      console.error('RQG source ' + (tag || 'HEAD') + ' ' + checkout.stdout.trim());
     }
     const installer = path.join(root, 'scripts', 'install_source.py');
     const installArgs = [installer];
@@ -106,7 +114,7 @@ function installSource(argv) {
 async function main(argv) {
   if (argv[0] === '--source' || argv[0] === '--github') return installSource(argv);
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('rqg-bootstrap (--github <destination> | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--build_type=fat-lto|thin-lto|debug] [--profile NAME_OR_DIR]\n' +
+    console.log('rqg-bootstrap (--github <destination> [--tag vX.Y.Z] | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--build_type=fat-lto|thin-lto|debug] [--profile NAME_OR_DIR]\n' +
       'rqg-bootstrap --bundle DIR --destination DIR --manifest-sha256 HEX ' +
       '(--release-url URL | --asset-root DIR --manifest FILE) [--profile NAME_OR_DIR] [--python PATH]');
     return 0;

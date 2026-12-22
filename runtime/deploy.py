@@ -641,6 +641,7 @@ def deploy(
         bundle / "runtime" / "install_dependencies.py", "rqg_dependencies"
     )
     try:
+        graph_source = installer.graph_source_identity(bundle) if graph_asset is None else None
         installer.prepare_runtime_dependencies(bundle, prune_managed=True)
     finally:
         del sys.modules[module_name]
@@ -659,6 +660,8 @@ def deploy(
                 bundle, staging, graph_asset, graph_manifest, graph_manifest_sha256
             )
         _write_installed_policy(bundle, staging, selection, profile)
+        if graph_source is not None:
+            (staging / "installed" / "GRAPH-SOURCE.sha256").write_text(graph_source + "\n", encoding="ascii")
         seal = _seal_agents_tree(staging)
         _activate_release(staging, destination, repo, agents_source)
     finally:

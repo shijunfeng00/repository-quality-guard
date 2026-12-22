@@ -47,6 +47,20 @@ You can also ask your agent directly.
 
 `skills add` only copies the skill. The agent follows [SKILL.md](SKILL.md) to deploy it and check the gate. First use requires internet access, Git, Python 3.11+, Node.js 18+, npm, Rust 1.99.1, Cargo and C/C++ build tools. The first build can take tens of minutes.
 
+### Install from a Git clone
+
+On Linux or WSL2, run these commands in the RQG checkout you just cloned. Replace the last path with a Git project to analyze, or use `.` to try RQG on its own source.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python scripts/install_source.py
+rqg --help
+rqg graph stats --repo /path/to/project
+```
+
+The first install downloads dependencies and builds Graph from source using Release with Fat LTO by default. Rerun the installer after updating the checkout. It records the Graph build commit and rebuilds when native build inputs change or the executable is missing. With `rqg-bootstrap --github <deployment-dir>`, the installer follows the remote default branch's HEAD. Add `--tag v0.22.9` to pin a release.
+
 ## Commands
 
 Run these from the target project. Use `rqg COMMAND --help` for options.

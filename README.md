@@ -47,6 +47,20 @@ npx skills add shijunfeng00/repository-quality-guard
 
 `skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。首次使用需要联网、Git、Python 3.11+、Node.js 18+、npm、Rust 1.99.1、Cargo 和 C/C++ 构建工具，首次编译可能需要数十分钟。
 
+### 从 Git 克隆的源码安装
+
+在 Linux 或 WSL2 中，进入刚克隆的 RQG 仓库，再执行以下命令。将末行的路径替换为要分析的 Git 项目目录，也可以填 `.` 先检查 RQG 自己。
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python scripts/install_source.py
+rqg --help
+rqg graph stats --repo /path/to/project
+```
+
+首次安装会联网获取依赖，默认以 Release + Fat LTO 从源码构建 Graph。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
+
 ## 常用命令
 
 在目标项目运行。更多参数可用 `rqg COMMAND --help` 查看。

@@ -1034,10 +1034,11 @@ def _read_graph_document(
         if partition_keys is not None:
             for key, row in zip(partition_keys, document["items"], strict=True):
                 result = row.get("result")
-                if isinstance(result, dict):
-                    partition = result.pop("rqg_interactive_read_receipt", None)
-                    if partition is not None:
-                        trace_cache.facts.stage(key, partition)
+                if not isinstance(result, dict):
+                    continue
+                partition = result.pop("rqg_interactive_read_receipt", None)
+                if partition is not None:
+                    trace_cache.facts.stage(key, partition)
         receipt = document.pop("rqg_interactive_read_receipt", None)
         if receipt is not None and "rqg_read_scope" in command:
             trace_cache.facts.stage(receipt_key, receipt)

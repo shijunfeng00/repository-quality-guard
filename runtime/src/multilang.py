@@ -192,12 +192,13 @@ def _script_snapshot_rows(
                     "key": identity,
                     "facts": {"facts": list(), "readsets": list(views)} as value,
                 } if identity == key:
-                    for view in views:
-                        match view:
-                            case {"configPath": str(), "roots": list()}:
-                                continue
-                            case _:
-                                return None
+                    if not all(
+                        isinstance(view, dict)
+                        and isinstance(view.get("configPath"), str)
+                        and isinstance(view.get("roots"), list)
+                        for view in views
+                    ):
+                        return None
                     cached.append(value)
                 case _:
                     return None

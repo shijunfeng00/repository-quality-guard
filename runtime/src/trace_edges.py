@@ -122,15 +122,18 @@ class StaticDomain:
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 self.readers[node.id].add(path)
                 self.reads[path].add(node.id)
-            elif isinstance(node, ast.arg):
+                continue
+            if isinstance(node, ast.arg):
                 parameters.add(node.arg)
-            elif isinstance(node, ast.Call):
+                continue
+            if isinstance(node, ast.Call):
                 if not isinstance(node.func, ast.Name):
                     raise ValueError("indirect call")
                 calls.add(node.func.id)
-            elif isinstance(node, ast.FunctionDef) and node is stmt:
                 continue
-            elif not isinstance(
+            if isinstance(node, ast.FunctionDef) and node is stmt:
+                continue
+            if not isinstance(
                 node,
                 (
                     ast.arguments,

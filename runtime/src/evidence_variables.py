@@ -785,14 +785,7 @@ def _render_variable_flow(
             parsed,
             snapshot,
             result,
-            parameter_ports=declarations.coverage.get("workspace", {}).get(
-                "parameter_ports"
-            )
-            is True,
-            parameter_read_at=declarations.coverage.get("workspace", {}).get(
-                "parameter_read_at"
-            )
-            is True,
+            capabilities=declarations.coverage.get("workspace", {}),
             load_sibling_ports=(
                 partial(
                     _query_procedure_flow,

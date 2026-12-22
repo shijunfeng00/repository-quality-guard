@@ -62,8 +62,7 @@ def parameter_trace(
     snapshot,
     initial,
     *,
-    parameter_ports=False,
-    parameter_read_at=False,
+    capabilities,
     load_sibling_ports=None,
 ):
     """两侧独立广度遍历。表达式、重新绑定、动态派发和缺失映射处停止。
@@ -74,8 +73,7 @@ def parameter_trace(
         parsed: 已解析的查询参数。
         snapshot: 固定的源码快照身份。
         initial: 初始目标记录。
-        parameter_ports: 按符号身份索引的参数端口。
-        parameter_read_at: 当前原生会话支持按实参字节范围探测入口参数。
+        capabilities: 原生工作区公布的参数端口和实参范围读取能力。
         load_sibling_ports: 同文件其他声明的按需原生参数端口加载器。
 
     Returns:
@@ -88,6 +86,8 @@ def parameter_trace(
         return {}
     binding = document["bindings"][0]
     files = {root["source_path"]: initial}
+    parameter_ports = capabilities.get("parameter_ports") is True
+    parameter_read_at = capabilities.get("parameter_read_at") is True
     ports = {}
     reasons = document["open_reasons"]
 

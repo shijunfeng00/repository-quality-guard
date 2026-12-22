@@ -737,7 +737,9 @@ def _graph_supports_cli(candidate: str | Path) -> bool:
     )
 
 
-def existing_graph(binary: Path, source: str, *, verify_digest: bool = True) -> tuple[Path, dict] | None:
+def existing_graph(
+    binary: Path, source: str, *, verify_digest: bool = True, mode: str | None = None
+) -> tuple[Path, dict] | None:
     """Select an executable whose install receipt answers this source identity."""
     candidates = [binary]
     for directory in os.get_exec_path():
@@ -748,6 +750,8 @@ def existing_graph(binary: Path, source: str, *, verify_digest: bool = True) -> 
         try:
             record = json.loads(_graph_receipt_path(candidate).read_bytes())
             if record["source"] != source or record["stat"] != _graph_stat(candidate):
+                continue
+            if mode is not None and record["mode"] != mode:
                 continue
             if verify_digest and (record["sha256"] != _graph_hash(candidate) or not _graph_supports_cli(candidate)):
                 continue
@@ -791,14 +795,16 @@ def build_graph(rebuild, *, build_type=None):
     bundle = Path(__file__).resolve().parents[1]
     source = graph_source_identity(bundle)
     debug = build_type == "debug"
-    if not (rebuild or build_type):
-        explicit = os.environ.get("RQG_GRAPH_CLI")
+    release_lto = os.environ.get("CARGO_PROFILE_RELEASE_LTO")
+    requested_mode = build_type or (f"{release_lto}-lto" if release_lto else None)
+    if not rebuild:
+        explicit = os.environ.get("RQG_GRAPH_CLI") if requested_mode is None else None
         if explicit is not None:
             if not _graph_supports_cli(explicit):
                 raise ValueError("RQG_GRAPH_CLI 无效，请修正或取消该覆盖后重新安装")
             _log(f"使用显式 Graph {explicit}")
             return
-        existing = existing_graph(binary, source)
+        existing = existing_graph(binary, source, mode=requested_mode)
         if existing is not None:
             executable, receipt = existing
             if executable != binary:
@@ -832,8 +838,10 @@ def build_graph(rebuild, *, build_type=None):
         )
         env = dict(os.environ)
         env.setdefault("CARGO_TARGET_DIR", output)
-        if build_type and not debug:
-            env["CARGO_PROFILE_RELEASE_LTO"] = build_type.removesuffix("-lto")
+        if not debug:
+            env["CARGO_PROFILE_RELEASE_LTO"] = (
+                build_type.removesuffix("-lto") if build_type else release_lto or "thin"
+            )
         subprocess.run(
             [
                 "cargo",
@@ -855,7 +863,7 @@ def build_graph(rebuild, *, build_type=None):
             cwd=graph,
         )
     subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
-    mode = build_type or (os.getenv("CARGO_PROFILE_RELEASE_LTO", "fat") + "-lto")
+    mode = requested_mode or "thin-lto"
     _record_graph_install(binary, source, mode, commit)
     _log(f"RQG_GRAPH_CLI={binary}")
 

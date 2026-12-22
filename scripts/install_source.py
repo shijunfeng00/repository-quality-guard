@@ -31,14 +31,16 @@ def main():
     group.add_argument(
         "--debug-graph",
         action="store_true",
-        help="用开发配置强制重建 Graph，默认构建使用 Release + Fat LTO",
+        help="用开发配置强制重建 Graph，默认构建使用 Release + Thin LTO",
     )
-    group.add_argument(
+    parser.add_argument(
         "--build_type",
         choices=("fat-lto", "thin-lto", "debug"),
-        help="显式指定 Graph 编译方式并强制重建，默认新构建使用 fat-lto",
+        help="选择 Graph 编译方式，默认新构建使用 thin-lto",
     )
     args = parser.parse_args()
+    if args.build_type and (args.skip_graph or args.debug_graph):
+        parser.error("--build_type 不能与 --skip-graph 或 --debug-graph 一起使用")
     if sys.version_info < (3, 11):
         parser.error("需要 Python 3.11 或更高版本，请用受支持的 Python 创建虚拟环境")
     if sys.prefix == sys.base_prefix:
@@ -55,7 +57,7 @@ def main():
         from runtime.install_dependencies import ensure_graph
 
         ensure_graph(
-            args.rebuild_graph,
+            args.rebuild_graph or args.debug_graph,
             build_type="debug" if args.debug_graph else args.build_type,
         )
 

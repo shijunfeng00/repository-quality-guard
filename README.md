@@ -63,7 +63,7 @@ rqg graph stats --repo /path/to/project
 
 Rustup 用户可用 `rustup toolchain install 1.99.1 --profile minimal` 安装工具链，并确认 `cargo` 在 PATH 中。
 
-首次安装会联网获取依赖，默认以 Release + Fat LTO 从源码构建 Graph。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
+首次安装会联网获取依赖，默认以 Release + Thin LTO 从源码构建 Graph。可用 `python scripts/install_source.py --build_type fat-lto` 选择 Fat LTO。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
 
 ## 常用命令
 

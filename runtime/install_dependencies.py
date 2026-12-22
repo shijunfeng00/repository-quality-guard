@@ -679,20 +679,24 @@ def graph_source_identity(bundle: Path) -> str:
 
 
 def _graph_receipt_path(binary: Path) -> Path:
+    """Return the receipt path adjacent to this native executable."""
     return binary.with_name(binary.name + ".rqg-source.json")
 
 
 def _graph_hash(binary: Path) -> str:
+    """Read the native executable and return its SHA-256 digest."""
     with binary.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _graph_stat(binary: Path) -> list[int]:
+    """Capture device, inode, size and timestamps for receipt validation."""
     stat = binary.stat()
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
 def _graph_commit(bundle: Path) -> str | None:
+    """Read the checkout HEAD, or return None when Git identity is unavailable."""
     if not (bundle / ".git").exists() or not shutil.which("git"):
         return None
     try:
@@ -725,6 +729,7 @@ def _record_graph_install(binary: Path, source: str, mode: str, commit: str | No
 
 
 def _graph_supports_cli(candidate: str | Path) -> bool:
+    """Check that the executable advertises the required native commands."""
     try:
         result = subprocess.run(
             [str(candidate), "--help"], capture_output=True, text=True, timeout=15, check=True
@@ -763,6 +768,7 @@ def existing_graph(
 
 
 def _managed_graph_binary() -> Path:
+    """Locate the Graph executable under Cargo’s current installation prefix."""
     filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"
     return Path(sys.prefix) / "bin" / filename
 

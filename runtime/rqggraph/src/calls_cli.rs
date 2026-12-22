@@ -305,6 +305,54 @@ pub(crate) fn batch(
     )
 }
 
+/// Apply the stable ordering required by the calls.v1 projection.
+fn sort_projection_rows(
+    call_rows: &mut [Value],
+    external_terminal_rows: &mut [Value],
+    target_rows: &mut [Value],
+) {
+    call_rows.sort_by(|left, right| {
+        left["source_path"]
+            .as_str()
+            .cmp(&right["source_path"].as_str())
+            .then_with(|| {
+                left["call_range"]["start_byte"]
+                    .as_u64()
+                    .cmp(&right["call_range"]["start_byte"].as_u64())
+            })
+            .then_with(|| {
+                left["caller"]["declaration_id"]
+                    .as_str()
+                    .cmp(&right["caller"]["declaration_id"].as_str())
+            })
+            .then_with(|| {
+                left["callee"]["declaration_id"]
+                    .as_str()
+                    .cmp(&right["callee"]["declaration_id"].as_str())
+            })
+    });
+    external_terminal_rows.sort_by(|left, right| {
+        left["source_path"]
+            .as_str()
+            .cmp(&right["source_path"].as_str())
+            .then_with(|| {
+                left["call_range"]["start_byte"]
+                    .as_u64()
+                    .cmp(&right["call_range"]["start_byte"].as_u64())
+            })
+    });
+    target_rows.sort_by(|left, right| {
+        left["source_path"]
+            .as_str()
+            .cmp(&right["source_path"].as_str())
+            .then_with(|| {
+                left["declaration_id"]
+                    .as_str()
+                    .cmp(&right["declaration_id"].as_str())
+            })
+    });
+}
+
 fn execute(
     arguments: Arguments, batch: Option<Vec<Selector>>, partitions: Option<Value>,
 ) -> Result<Value, Box<dyn Error>> {
@@ -531,46 +579,7 @@ fn execute(
             }
         }
 
-        call_rows.sort_by(|left, right| {
-            left["source_path"]
-                .as_str()
-                .cmp(&right["source_path"].as_str())
-                .then_with(|| {
-                    left["call_range"]["start_byte"]
-                        .as_u64()
-                        .cmp(&right["call_range"]["start_byte"].as_u64())
-                })
-                .then_with(|| {
-                    left["caller"]["declaration_id"]
-                        .as_str()
-                        .cmp(&right["caller"]["declaration_id"].as_str())
-                })
-                .then_with(|| {
-                    left["callee"]["declaration_id"]
-                        .as_str()
-                        .cmp(&right["callee"]["declaration_id"].as_str())
-                })
-        });
-        external_terminal_rows.sort_by(|left, right| {
-            left["source_path"]
-                .as_str()
-                .cmp(&right["source_path"].as_str())
-                .then_with(|| {
-                    left["call_range"]["start_byte"]
-                        .as_u64()
-                        .cmp(&right["call_range"]["start_byte"].as_u64())
-                })
-        });
-        target_rows.sort_by(|left, right| {
-            left["source_path"]
-                .as_str()
-                .cmp(&right["source_path"].as_str())
-                .then_with(|| {
-                    left["declaration_id"]
-                        .as_str()
-                        .cmp(&right["declaration_id"].as_str())
-                })
-        });
+        sort_projection_rows(&mut call_rows, &mut external_terminal_rows, &mut target_rows);
 
         // 已解析的唯一 caller 自带真实文件；FQN 查询无需额外文件开关。
         let native_semantics: Option<Value> = if arguments.direction == Direction::Outgoing {

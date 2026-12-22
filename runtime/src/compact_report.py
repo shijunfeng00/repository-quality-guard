@@ -712,15 +712,6 @@ def _relation_resolution_rows(report: ScanReport) -> list[str]:
     return rows
 
 
-def _relation_recall_rows(report: ScanReport) -> list[str]:
-    """预留关系图事实域，不再产生历史测试形状规则的伪召回。"""
-    return [
-        "| Rule | Kind | Path | Evidence |",
-        "|---|---|---|---|",
-        "| — | — | 本轮无已认证的新关系规则召回候选 | — |",
-    ]
-
-
 def _behavior_family_rows(report: ScanReport) -> list[str]:
     """Group existing official findings; do not generate extra defects."""
     rows = [
@@ -871,7 +862,14 @@ def _append_static_and_additions(
             "",
             *_auto("relation_resolution_gain", _relation_resolution_rows(report)),
             "",
-            *_auto("relation_new_recall", _relation_recall_rows(report)),
+            *_auto(
+                "relation_new_recall",
+                [
+                    "| Rule | Kind | Path | Evidence |",
+                    "|---|---|---|---|",
+                    "| — | — | 本轮无已认证的新关系规则召回候选 | — |",
+                ],
+            ),
             "",
         ]
     )

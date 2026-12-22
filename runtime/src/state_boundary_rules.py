@@ -824,11 +824,16 @@ class _FunctionMutationAnalyzer:
         if receiver is None:
             return
         kind = self._origin(receiver)
-        if kind is not None:
-            self._report(
-                node,
-                f"通过赋值或删除直接修改 {self._contract.boundary_name} {kind}对象 `{_node_text(target)}`",
-            )
+        if kind is None:
+            return
+        try:
+            target_text = ast.unparse(target)
+        except (AttributeError, ValueError):
+            target_text = target.__class__.__name__
+        self._report(
+            node,
+            f"通过赋值或删除直接修改 {self._contract.boundary_name} {kind}对象 `{target_text}`",
+        )
 
     def _origin(self, expression: ast.AST | None) -> str | None:
         """只沿显式字段、下标与局部别名追踪来源；调用结果未知。"""
@@ -917,7 +922,8 @@ def _function_holder_fields(
         else:
             target = statement.targets[0] if len(statement.targets) == 1 else None
         value = statement.value
-        value_is_state = _is_state_value(value, local_states, state_type)
+        # Only references proven local are tracked, since calls may return another owner.
+        value_is_state = isinstance(value, ast.Name) and value.id in local_states
         if isinstance(target, ast.Name) and value_is_state:
             local_states.add(target.id)
             continue
@@ -930,23 +936,6 @@ def _function_holder_fields(
         if receiver_attribute and value_is_state:
             holders.add((facts.module, owner, target.attr))
     return holders
-
-
-def _is_state_value(
-    value: ast.AST | None, local_states: set[str], state_type: str
-) -> bool:
-    """仅跟踪已验证的同函数局部状态别名；构造器调用仍是未知。"""
-    if isinstance(value, ast.Name):
-        return value.id in local_states
-    return False  # Constructor identity needs a resolved TypeChecker declaration.
-
-
-def _node_text(node: ast.AST) -> str:
-    """把 AST 节点转换为可读源码文本。"""
-    try:
-        return ast.unparse(node)
-    except (AttributeError, ValueError):
-        return node.__class__.__name__
 
 
 def _qualname(module: str, owner: str, function: str) -> str:

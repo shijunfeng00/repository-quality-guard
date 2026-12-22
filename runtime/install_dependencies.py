@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import importlib.metadata
 import hashlib
+import importlib.metadata
 import json
 import os
 import signal
@@ -802,6 +802,7 @@ def build_graph(rebuild, *, build_type=None):
         if existing is not None:
             executable, receipt = existing
             if executable != binary:
+                binary.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as stream:
                     staging = Path(stream.name)
                 try:

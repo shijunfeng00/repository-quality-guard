@@ -49,15 +49,17 @@ npx skills add shijunfeng00/repository-quality-guard
 
 ### 从 Git 克隆的源码安装
 
-在 Linux 或 WSL2 中，进入刚克隆的 RQG 仓库，再执行以下命令。将末行的路径替换为要分析的 Git 项目目录，也可以填 `.` 先检查 RQG 自己。
+在 Linux 或 WSL2 中，先确保 Git、Python 3.11+、Node.js 18+、npm、Rust 1.99.1 和 C/C++ 编译器可用。Ubuntu 22.04 自带的 `python3` 是 3.10，请另装受支持的 Python 并显式调用。以下以 Python 3.12 为例，在刚克隆的 RQG 仓库执行。末行使用目标 Git 项目路径，也可填 `.` 先检查 RQG 自己。
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
+python3.12 -m venv ../rqg-venv
+. ../rqg-venv/bin/activate
 python scripts/install_source.py
 rqg --help
 rqg graph stats --repo /path/to/project
 ```
+
+没有 `python3.12` 时，已安装 uv 的用户可以用 `uv venv --python 3.12 --seed ../rqg-venv` 代替创建虚拟环境的命令。Rustup 用户可用 `rustup toolchain install 1.99.1 --profile minimal` 安装工具链，并确认 `cargo` 在 PATH 中。
 
 首次安装会联网获取依赖，默认以 Release + Fat LTO 从源码构建 Graph。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
 

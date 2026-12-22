@@ -39,6 +39,8 @@ def main():
         help="显式指定 Graph 编译方式并强制重建，默认新构建使用 fat-lto",
     )
     args = parser.parse_args()
+    if sys.version_info < (3, 11):
+        parser.error("需要 Python 3.11 或更高版本，请用受支持的 Python 创建虚拟环境")
     if sys.prefix == sys.base_prefix:
         parser.error("请在虚拟环境中运行")
     sys.path.insert(0, str(ROOT))

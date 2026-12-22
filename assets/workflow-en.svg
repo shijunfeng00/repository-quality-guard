@@ -3,13 +3,13 @@
 <circle cx="60" cy="58" r="19" fill="#274e70"/>
 <text x="60" y="64" font-size="18" text-anchor="middle" fill="white" font-weight="700">1</text>
 <text x="94" y="50" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">Before editing</text>
-<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Set expectations and trace callers</text>
+<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">API search for reuse; Graph traces impact</text>
 <path d="M236 96v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="28" y="118" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
 <circle cx="60" cy="156" r="19" fill="#274e70"/>
 <text x="60" y="162" font-size="18" text-anchor="middle" fill="white" font-weight="700">2</text>
 <text x="94" y="148" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">During development</text>
-<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Implement and test expected behavior</text>
+<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Requery Graph; implement and test behavior</text>
 <path d="M236 194v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="28" y="216" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
 <circle cx="60" cy="254" r="19" fill="#167469"/>

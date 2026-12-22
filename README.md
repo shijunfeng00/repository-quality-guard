@@ -47,17 +47,41 @@ npx skills add shijunfeng00/repository-quality-guard
 
 `skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。首次使用需要联网、Git、Python 3.11+、Node.js 18+、npm、Rust 1.99.1、Cargo 和 C/C++ 构建工具，首次编译可能需要数十分钟。
 
+## 常用命令
+
+在目标项目运行。更多参数可用 `rqg COMMAND --help` 查看。
+
+| 命令 | 用途 |
+| --- | --- |
+| `rqg api search order` | 检索已有接口。 `rqg api build` 显式导出索引。 |
+| `rqg graph stats` | 查看图统计。 `show` 查调用，`path` 查路径，`variable` 查值来源，`contract` 查契约。 |
+| `rqg test --list` | 列出测试。用 `--file` 选择文件。 |
+| `rqg audit --diff-base BASE` | 审计变更并生成报告。 |
+| `rqg rule QG195` | 查看规则和修复建议。 |
+| `rqg verify --diff-base BASE` | 以相同范围复核源码与报告。 |
+
+## 自定义 QG Profile
+
+复制[示例 Profile](profiles/qg-example-profile/README.md)，在项目自己的 `profile.json` 中调整规则等级、启停、路径策略和提交规范。项目专属检查可以放在受信任的 `extension.py` 中。
+
+```sh
+rqg audit --staged --profile ./quality/profile
+rqg verify --staged --profile ./quality/profile
+```
+
+Audit 和 Verify 使用相同的 Profile。完整部署时也可以把该目录传给 `runtime/deploy.py --profile`。
+
 ## 从需求到交付
 
 可以直接把这样的任务交给 Agent。
 
 > 用 RQG 排查搜索结果丢失。保留现有测试，验证正常命中、确实无匹配和命中项缺少必填字段三种情况。
 
-![修改前查复用和影响，修改中验证行为，交付前审计并复核。拒绝时按原因回到代码或报告，复核通过后交付。](assets/workflow.svg)
+![修改前用 API 找复用、用 Graph 查影响，修改中用 Graph 回查并验证行为，交付前审计并复核。拒绝时按原因回到代码或报告，复核通过后交付。](assets/workflow.svg)
 
-**修改前**，你明确哪些数据允许缺字段。Agent 查找已有解析器，追踪字段从写入到返回的路径，核实实际契约。遇到外部服务或动态调用，结合源码、样本和运行测试确认。
+**修改前**，你明确哪些数据允许缺字段。Agent 用 `rqg api search` 查找已有解析器，用 `rqg graph show` 查看上下游、用 `rqg graph variable` 追踪字段来源，核实实际契约。遇到外部服务或动态调用，结合源码、样本和运行测试确认。
 
-**修改中**，若确认是查询投影漏掉了必填字段，Agent 就修复投影，立即用已知命中验证结果数量和 ID，再检查共享该投影的其他入口。若协议允许缺字段，则按约定处理合法例外。
+**修改中**，若确认是查询投影漏掉了必填字段，Agent 就修复投影，立即用已知命中验证结果数量和 ID，再用 Graph 回查共享该投影的其他入口。若协议允许缺字段，则按约定处理合法例外。
 
 ## 一份 `代码质量审计报告.md`，人、Agent 和审计程序共同使用
 

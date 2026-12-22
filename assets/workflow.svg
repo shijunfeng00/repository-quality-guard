@@ -3,13 +3,13 @@
 <circle cx="60" cy="58" r="19" fill="#274e70"/>
 <text x="60" y="64" font-size="18" text-anchor="middle" fill="white" font-weight="700">1</text>
 <text x="94" y="50" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">修改前 · 查已有实现</text>
-<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">确认验收条件，沿调用链定位影响</text>
+<text x="94" y="77" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">API 查复用，Graph 查调用与影响</text>
 <path d="M236 96v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="28" y="118" width="416" height="76" fill="#eef4f9" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
 <circle cx="60" cy="156" r="19" fill="#274e70"/>
 <text x="60" y="162" font-size="18" text-anchor="middle" fill="white" font-weight="700">2</text>
 <text x="94" y="148" font-size="21" text-anchor="start" fill="#274e70" font-weight="700">修改中 · 实现并测试</text>
-<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">验证正常和边界行为，失败就定位原因</text>
+<text x="94" y="175" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">Graph 回查影响，验证正常与边界行为</text>
 <path d="M236 194v18m-6-6 6 6 6-6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="28" y="216" width="416" height="76" fill="#eaf5f1" rx="9" stroke="#167469" stroke-opacity=".55" stroke-width="1.4"/>
 <circle cx="60" cy="254" r="19" fill="#167469"/>
@@ -30,7 +30,7 @@
 <text x="94" y="469" font-size="17" text-anchor="start" fill="#30495d" font-weight="400">按相同范围和策略核对源码与报告</text>
 <rect x="508" y="20" width="384" height="76" fill="#fff" rx="9" stroke="#274e70" stroke-opacity=".55" stroke-width="1.4"/>
 <text x="530" y="50" font-size="19" text-anchor="start" fill="#274e70" font-weight="700">开发中发现新调用方？</text>
-<text x="530" y="77" font-size="16" text-anchor="start" fill="#274e70" font-weight="400">先回查影响，再决定是否扩大修改范围。</text>
+<text x="530" y="77" font-size="16" text-anchor="start" fill="#274e70" font-weight="400">用 Graph 回查影响，再决定修改范围。</text>
 <path d="M508 58H449m6-6-6 6 6 6" fill="none" stroke="#274e70" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="508" y="412" width="384" height="76" fill="#fceeed" rx="9" stroke="#a24e49" stroke-opacity=".55" stroke-width="1.4"/>
 <text x="700" y="444" font-size="20" text-anchor="middle" fill="#a24e49" font-weight="700">REJECT</text>

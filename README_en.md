@@ -47,17 +47,41 @@ You can also ask your agent directly.
 
 `skills add` only copies the skill. The agent follows [SKILL.md](SKILL.md) to deploy it and check the gate. First use requires internet access, Git, Python 3.11+, Node.js 18+, npm, Rust 1.99.1, Cargo and C/C++ build tools. The first build can take tens of minutes.
 
+## Commands
+
+Run these from the target project. Use `rqg COMMAND --help` for options.
+
+| Command | Purpose |
+| --- | --- |
+| `rqg api search order` | Find reusable APIs. Use `rqg api build` to export the index. |
+| `rqg graph stats` | View graph statistics. Use `show` for callers and callees, `path` for call paths, `variable` for value origins and `contract` for contracts. |
+| `rqg test --list` | List tests. Use `--file` to select a test file. |
+| `rqg audit --diff-base BASE` | Audit the change and generate its report. |
+| `rqg rule QG195` | Look up a rule and its remediation guidance. |
+| `rqg verify --diff-base BASE` | Verify the source and report against the same scope. |
+
+## Customize a QG Profile
+
+Copy the [example Profile](profiles/qg-example-profile/README.md). Use your project's `profile.json` to set rule levels, enable or disable rules, set path policy and define commit conventions. Use a trusted `extension.py` for project-specific checks.
+
+```sh
+rqg audit --staged --profile ./quality/profile
+rqg verify --staged --profile ./quality/profile
+```
+
+Use the same Profile for Audit and Verify. To select it at deployment, pass the directory to `runtime/deploy.py --profile`.
+
 ## From request to review
 
 Try giving your agent this task.
 
 > Use RQG to investigate missing search results. Preserve existing tests and check valid hits, genuine empty results and hits missing a required field.
 
-![Trace impact, test each change, audit and verify. If rejected, correct the implementation or evidence and verify again.](assets/workflow-en.svg)
+![Search for reusable APIs and trace impact with Graph before editing, recheck callers and test while developing, then audit and verify. If rejected, correct the implementation or evidence and verify again.](assets/workflow-en.svg)
 
-**Before editing**, you specify when a missing field is valid. The agent finds existing parsers and traces the field from storage to response, checking external or dynamic behavior against source, samples and runtime tests.
+**Before editing**, you specify when a missing field is valid. The agent uses `rqg api search` to find existing parsers , `rqg graph show` to inspect callers and callees, and `rqg graph variable` to trace the field origin, checking external or dynamic behavior against source, samples and runtime tests.
 
-**During development**, if the query projection dropped a required field, the agent fixes the projection, checks result counts and IDs against known hits, then tests other callers. If the contract allows omissions, the agent follows the agreed behavior for those cases.
+**During development**, if the query projection dropped a required field, the agent fixes the projection, checks result counts and IDs against known hits, then rechecks other callers with Graph and tests them. If the contract allows omissions, the agent follows the agreed behavior for those cases.
 
 ## One shared report for reviewers, agents and RQG
 

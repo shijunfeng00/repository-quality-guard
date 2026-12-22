@@ -23,7 +23,10 @@ if TYPE_CHECKING:
 
 
 class NativeOriginsPending(Exception):
-    """An exact file already demanded by the rule needs its native receipt."""
+    """Signal to the batch owner that a demanded file lacks its native receipt.
+
+    The snapshot-relative path names the file whose exact origins must be loaded.
+    """
 
     def __init__(self, path: str) -> None:
         """Identify the file that needs a native receipt.
@@ -154,7 +157,14 @@ class NativeScalarOrigins:
                 ].append(part)
 
         def expression(row: dict) -> ast.expr | None:
-            """匹配原生精确字节位置，拒绝多义位置和异源凭证。"""
+            """匹配当前语法树中的原生字节范围。
+
+            Args:
+                row: 含源文件、哈希与字节范围的原生凭证。
+
+            Returns:
+                唯一匹配的表达式。凭证异源或范围有歧义时返回 None。
+            """
             if row["source_path"] != path or row["source_sha256"] != digest:
                 return None
             span = row["source_range"]

@@ -1231,7 +1231,11 @@ def _scan_target_impl(
     )
 
     def prepare_source_facts():
-        """Build Python relation and rule facts while the native import reader runs."""
+        """Build the Python facts for the same snapshot as the native import reader.
+
+        Returns:
+            Relation graph, normalized production topology and source findings.
+        """
         graph = RepositoryRelationGraph(active_analysis)
         topology = normalized_topology(
             graph,

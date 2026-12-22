@@ -24,7 +24,10 @@ def _source_stamp(path):
 
 
 class StaticDomain:
-    """Index potential readers conservatively without resolving calls in Python."""
+    """Index candidate readers and owners for trace invalidation.
+
+    The native analyzer retains authority for actual call resolution.
+    """
 
     def __init__(self, root: Path, files: list[dict]):
         """Read the complete native file list and index both positive and negative dependencies.
@@ -166,7 +169,10 @@ class StaticDomain:
 
 
 class TraceSessionCache(TraceCache):
-    """Prefer whole-snapshot hits, then look up independently bound frontier facts."""
+    """Reuse exact trace responses and independently verified call facts.
+
+    Whole-snapshot lookups run before the dependency index is initialized.
+    """
 
     def __init__(self, root, generation):
         """Keep exact responses and reusable projections in distinct namespaces.

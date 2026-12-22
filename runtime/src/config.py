@@ -64,13 +64,22 @@ def private_cache_directory(name: str | Path) -> Path:
     return path
 
 
+def graph_cli_override() -> str | None:
+    """Read the explicit Graph CLI selection shared by runtime and installation.
+
+    Returns:
+        Configured executable path, or None when the user has not set an override.
+    """
+    return os.getenv("RQG_GRAPH_CLI")
+
+
 def get_graph_cli_executable() -> str:
     """定位独立的原生 Graph CLI，支持共享 Runtime 与 Skill 安装目录。
 
     Returns:
         显式 RQG_GRAPH_CLI 路径、已安装的 Runtime 路径或 PATH 命令名。
     """
-    configured = os.getenv("RQG_GRAPH_CLI")
+    configured = graph_cli_override()
     if configured is not None:
         return configured
     filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"

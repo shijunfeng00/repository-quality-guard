@@ -24,6 +24,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runtime.src.bootstrap_settings import BootstrapSettings, load_bootstrap_settings
+from runtime.src.config import graph_cli_override
 from runtime.src.process_lifecycle import process_alive
 
 _LOCK_FILE = "runtime/dependencies.lock.json"
@@ -662,7 +663,14 @@ def enter_skill_environment() -> None:
 
 
 def graph_source_identity(bundle: Path) -> str:
-    """Hash the actual native build inputs selected by the source installer."""
+    """Identify the native inputs used by the source installer.
+
+    Args:
+        bundle: RQG source checkout containing Rust inputs and the overlay recipe.
+
+    Returns:
+        SHA-256 of the named build inputs and their contents.
+    """
     graph = bundle / "runtime" / "rqggraph"
     inventory = bundle / "maintainer" / "development" / "BIFROST-OVERLAY.json"
     digest = hashlib.sha256()
@@ -702,21 +710,28 @@ def _graph_commit(bundle: Path) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(bundle), "rev-parse", "--verify", "HEAD"],
-            capture_output=True, text=True, timeout=5, check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout.strip()
 
 
-def _record_graph_install(binary: Path, source: str, mode: str, commit: str | None) -> None:
+def _record_graph_install(
+    binary: Path, source: str, mode: str, commit: str | None
+) -> None:
     """Publish the build's receipt after the native executable is ready."""
     receipt = _graph_receipt_path(binary)
     start = _graph_stat(binary)
     digest = _graph_hash(binary)
     if start != _graph_stat(binary):
         raise RuntimeError("Graph 在写入构建回执时发生变化")
-    payload = dict(source=source, build_commit=commit, mode=mode, sha256=digest, stat=start)
+    payload = dict(
+        source=source, build_commit=commit, mode=mode, sha256=digest, stat=start
+    )
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=binary.parent, delete=False
     ) as stream:
@@ -732,20 +747,40 @@ def _graph_supports_cli(candidate: str | Path) -> bool:
     """Check that the executable advertises the required native commands."""
     try:
         result = subprocess.run(
-            [str(candidate), "--help"], capture_output=True, text=True, timeout=15, check=True
+            [str(candidate), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
         )
     except (OSError, subprocess.SubprocessError):
         return False
     return all(
         op in result.stdout + result.stderr
-        for op in ("declarations", "references", "calls", "flow-state", "contract-evidence")
+        for op in (
+            "declarations",
+            "references",
+            "calls",
+            "flow-state",
+            "contract-evidence",
+        )
     )
 
 
 def existing_graph(
     binary: Path, source: str, *, verify_digest: bool = True, mode: str | None = None
 ) -> tuple[Path, dict] | None:
-    """Select an executable whose install receipt answers this source identity."""
+    """Select a reusable Graph executable using its installation receipt.
+
+    Args:
+        binary: Managed Graph path to check before looking on PATH.
+        source: Expected SHA-256 of the native build inputs.
+        verify_digest: Validate executable bytes and advertised commands at installation.
+        mode: Require the requested build mode when provided.
+
+    Returns:
+        Executable path and its receipt, or None if no candidate matches.
+    """
     candidates = [binary]
     for directory in os.get_exec_path():
         path = shutil.which(binary.name, path=directory)
@@ -758,7 +793,10 @@ def existing_graph(
                 continue
             if mode is not None and record["mode"] != mode:
                 continue
-            if verify_digest and (record["sha256"] != _graph_hash(candidate) or not _graph_supports_cli(candidate)):
+            if verify_digest and (
+                record["sha256"] != _graph_hash(candidate)
+                or not _graph_supports_cli(candidate)
+            ):
                 continue
             if isinstance(record["mode"], str):
                 return candidate, record
@@ -768,9 +806,26 @@ def existing_graph(
 
 
 def _managed_graph_binary() -> Path:
-    """Locate the Graph executable under Cargo’s current installation prefix."""
+    """Locate the Graph executable under Cargo's current installation prefix."""
     filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"
     return Path(sys.prefix) / "bin" / filename
+
+
+def _copy_verified_graph(
+    executable: Path, binary: Path, source: str, receipt: dict
+) -> None:
+    """Stage and verify a matching Graph before replacing the managed executable."""
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as stream:
+        staging = Path(stream.name)
+    try:
+        shutil.copy2(executable, staging)
+        if _graph_hash(staging) != receipt["sha256"]:
+            raise RuntimeError("Graph 在复用过程中发生变化")
+        staging.replace(binary)
+    finally:
+        staging.unlink(missing_ok=True)
+    _record_graph_install(binary, source, receipt["mode"], receipt.get("build_commit"))
 
 
 def ensure_graph(rebuild, *, build_type=None):
@@ -801,10 +856,11 @@ def build_graph(rebuild, *, build_type=None):
     bundle = Path(__file__).resolve().parents[1]
     source = graph_source_identity(bundle)
     debug = build_type == "debug"
-    release_lto = os.environ.get("CARGO_PROFILE_RELEASE_LTO")
+    environment = load_bootstrap_settings().environment
+    release_lto = environment.get("CARGO_PROFILE_RELEASE_LTO")
     requested_mode = build_type or (f"{release_lto}-lto" if release_lto else None)
     if not rebuild:
-        explicit = os.environ.get("RQG_GRAPH_CLI") if requested_mode is None else None
+        explicit = graph_cli_override() if requested_mode is None else None
         if explicit is not None:
             if not _graph_supports_cli(explicit):
                 raise ValueError("RQG_GRAPH_CLI 无效，请修正或取消该覆盖后重新安装")
@@ -814,21 +870,13 @@ def build_graph(rebuild, *, build_type=None):
         if existing is not None:
             executable, receipt = existing
             if executable != binary:
-                binary.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=binary.parent, delete=False) as stream:
-                    staging = Path(stream.name)
-                try:
-                    shutil.copy2(executable, staging)
-                    if _graph_hash(staging) != receipt["sha256"]:
-                        raise RuntimeError("Graph 在复用过程中发生变化")
-                    staging.replace(binary)
-                finally:
-                    staging.unlink(missing_ok=True)
-                _record_graph_install(binary, source, receipt["mode"], receipt.get("build_commit"))
+                _copy_verified_graph(executable, binary, source, receipt)
             _log(f"复用源码身份匹配的 Graph {binary}")
             return
     if shutil.which("cargo") is None:
-        raise RuntimeError("构建 Graph 需要 Cargo，请安装 Rust 工具链并将 cargo 加入 PATH。")
+        raise RuntimeError(
+            "构建 Graph 需要 Cargo，请安装 Rust 工具链并将 cargo 加入 PATH。"
+        )
     commit = _graph_commit(bundle)
     _log(f"编译 Graph，源码身份 {source}，Git 提交 {commit or '无 Git 元数据'}")
     with tempfile.TemporaryDirectory() as output:
@@ -842,10 +890,9 @@ def build_graph(rebuild, *, build_type=None):
             stdout=sys.stderr,
             check=True,
         )
-        env = dict(os.environ)
-        env.setdefault("CARGO_TARGET_DIR", output)
+        environment.setdefault("CARGO_TARGET_DIR", output)
         if not debug:
-            env["CARGO_PROFILE_RELEASE_LTO"] = (
+            environment["CARGO_PROFILE_RELEASE_LTO"] = (
                 build_type.removesuffix("-lto") if build_type else release_lto or "thin"
             )
         subprocess.run(
@@ -863,7 +910,7 @@ def build_graph(rebuild, *, build_type=None):
                 sys.prefix,
                 "--force",
             ],
-            env=env,
+            env=environment,
             stdout=sys.stderr,
             check=True,
             cwd=graph,
@@ -876,7 +923,7 @@ def build_graph(rebuild, *, build_type=None):
 
 def prepare_graph_runtime() -> None:
     """Find the matching native runtime, building only when source is present."""
-    if "RQG_GRAPH_CLI" in os.environ:
+    if graph_cli_override() is not None:
         return
     bundle = Path(__file__).resolve().parents[1]
     binary = _managed_graph_binary()
@@ -888,25 +935,37 @@ def prepare_graph_runtime() -> None:
         expected = graph_source_identity(bundle)
     else:
         try:
-            expected = (bundle / "installed" / "GRAPH-SOURCE.sha256").read_text(encoding="ascii").strip()
+            expected = (
+                (bundle / "installed" / "GRAPH-SOURCE.sha256")
+                .read_text(encoding="ascii")
+                .strip()
+            )
         except FileNotFoundError as error:
-            raise RuntimeError("部署目录缺少 Graph 来源记录，请用可信源码重新部署 RQG。") from error
+            raise RuntimeError(
+                "部署目录缺少 Graph 来源记录，请用可信源码重新部署 RQG。"
+            ) from error
     existing = existing_graph(binary, expected, verify_digest=False)
     if existing is not None:
         os.environ["RQG_GRAPH_CLI"] = str(existing[0])
         return
     if not source_tree.is_file():
-        raise RuntimeError("没有找到与当前 RQG 源码匹配的 Graph，请运行源码安装器后重新部署。")
+        raise RuntimeError(
+            "没有找到与当前 RQG 源码匹配的 Graph，请运行源码安装器后重新部署。"
+        )
     settings = load_bootstrap_settings()
     if settings.offline_only:
         raise RuntimeError("离线模式缺少与当前源码匹配的 Graph，请先安装 rqg-graph。")
     if not shutil.which("cargo") or not shutil.which("git"):
-        raise RuntimeError("自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。")
+        raise RuntimeError(
+            "自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。"
+        )
     _log("未找到与当前源码匹配的 Graph，正在准备安装。")
     try:
         ensure_graph(False)
     except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"Graph 构建失败，请检查上方构建日志并重试：{error}") from error
+        raise RuntimeError(
+            f"Graph 构建失败，请检查上方构建日志并重试：{error}"
+        ) from error
     os.environ["RQG_GRAPH_CLI"] = str(binary)
 
 

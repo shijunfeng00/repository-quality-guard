@@ -59,7 +59,9 @@ rqg --help
 rqg graph stats --repo /path/to/project
 ```
 
-If `python3.12` is unavailable and uv is installed, use `uv venv --python 3.12 --seed ../rqg-venv` to create the virtual environment. With Rustup, install the toolchain using `rustup toolchain install 1.99.1 --profile minimal` and make sure `cargo` is on PATH.
+If `python3.12` is unavailable and uv is installed, use `uv venv --python 3.12 --seed ../rqg-venv` to create the virtual environment. In WSL2, use Linux Node.js and npm. Check that `node -p 'process.platform'` returns `linux`, and verify the executable paths using `command -v node npm cargo`.
+
+With Rustup, install the toolchain using `rustup toolchain install 1.99.1 --profile minimal` and make sure `cargo` is on PATH.
 
 The first install downloads dependencies and builds Graph from source using Release with Fat LTO by default. Rerun the installer after updating the checkout. It records the Graph build commit and rebuilds when native build inputs change or the executable is missing. With `rqg-bootstrap --github <deployment-dir>`, the installer follows the remote default branch's HEAD. Add `--tag v0.22.9` to pin a release.
 

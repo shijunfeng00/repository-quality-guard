@@ -815,6 +815,8 @@ def build_graph(rebuild, *, build_type=None):
                 _record_graph_install(binary, source, receipt["mode"], receipt.get("build_commit"))
             _log(f"复用源码身份匹配的 Graph {binary}")
             return
+    if shutil.which("cargo") is None:
+        raise RuntimeError("构建 Graph 需要 Cargo，请安装 Rust 工具链并将 cargo 加入 PATH。")
     commit = _graph_commit(bundle)
     _log(f"编译 Graph，源码身份 {source}，Git 提交 {commit or '无 Git 元数据'}")
     with tempfile.TemporaryDirectory() as output:

@@ -59,7 +59,9 @@ rqg --help
 rqg graph stats --repo /path/to/project
 ```
 
-没有 `python3.12` 时，已安装 uv 的用户可以用 `uv venv --python 3.12 --seed ../rqg-venv` 代替创建虚拟环境的命令。Rustup 用户可用 `rustup toolchain install 1.99.1 --profile minimal` 安装工具链，并确认 `cargo` 在 PATH 中。
+没有 `python3.12` 时，已安装 uv 的用户可以用 `uv venv --python 3.12 --seed ../rqg-venv` 代替创建虚拟环境的命令。WSL2 请使用 Linux 版 Node.js 和 npm。用 `node -p 'process.platform'` 确认输出为 `linux`，再用 `command -v node npm cargo` 检查执行路径。
+
+Rustup 用户可用 `rustup toolchain install 1.99.1 --profile minimal` 安装工具链，并确认 `cargo` 在 PATH 中。
 
 首次安装会联网获取依赖，默认以 Release + Fat LTO 从源码构建 Graph。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
 

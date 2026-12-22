@@ -1200,11 +1200,9 @@ def _scan_target_impl(
             scan_args.profile or "",
             base_analysis,
         )
-    comparison_analysis = current_analysis
     # The staged target is the INDEX, including its test source.  A working
     # tree scan here would silently approve an invalid staged test when the
     # corresponding file has already been fixed but not re-staged.
-    active_analysis = comparison_analysis
     if progress is not None:
         progress("interface_and_topology")
     interface_diff = _run_interface_diff(
@@ -1212,7 +1210,7 @@ def _scan_target_impl(
         base_config,
         scan_args,
         base_analysis=base_analysis,
-        target_analysis=comparison_analysis,
+        target_analysis=current_analysis,
         profile=profile,
     )
 
@@ -1227,7 +1225,7 @@ def _scan_target_impl(
         else None
     )
     production_scanner = RepositoryScanner(
-        target.root, production_config, active_analysis
+        target.root, production_config, current_analysis
     )
 
     def prepare_source_facts():
@@ -1236,14 +1234,14 @@ def _scan_target_impl(
         Returns:
             Relation graph, normalized production topology and source findings.
         """
-        graph = RepositoryRelationGraph(active_analysis)
+        graph = RepositoryRelationGraph(current_analysis)
         topology = normalized_topology(
             graph,
             StaticPythonDependencyResolver.from_environment(),
             selected_paths=selected_snapshot_paths,
             quality_config=base_config,
         )
-        findings = snapshot_source_findings(active_analysis, selected_snapshot_paths)
+        findings = snapshot_source_findings(current_analysis, selected_snapshot_paths)
         return graph, topology, findings
 
     current_relation_graph, production_topology, source_findings = (
@@ -1289,14 +1287,14 @@ def _scan_target_impl(
         production_topology = replace(
             production_topology,
             compiler_diagnostics=compiler_initialization_observations(
-                active_analysis,
+                current_analysis,
                 checker["observations"],
                 production_topology,
                 provider_identity=provider_identity,
             ),
         )
     shared_snapshot_findings = snapshot_only_rule_findings(
-        active_analysis,
+        current_analysis,
         selected_snapshot_paths,
         current_relation_graph,
         source_findings=source_findings,
@@ -1324,10 +1322,10 @@ def _scan_target_impl(
         merge_compiler_call_findings(
             report,
             compiler_bound_call_findings(
-                active_analysis, witnesses, provider_identity=provider_identity
+                current_analysis, witnesses, provider_identity=provider_identity
             ),
         )
-    report.source_manifest = active_analysis.input_manifest()
+    report.source_manifest = current_analysis.input_manifest()
     if base_analysis is not None:
         report.source_manifest["base"] = base_analysis.input_manifest()
     report.interface_diff = interface_diff
@@ -1342,13 +1340,13 @@ def _scan_target_impl(
     )
     comparison_relation_graph = (
         current_relation_graph
-        if comparison_analysis is current_analysis
-        else RepositoryRelationGraph(comparison_analysis)
+        if current_analysis is current_analysis
+        else RepositoryRelationGraph(current_analysis)
     )
     base_relation_graph, relation_graph, relation_summary = (
         build_relation_graph_summary(
             base_analysis if target.git_enabled else None,
-            comparison_analysis,
+            current_analysis,
             interface_diff,
             base_graph=base_relation_graph,
             current_graph=comparison_relation_graph,
@@ -1361,21 +1359,21 @@ def _scan_target_impl(
         (
             finding
             for finding in interface_diff.contract_findings
-            if not active_analysis.is_test_path(finding.path, base_config.project_name)
+            if not current_analysis.is_test_path(finding.path, base_config.project_name)
         ),
     )
 
     test_scanner = RepositoryScanner(
         target.root,
         test_config,
-        active_analysis,
+        current_analysis,
         production_topology,
         shared_snapshot_findings,
     )
     test_files = {
         path
         for path in test_scanner.discover_python_files()
-        if active_analysis.is_test_path(
+        if current_analysis.is_test_path(
             path.relative_to(target.root), base_config.project_name
         )
     }
@@ -1416,7 +1414,7 @@ def _scan_target_impl(
                 scan_args.diff_base,
                 staged=scan_args.staged,
                 base_analysis=base_analysis,
-                target_analysis=comparison_analysis,
+                target_analysis=current_analysis,
             )
         )
         if "semantic-heuristic-candidates" in production_config.profile_capabilities:
@@ -1431,7 +1429,7 @@ def _scan_target_impl(
                         if profile is not None
                         else ()
                     ),
-                    target_analysis=comparison_analysis,
+                    target_analysis=current_analysis,
                 )
             )
     merge_findings(
@@ -1439,7 +1437,7 @@ def _scan_target_impl(
         (
             item
             for item in architecture_findings
-            if not active_analysis.is_test_path(item.path, base_config.project_name)
+            if not current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     merge_findings(
@@ -1447,7 +1445,7 @@ def _scan_target_impl(
         (
             item
             for item in architecture_findings
-            if active_analysis.is_test_path(item.path, base_config.project_name)
+            if current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     report.findings, report.relation_graph = apply_relation_finding_context(
@@ -1508,7 +1506,7 @@ def _scan_target_impl(
                 RuleContext(
                     root=index_root,
                     config=production_config,
-                    analysis=comparison_analysis,
+                    analysis=current_analysis,
                     base_analysis=base_analysis,
                     interface_diff=interface_diff,
                     diff_base=scan_args.diff_base,
@@ -1523,7 +1521,7 @@ def _scan_target_impl(
             exclude=base_config.exclude,
         ).run(
             check_format=True,
-            worktree=active_analysis if target.git_enabled else None,
+            worktree=current_analysis if target.git_enabled else None,
         )
         identity_findings = release_identity_findings(target.root, production_config)
     merge_findings(
@@ -1531,7 +1529,7 @@ def _scan_target_impl(
         (
             item
             for item in ruff_findings
-            if not active_analysis.is_test_path(item.path, base_config.project_name)
+            if not current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     merge_findings(
@@ -1539,13 +1537,13 @@ def _scan_target_impl(
         (
             item
             for item in ruff_findings
-            if active_analysis.is_test_path(item.path, base_config.project_name)
+            if current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     if progress is not None:
         progress("multilang_native")
     language_findings, language_summary = multilang_findings(
-        comparison_analysis,
+        current_analysis,
         production_config,
         base_analysis if target.git_enabled else None,
     )
@@ -1561,7 +1559,7 @@ def _scan_target_impl(
             RuleContext(
                 root=target.root,
                 config=production_config,
-                analysis=comparison_analysis,
+                analysis=current_analysis,
                 base_analysis=base_analysis,
                 interface_diff=interface_diff,
                 diff_base=scan_args.diff_base,
@@ -1573,7 +1571,7 @@ def _scan_target_impl(
         (
             item
             for item in custom_findings
-            if not active_analysis.is_test_path(item.path, base_config.project_name)
+            if not current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     merge_findings(
@@ -1581,7 +1579,7 @@ def _scan_target_impl(
         (
             item
             for item in custom_findings
-            if active_analysis.is_test_path(item.path, base_config.project_name)
+            if current_analysis.is_test_path(item.path, base_config.project_name)
         ),
     )
     report.findings = attach_business_contract_evidence(

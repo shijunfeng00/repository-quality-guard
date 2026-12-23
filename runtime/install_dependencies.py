@@ -348,7 +348,11 @@ def _run(
 
 
 class PythonDependencyError(RuntimeError):
-    """Installation failed in the selected interpreter."""
+    """Report failed installation of a locked Python dependency.
+
+    This exception tells the entrypoint that the operation can be retried in an
+    isolated interpreter before continuing with native dependencies.
+    """
 
 
 def _install_python(
@@ -671,11 +675,19 @@ def _maybe_install_system(settings: BootstrapSettings) -> None:
 
 
 def _managed_venv() -> Path:
+    """Identify the cached fallback environment for this Python ABI.
+
+    The path is scoped to the configured dependency cache.
+    """
     return load_bootstrap_settings().cache_root / "venvs" / sys.implementation.cache_tag
 
 
 def using_managed_python() -> bool:
-    """Identify the RQG-owned fallback environment."""
+    """Identify whether this process already uses the fallback environment.
+
+    Returns:
+        True when the current interpreter prefix resolves to the managed environment.
+    """
     return Path(sys.prefix).resolve() == _managed_venv().resolve()
 
 
@@ -712,7 +724,15 @@ def enter_skill_environment() -> None:
 
 
 def select_python_environment(bundle: Path) -> None:
-    """Prefer the current interpreter unless its locked packages need isolation."""
+    """Prefer the current interpreter when its locked packages are usable.
+
+    Args:
+        bundle: RQG source or installed Skill containing the dependency lock.
+
+    Returns:
+        None when the current Python can be used. A required fallback re-executes the
+        original entrypoint in the managed environment.
+    """
     if using_managed_python():
         return
     from runtime.src.sdk_install import sdk_ready

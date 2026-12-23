@@ -9,7 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    """Install and optionally deploy RQG through the selected Python."""
+    """Parse source installation modes and invoke the selected installer.
+
+    Returns:
+        None on success. Invalid options and install failures exit with a diagnostic.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--rqgtest-source", type=Path, help="显式指定可信 SDK，强制重装"
@@ -47,7 +51,14 @@ def main():
 
 
 def install(args):
-    """Share dependency installation and Graph receipts with first-use bootstrap."""
+    """Prepare the locked runtime and optional deployment from one source tree.
+
+    Args:
+        args: Parsed SDK, Graph build and deployment options.
+
+    Returns:
+        None after installation or deployment. Dependency and build failures propagate.
+    """
     sys.path.insert(0, str(ROOT))
     from runtime.install_tools import ensure_supported_python
 

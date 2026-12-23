@@ -32,7 +32,11 @@ _LINUX_ASSETS = {
 
 
 def dependency_cache() -> Path:
-    """Return the shared per-user dependency cache, even on older Python."""
+    """Locate RQG's per-user dependency cache.
+
+    Returns:
+        A path selected by the explicit override, the platform cache setting or the default user cache.
+    """
     if explicit := os.getenv("RQG_DEPENDENCY_CACHE"):
         return Path(explicit).expanduser().resolve()
     if os.name == "nt" and (local := os.getenv("LOCALAPPDATA")):
@@ -44,6 +48,10 @@ def dependency_cache() -> Path:
 
 
 def _probe(command, *, env=None):
+    """Run a bounded tool discovery command.
+
+    Return its standard output on success, or None if it cannot be used.
+    """
     try:
         result = subprocess.run(
             command, env=env, capture_output=True, text=True, timeout=15, check=False
@@ -54,13 +62,25 @@ def _probe(command, *, env=None):
 
 
 def prepend_path(folder: Path, environment: dict[str, str]) -> None:
-    """Make the selected host tool directory visible to subprocesses."""
+    """Expose a selected host tool to a subprocess.
+
+    Args:
+        folder: Directory containing the selected tool executables.
+        environment: Environment mapping to update in place.
+
+    Returns:
+        None. The existing PATH remains behind the selected directory.
+    """
     current = environment.get("PATH", os.defpath)
     if current.split(os.pathsep)[0] != str(folder):
         environment["PATH"] = str(folder) + os.pathsep + current
 
 
 def _download(tool: str, url: str, destination: Path, *, offline: bool = False) -> None:
+    """Download a pinned Linux asset into staging.
+
+    Only a bounded HTTPS response with the expected digest is accepted.
+    """
     if offline or os.getenv("RQG_OFFLINE_ONLY") == "1":
         raise RuntimeError(f"离线缓存缺少 {tool}，安装器未联网")
     if not sys.platform.startswith("linux") or platform.machine() not in _LINUX_ASSETS:
@@ -91,6 +111,10 @@ def _download(tool: str, url: str, destination: Path, *, offline: bool = False) 
 def _unpack_tool(
     tool: str, url: str, destination: Path, *, offline: bool = False
 ) -> None:
+    """Verify and extract a pinned tool in a staging directory.
+
+    Publish the verified directory into the shared cache in one rename.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         directory = Path(staging)
@@ -108,7 +132,14 @@ def _unpack_tool(
 
 
 def find_uv(*, download: bool = True) -> str | None:
-    """Reuse an installed uv or provision the verified Linux asset on demand."""
+    """Select an existing uv executable or provision a verified copy.
+
+    Args:
+        download: Whether to fetch the pinned Linux asset when no copy is available.
+
+    Returns:
+        An executable path, or None when discovery fails and downloads are disabled.
+    """
     target = f"{platform.machine()}-unknown-linux-gnu"
     managed = dependency_cache() / "tools" / f"uv-{_UV_VERSION}-{target}"
     for candidate in (
@@ -126,7 +157,12 @@ def find_uv(*, download: bool = True) -> str | None:
 
 
 def ensure_supported_python() -> None:
-    """Re-execute this entrypoint with a supported Python when necessary."""
+    """Select an interpreter with the required standard library.
+
+    Returns:
+        None when already running on Python 3.11 or later. A successful switch replaces
+        the current process. Failure propagates to the entrypoint.
+    """
     if sys.version_info >= (3, 11):
         return
     for name in ("python3.12", "python3.13", "python3.11", "python3.14", "python"):
@@ -163,6 +199,10 @@ def ensure_supported_python() -> None:
 
 
 def _linux_node(folder: Path, environment: dict[str, str]) -> bool:
+    """Probe a candidate directory for a native Node.js runtime.
+
+    A Linux Node.js version of at least 18 is required.
+    """
     node = folder / "node"
     if not node.is_file():
         return False
@@ -171,7 +211,15 @@ def _linux_node(folder: Path, environment: dict[str, str]) -> bool:
 
 
 def ensure_node(environment: dict[str, str], *, require_npm: bool = False) -> None:
-    """Select native Node in Linux/WSL, and npm when locked modules need installing."""
+    """Prepare a native Node.js executable for Linux and WSL.
+
+    Args:
+        environment: Subprocess environment whose PATH is updated when required.
+        require_npm: Require a usable npm candidate when installing locked packages.
+
+    Returns:
+        None after selecting a native executable or on platforms outside this bootstrap.
+    """
     if not sys.platform.startswith("linux"):
         return
     path = environment.get("PATH", os.defpath)
@@ -203,7 +251,15 @@ def ensure_node(environment: dict[str, str], *, require_npm: bool = False) -> No
 
 
 def prepare_rust(channel: str, environment: dict[str, str]) -> None:
-    """Reuse or install the pinned Linux Cargo toolchain before a real Graph build."""
+    """Ensure the pinned Linux Rust toolchain is ready.
+
+    Args:
+        channel: Toolchain version from the Graph source configuration.
+        environment: Cargo subprocess environment to update with a ready native toolchain.
+
+    Returns:
+        None after discovering or preparing the requested Cargo toolchain.
+    """
     if not sys.platform.startswith("linux"):
         return
     path = environment.get("PATH", os.defpath)
@@ -250,7 +306,14 @@ def prepare_rust(channel: str, environment: dict[str, str]) -> None:
 
 
 def prepare_linux_compiler(environment: dict[str, str]) -> None:
-    """Fill missing Debian/Ubuntu build commands when package management permits it."""
+    """Prepare missing host compiler commands before a native build.
+
+    Args:
+        environment: Environment for locating toolchains and invoking the package manager.
+
+    Returns:
+        None when the required commands are present or successfully installed.
+    """
     if not sys.platform.startswith("linux"):
         return
     path = environment.get("PATH", os.defpath)
@@ -280,17 +343,31 @@ def prepare_linux_compiler(environment: dict[str, str]) -> None:
 
 
 def python_install_scope() -> list[str]:
-    """Use the current venv or the current interpreter's user package directory."""
+    """Choose a package install scope for the active interpreter.
+
+    Returns:
+        pip flags that select the user site outside virtual environments and the current
+        virtual environment otherwise.
+    """
     return ["--user"] if sys.prefix == sys.base_prefix else []
 
 
 def pep668_managed() -> bool:
-    """Detect interpreters whose global package policy requires isolation."""
+    """Check whether Python's standard library marks the system as managed.
+
+    Returns:
+        True when the EXTERNALLY-MANAGED marker is present.
+    """
     return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").is_file()
 
 
 def python_package_installer() -> tuple[list[str], dict[str, str]]:
-    """Use pip when installed, otherwise target this interpreter with the existing uv."""
+    """Select a package installer for the active interpreter.
+
+    Returns:
+        The pip or uv command prefix and its subprocess environment. Raises RuntimeError
+        if neither installer is available.
+    """
     env = dict(os.environ)
     if importlib.util.find_spec("pip") is not None:
         return [sys.executable, "-m", "pip", "install", *python_install_scope()], env

@@ -56,7 +56,7 @@ python3 scripts/install_source.py
 python3 scripts/quality_guard.py graph stats --repo /path/to/project
 ```
 
-New builds default to Release with Fat LTO. Use `--build_type=thin-lto` or `--build_type=debug` for a faster install. Rerun the installer after updating the checkout to reuse Graph when the native inputs still match. `rqg-bootstrap --github <deployment-dir>` follows the remote default branch`s HEAD. Use `--tag vX.Y.Z` to pin a release.
+New builds default to Release with Fat LTO. Use `--build_type=thin-lto` or `--build_type=debug` for a faster install. Rerun the installer after updating the checkout to reuse Graph when the native inputs still match. `rqg-bootstrap --github <deployment-dir>` follows HEAD on the remote default branch. Use `--tag vX.Y.Z` to pin a release.
 
 ## Commands
 

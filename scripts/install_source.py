@@ -1,4 +1,4 @@
-"""在当前虚拟环境准备 RQG，复用已安装的工具，缺项从源码构建。"""
+"""安装 RQG 源码，复用当前工具，按需补齐依赖。"""
 
 import argparse
 from pathlib import Path
@@ -9,11 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    """准备 SDK、锁定依赖和 Graph。
-
-    Returns:
-        无返回值。完成源码环境依赖准备和命令绑定。
-    """
+    """Install and optionally deploy RQG through the selected Python."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--rqgtest-source", type=Path, help="显式指定可信 SDK，强制重装"
@@ -29,41 +25,68 @@ def main():
         "--rebuild-graph", action="store_true", help="强制重建当前源码的 Graph"
     )
     group.add_argument(
-        "--debug-graph",
-        action="store_true",
-        help="用开发配置强制重建 Graph，默认构建使用 Release + Thin LTO",
+        "--debug-graph", action="store_true", help="用开发配置强制重建 Graph"
     )
     parser.add_argument(
         "--build_type",
         choices=("fat-lto", "thin-lto", "debug"),
-        help="选择 Graph 编译方式，默认新构建使用 thin-lto",
+        help="选择 Graph 编译方式，默认新构建使用 fat-lto",
     )
+    parser.add_argument("--destination", type=Path, help="安装后部署到目标 Skill 目录")
+    parser.add_argument("--profile", help="部署使用的可信 Profile")
     args = parser.parse_args()
     if args.build_type and (args.skip_graph or args.debug_graph):
         parser.error("--build_type 不能与 --skip-graph 或 --debug-graph 一起使用")
-    if sys.version_info < (3, 11):
-        parser.error("需要 Python 3.11 或更高版本，请用受支持的 Python 创建虚拟环境")
-    if sys.prefix == sys.base_prefix:
-        parser.error("请在虚拟环境中运行")
+    if args.profile and not args.destination:
+        parser.error("--profile 需要 --destination")
+
+    try:
+        install(args)
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(2, f"[RQG] 安装失败：{error}\n")
+
+
+def install(args):
+    """Share dependency installation and Graph receipts with first-use bootstrap."""
     sys.path.insert(0, str(ROOT))
-    from runtime.src.sdk_install import ensure_sdk
+    from runtime.install_tools import ensure_supported_python
 
-    ensure_sdk(ROOT, args.rqgtest_source, args.no_build_isolation)
-    subprocess.run(
-        [sys.executable, str(ROOT / "runtime/install_dependencies.py"), str(ROOT)],
-        check=True,
-    )
+    ensure_supported_python()
+    from runtime import install_dependencies as dependencies
+
+    dependencies.select_python_environment(ROOT)
+    try:
+        dependencies.prepare_runtime_dependencies(
+            ROOT,
+            rqgtest_source=args.rqgtest_source,
+            no_build_isolation=args.no_build_isolation,
+        )
+    except dependencies.PythonDependencyError as error:
+        if dependencies.using_managed_python():
+            raise
+        print(f"[RQG] {error} 正在切换到专用环境重试。", file=sys.stderr)
+        dependencies.enter_skill_environment()
+
     if not args.skip_graph:
-        from runtime.install_dependencies import ensure_graph
-
-        ensure_graph(
+        dependencies.ensure_graph(
             args.rebuild_graph or args.debug_graph,
             build_type="debug" if args.debug_graph else args.build_type,
         )
 
-    from scripts.rqg import install
+    if args.destination:
+        command = [
+            sys.executable,
+            str(ROOT / "runtime/deploy.py"),
+            str(ROOT),
+            str(args.destination),
+        ]
+        if args.profile:
+            command.extend(["--profile", args.profile])
+        subprocess.run(command, check=True)
+    else:
+        from scripts.rqg import install as install_command
 
-    install(ROOT)
+        install_command(ROOT)
 
 
 if __name__ == "__main__":

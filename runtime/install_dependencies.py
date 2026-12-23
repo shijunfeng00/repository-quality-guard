@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import signal
 import shutil
 import subprocess
 import sys
+import tomllib
 import time
 import tempfile
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Mapping
 
@@ -23,6 +26,14 @@ from typing import Mapping
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from runtime.install_tools import (
+    ensure_node,
+    find_uv,
+    pep668_managed,
+    prepare_linux_compiler,
+    prepare_rust,
+    python_package_installer,
+)
 from runtime.src.bootstrap_settings import BootstrapSettings, load_bootstrap_settings
 from runtime.src.config import graph_cli_override
 from runtime.src.process_lifecycle import process_alive
@@ -336,6 +347,10 @@ def _run(
                 process.wait(timeout=3)
 
 
+class PythonDependencyError(RuntimeError):
+    """Installation failed in the selected interpreter."""
+
+
 def _install_python(
     bundle: Path, lock: dict[str, object], settings: BootstrapSettings
 ) -> None:
@@ -343,7 +358,14 @@ def _install_python(
     if _python_ready(lock):
         _log("Python 锁定依赖已就绪。")
         return
-    base = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+    base, installer_env = python_package_installer()
+    installer_env.update(settings.environment)
+    if base[1:2] == ["pip"]:
+        installer_env.update(UV_HTTP_TIMEOUT="30", UV_HTTP_RETRIES="2")
+        network_options = []
+    else:
+        base.append("--disable-pip-version-check")
+        network_options = ["--retries", "2", "--timeout", "30"]
     packages = lock["python"]
     if not isinstance(packages, dict):
         raise RuntimeError("dependencies.lock.json python 字段非法。")
@@ -355,7 +377,7 @@ def _install_python(
             _log(f"发现本地 Python wheelhouse，优先离线安装: {wheelhouse}")
             if _run(
                 [*base, "--no-index", "--find-links", str(wheelhouse), *requirements],
-                environment=settings.environment,
+                environment=installer_env,
                 timeout=30,
             ):
                 importlib.invalidate_caches()
@@ -373,20 +395,17 @@ def _install_python(
             *base,
             "--index-url",
             _registry_url(lock, "python", settings),
-            "--retries",
-            "2",
-            "--timeout",
-            "30",
+            *network_options,
             *requirements,
         ],
-        environment=settings.environment,
+        environment=installer_env,
         timeout=_NETWORK_INSTALL_TIMEOUT_SECONDS,
     ):
         importlib.invalidate_caches()
         if _python_ready(lock):
             _log("在线 Python 依赖安装完成。")
             return
-    raise RuntimeError(
+    raise PythonDependencyError(
         "锁定 Python 依赖在线安装失败。发行包不含离线介质，请检查依赖源、网络与本地缓存。"
     )
 
@@ -534,7 +553,12 @@ def _install_node_online(
     settings: BootstrapSettings,
 ) -> Path:
     """Install the locked Node payload from npm with bounded network execution."""
-    npm = shutil.which("npm")
+    environment = settings.environment.copy()
+    ensure_node(environment, require_npm=True)
+    node_path = environment.get("PATH", os.defpath)
+    os.environ["PATH"] = node_path
+    settings = replace(settings, environment=environment)
+    npm = shutil.which("npm", path=node_path)
     if npm is None:
         raise RuntimeError(
             "缺少 npm，且没有可用的离线 Node payload；请安装 npm 或提供离线介质。"
@@ -646,20 +670,70 @@ def _maybe_install_system(settings: BootstrapSettings) -> None:
         raise RuntimeError("系统 Node/Clang 自动安装失败。")
 
 
+def _managed_venv() -> Path:
+    return load_bootstrap_settings().cache_root / "venvs" / sys.implementation.cache_tag
+
+
+def using_managed_python() -> bool:
+    """Identify the RQG-owned fallback environment."""
+    return Path(sys.prefix).resolve() == _managed_venv().resolve()
+
+
 def enter_skill_environment() -> None:
-    """用项目外的专用虚拟环境重启源码入口，避免修改系统 Python。"""
+    """Create or reuse an isolated environment and resume the same command."""
     settings = load_bootstrap_settings()
-    home = settings.cache_root / "venvs" / sys.implementation.cache_tag
+    home = _managed_venv()
     scripts = home / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     with _bootstrap_single_flight(settings):
         if not python.is_file() or not (home / "pyvenv.cfg").is_file():
-            _log(f"首次运行，正在创建 Python 虚拟环境 {home}")
-            subprocess.run([sys.executable, "-m", "venv", str(home)], check=True)
+            _log(f"准备 RQG 专用 Python 环境 {home}")
+            result = subprocess.run([sys.executable, "-m", "venv", str(home)])
+            if result.returncode:
+                if settings.offline_only:
+                    result.check_returncode()
+                subprocess.run(
+                    [
+                        find_uv(),
+                        "venv",
+                        "--no-config",
+                        "--seed",
+                        "--clear",
+                        "--python",
+                        sys.executable,
+                        str(home),
+                    ],
+                    check=True,
+                )
     env = dict(os.environ, VIRTUAL_ENV=str(home))
     env["PATH"] = str(scripts) + os.pathsep + os.environ.get("PATH", "")
-    _log(f"使用专用 Python 环境 {python}")
+    _log(f"使用 RQG 专用 Python 环境 {python}")
     os.execve(python, [str(python), *sys.argv], env)
+
+
+def select_python_environment(bundle: Path) -> None:
+    """Prefer the current interpreter unless its locked packages need isolation."""
+    if using_managed_python():
+        return
+    from runtime.src.sdk_install import sdk_ready
+
+    lock = _read_lock(bundle)
+    sdk_version = lock["python_wheels"]["rqgtest"]["version"]
+    if _python_ready(lock) and sdk_ready(sdk_version):
+        return
+    for name, expected in {**lock["python"], "rqgtest": sdk_version}.items():
+        try:
+            actual = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        if actual != expected:
+            _log(f"当前 Python 环境中 {name} {actual} 与锁定版本 {expected} 冲突。")
+            enter_skill_environment()
+    if (sys.prefix == sys.base_prefix and pep668_managed()) or (
+        importlib.util.find_spec("pip") is None and not find_uv(download=False)
+    ):
+        _log("当前 Python 无法直接安装锁定依赖。")
+        enter_skill_environment()
 
 
 def graph_source_identity(bundle: Path) -> str:
@@ -808,7 +882,12 @@ def existing_graph(
 def _managed_graph_binary() -> Path:
     """Locate the Graph executable under Cargo's current installation prefix."""
     filename = "rqg-graph.exe" if os.name == "nt" else "rqg-graph"
-    return Path(sys.prefix) / "bin" / filename
+    prefix = (
+        load_bootstrap_settings().cache_root / "graph"
+        if sys.prefix == sys.base_prefix
+        else Path(sys.prefix)
+    )
+    return prefix / "bin" / filename
 
 
 def _copy_verified_graph(
@@ -873,10 +952,18 @@ def build_graph(rebuild, *, build_type=None):
                 _copy_verified_graph(executable, binary, source, receipt)
             _log(f"复用源码身份匹配的 Graph {binary}")
             return
-    if shutil.which("cargo") is None:
-        raise RuntimeError(
-            "构建 Graph 需要 Cargo，请安装 Rust 工具链并将 cargo 加入 PATH。"
-        )
+    if load_bootstrap_settings().offline_only:
+        raise RuntimeError("离线缓存没有与当前源码和构建模式匹配的 Graph")
+    toolchain_file = bundle / "runtime/rqggraph/rust-toolchain.toml"
+    channel = tomllib.loads(toolchain_file.read_text(encoding="utf-8"))["toolchain"][
+        "channel"
+    ]
+    prepare_rust(channel, environment)
+    prepare_linux_compiler(environment)
+    if shutil.which("cargo", path=environment.get("PATH")) is None or not shutil.which(
+        "git"
+    ):
+        raise RuntimeError("构建 Graph 需要可用的 Git 和 Cargo 工具链。")
     commit = _graph_commit(bundle)
     _log(f"编译 Graph，源码身份 {source}，Git 提交 {commit or '无 Git 元数据'}")
     with tempfile.TemporaryDirectory() as output:
@@ -893,7 +980,7 @@ def build_graph(rebuild, *, build_type=None):
         environment.setdefault("CARGO_TARGET_DIR", output)
         if not debug:
             environment["CARGO_PROFILE_RELEASE_LTO"] = (
-                build_type.removesuffix("-lto") if build_type else release_lto or "thin"
+                build_type.removesuffix("-lto") if build_type else release_lto or "fat"
             )
         subprocess.run(
             [
@@ -907,7 +994,7 @@ def build_graph(rebuild, *, build_type=None):
                 "--path",
                 str(graph),
                 "--root",
-                sys.prefix,
+                str(binary.parent.parent),
                 "--force",
             ],
             env=environment,
@@ -916,7 +1003,7 @@ def build_graph(rebuild, *, build_type=None):
             cwd=graph,
         )
     subprocess.run([str(binary), "--help"], check=True, stdout=subprocess.DEVNULL)
-    mode = requested_mode or "thin-lto"
+    mode = requested_mode or "fat-lto"
     _record_graph_install(binary, source, mode, commit)
     _log(f"RQG_GRAPH_CLI={binary}")
 
@@ -955,10 +1042,6 @@ def prepare_graph_runtime() -> None:
     settings = load_bootstrap_settings()
     if settings.offline_only:
         raise RuntimeError("离线模式缺少与当前源码匹配的 Graph，请先安装 rqg-graph。")
-    if not shutil.which("cargo") or not shutil.which("git"):
-        raise RuntimeError(
-            "自动构建 Graph 需要 Git 和 Rust 工具链（Cargo），安装后重试。"
-        )
     _log("未找到与当前源码匹配的 Graph，正在准备安装。")
     try:
         ensure_graph(False)
@@ -973,6 +1056,9 @@ def prepare_runtime_dependencies(
     bundle: Path,
     settings: BootstrapSettings | None = None,
     prune_managed: bool = False,
+    *,
+    rqgtest_source: Path | None = None,
+    no_build_isolation: bool = False,
 ) -> Path | None:
     """Install or verify locked runtime dependencies from normalized settings.
 
@@ -980,6 +1066,8 @@ def prepare_runtime_dependencies(
         bundle: Current Skill/runtime bundle.
         settings: Optional already-normalized bootstrap settings.
         prune_managed: Keep only the active QG-managed Node dependency generation.
+        rqgtest_source: Trusted SDK source explicitly selected by the installer.
+        no_build_isolation: Build the SDK with the selected environment's dependencies.
 
     Returns:
         Usable node_modules root, or None when the lock has no Node payload.
@@ -994,13 +1082,22 @@ def prepare_runtime_dependencies(
         _ensure_tree_sitter_grammars(resolved)
         from runtime.src.sdk_install import ensure_sdk, sdk_ready
 
-        if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
+        if rqgtest_source or not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
             if resolved.offline_only:
                 raise RuntimeError("离线运行前请先安装锁定版本的 rqgtest。")
             _log("正在从锁定源码构建并安装 rqgtest wheel。")
-            ensure_sdk(bundle)
+            try:
+                ensure_sdk(bundle, rqgtest_source, no_build_isolation)
+            except subprocess.CalledProcessError as error:
+                raise PythonDependencyError("rqgtest 安装失败。") from error
             if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
                 raise RuntimeError("rqgtest 安装后版本或协议不匹配。")
+        environment = resolved.environment.copy()
+        if resolved.offline_only:
+            environment["RQG_OFFLINE_ONLY"] = "1"
+        ensure_node(environment)
+        os.environ["PATH"] = environment.get("PATH", os.defpath)
+        resolved = replace(resolved, environment=environment)
         node_modules = _install_node(bundle, lock, resolved)
         if prune_managed:
             managed = None

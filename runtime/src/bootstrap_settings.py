@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from runtime.install_tools import dependency_cache
+
 
 @dataclass(frozen=True, slots=True)
 class BootstrapSettings:
@@ -56,25 +58,9 @@ def load_bootstrap_settings(
         Immutable bootstrap settings resolved from arguments and process environment.
     """
     environment = dict(os.environ)
-    explicit_cache = os.getenv("RQG_DEPENDENCY_CACHE")
-    if explicit_cache:
-        cache_root = Path(explicit_cache).expanduser().resolve()
-    elif os.name == "nt" and os.getenv("LOCALAPPDATA"):
-        cache_root = (
-            Path(os.environ["LOCALAPPDATA"])
-            / "repository-quality-guard"
-            / "dependencies"
-        )
-    else:
-        xdg_cache = os.getenv("XDG_CACHE_HOME")
-        cache_root = (
-            (Path(xdg_cache).expanduser() if xdg_cache else Path.home() / ".cache")
-            / "repository-quality-guard"
-            / "dependencies"
-        )
     return BootstrapSettings(
         environment=environment,
-        cache_root=cache_root,
+        cache_root=dependency_cache(),
         node_modules=os.getenv("RQG_NODE_MODULES"),
         python_index_url=os.getenv("PIP_INDEX_URL"),
         npm_registry=os.getenv("NPM_CONFIG_REGISTRY"),

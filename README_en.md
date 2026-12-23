@@ -45,25 +45,18 @@ You can also ask your agent directly.
 
 > Install RQG in this project, initialize the call graph and enable and verify the Git push gate. Preserve any existing push hook and tell me about it.
 
-`skills add` only copies the skill. The agent follows [SKILL.md](SKILL.md) to deploy it and check the gate. First use requires internet access, Git, Python 3.11+, Node.js 18+, npm, Rust 1.99.1, Cargo and C/C++ build tools. The first build can take tens of minutes.
+`skills add` only copies the skill. The agent follows [SKILL.md](SKILL.md) to deploy it and check the gate. The installer downloads missing dependencies. The first Graph build can take tens of minutes.
 
 ### Install from a Git clone
 
-On Linux or WSL2, make sure Git, Python 3.11+, Node.js 18+, npm, Rust 1.99.1 and a C/C++ compiler are available. The default `python3` on Ubuntu 22.04 is 3.10. Install and explicitly select a supported Python. The example below uses Python 3.12 from the RQG checkout you just cloned. Replace the last path with a Git project to analyze, or use `.` to try RQG on its own source.
+Run these commands from the RQG checkout on Linux or WSL2.
 
 ```sh
-python3.12 -m venv ../rqg-venv
-. ../rqg-venv/bin/activate
-python scripts/install_source.py
-rqg --help
-rqg graph stats --repo /path/to/project
+python3 scripts/install_source.py
+python3 scripts/quality_guard.py graph stats --repo /path/to/project
 ```
 
-If `python3.12` is unavailable and uv is installed, use `uv venv --python 3.12 --seed ../rqg-venv` to create the virtual environment. In WSL2, use Linux Node.js and npm. Check that `node -p 'process.platform'` returns `linux`, and verify the executable paths using `command -v node npm cargo`.
-
-With Rustup, install the toolchain using `rustup toolchain install 1.99.1 --profile minimal` and make sure `cargo` is on PATH.
-
-The first install downloads dependencies and builds Graph from source using Release with Thin LTO by default. To select Fat LTO, run `python scripts/install_source.py --build_type fat-lto`. Rerun the installer after updating the checkout. It records the Graph build commit and rebuilds when native build inputs change or the executable is missing. With `rqg-bootstrap --github <deployment-dir>`, the installer follows the remote default branch's HEAD. Add `--tag v0.22.9` to pin a release.
+New builds default to Release with Fat LTO. Use `--build_type=thin-lto` or `--build_type=debug` for a faster install. Rerun the installer after updating the checkout to reuse Graph when the native inputs still match. `rqg-bootstrap --github <deployment-dir>` follows the remote default branch`s HEAD. Use `--tag vX.Y.Z` to pin a release.
 
 ## Commands
 

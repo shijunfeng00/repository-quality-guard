@@ -448,6 +448,7 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
         raise RuntimeError(
             "graph manifest source_head must identify the original build commit"
         )
+    overlay_relative = "maintainer/development/BIFROST-OVERLAY.json"
     identity = subprocess.run(
         [
             "git",
@@ -458,6 +459,8 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
             f"{build_head}:runtime/rqggraph",
             "HEAD:runtime/rqggraph",
             "HEAD:runtime/rqggraph/crates",
+            f"{build_head}:{overlay_relative}",
+            f"HEAD:{overlay_relative}",
         ],
         env=environment,
         capture_output=True,
@@ -465,18 +468,20 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
         check=False,
     )
     values = identity.stdout.splitlines()
-    if identity.returncode or len(values) != 4:
+    if identity.returncode or len(values) != 6:
         raise RuntimeError(
             "cannot establish Graph source_head identity from the source bundle"
         )
+    build_tree, build_graph, current_graph, recipe_tree, build_overlay, current_overlay = values
     for field, expected in (
-        ("source_tree", values[0]),
-        ("graph_subtree_tree", values[1]),
-        ("bifrost_gitlink", values[3]),
+        ("source_tree", build_tree),
+        ("graph_subtree_tree", build_graph),
+        # V1 manifests retain this name for the tracked crates/ recipe tree.
+        ("bifrost_gitlink", recipe_tree),
     ):
         if record.get(field) != expected:
             raise RuntimeError(f"graph manifest {field} mismatch")
-    if values[1] != values[2]:
+    if build_graph != current_graph or build_overlay != current_overlay:
         raise RuntimeError("graph asset was built from different Graph source inputs")
     cargo_lock = hashlib.sha256(
         (bundle / "runtime/rqggraph/Cargo.lock").read_bytes()
@@ -496,6 +501,7 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
             "HEAD",
             "--",
             "runtime/rqggraph",
+            overlay_relative,
         ],
         env=environment,
         capture_output=True,
@@ -503,22 +509,17 @@ def _validate_graph_source(bundle: Path, record: dict[str, Any]) -> None:
     )
     if graph_changes.returncode:
         raise RuntimeError("source bundle Graph files differ from the recorded commit")
-    overlay_path = bundle / "maintainer/development/BIFROST-OVERLAY.json"
-    overlay_files: dict[str, str] = {}
-    if overlay_path.is_file():
-        raw_overlay = overlay_path.read_bytes()
-        overlay = json.loads(raw_overlay)
-        if overlay["source_tree"] != values[3]:
-            raise RuntimeError(
-                "source inventory does not match the fixed Bifrost tree"
-            )
-        if (
-            record.get("bifrost_overlay_manifest_sha256")
-            != hashlib.sha256(raw_overlay).hexdigest()
-        ):
-            raise RuntimeError("graph manifest Bifrost overlay identity mismatch")
-        overlay_files = overlay["files"]
-    if record.get("bifrost_overlay_files") != overlay_files:
+    raw_overlay = (bundle / overlay_relative).read_bytes()
+    if (
+        record.get("bifrost_overlay_manifest_sha256")
+        != hashlib.sha256(raw_overlay).hexdigest()
+    ):
+        raise RuntimeError("graph manifest Bifrost overlay identity mismatch")
+    overlay = json.loads(raw_overlay)
+    # Older v1 records bind the same restored tree through the inventory digest.
+    if record.get("bifrost_source_tree", overlay["restored_tree"]) != overlay["restored_tree"]:
+        raise RuntimeError("graph manifest Bifrost restored tree mismatch")
+    if record.get("bifrost_overlay_files") != overlay["files"]:
         raise RuntimeError("graph manifest Bifrost overlay files mismatch")
 
 

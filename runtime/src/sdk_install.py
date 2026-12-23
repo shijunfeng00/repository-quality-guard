@@ -11,6 +11,8 @@ import sys
 import tempfile
 import tomllib
 
+from runtime.install_tools import python_package_installer
+
 
 def sdk_ready(version):
     """确认已安装的 rqgtest 版本及其结果协议可用。
@@ -80,12 +82,10 @@ def ensure_sdk(root, source_override=None, no_build_isolation=False):
             importlib.util.find_spec(module) for module in ("setuptools", "wheel")
         )
         options = ["--no-build-isolation"] if no_build_isolation or ready else []
+        command, env = python_package_installer()
         subprocess.run(
             [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
+                *command,
                 "--no-deps",
                 "--no-cache-dir",
                 "--force-reinstall",
@@ -93,5 +93,6 @@ def ensure_sdk(root, source_override=None, no_build_isolation=False):
                 str(work),
             ],
             stdout=sys.stderr,
+            env=env,
             check=True,
         )

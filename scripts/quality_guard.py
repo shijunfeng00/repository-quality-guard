@@ -21,15 +21,23 @@ def _prepare_dependencies() -> None:
     spec = importlib.util.spec_from_file_location(
         "_rqg_dependency_installer", module_path
     )
+    from runtime.install_tools import ensure_supported_python
+
+    ensure_supported_python()
     if spec is None or spec.loader is None:
         raise RuntimeError("无法加载 runtime/install_dependencies.py。")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-        if sys.prefix == sys.base_prefix and (ROOT / "runtime/rqgtest").is_dir():
+        module.select_python_environment(ROOT)
+        try:
+            node_modules = module.prepare_runtime_dependencies(ROOT)
+        except module.PythonDependencyError as error:
+            if module.using_managed_python():
+                raise
+            print(f"[QG] {error} 正在切换到专用环境重试。", file=sys.stderr)
             module.enter_skill_environment()
-        node_modules = module.prepare_runtime_dependencies(ROOT)
     finally:
         del sys.modules[spec.name]
     if node_modules is not None:
@@ -65,7 +73,7 @@ def run_workflow(argv: list[str] | None = None) -> int:
         print(f"[QG] 环境准备失败：{error}", file=sys.stderr, flush=True)
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "60cc66a61b7375bddc8b5883f63fad28a39f75f99f002894dcf50df1bd845966"
+    seal = "9601930bde5bee5b748cbfc81d290e98c518a6cf1b11047dcad61d3c48daf064"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if argv and argv[0] == "test":

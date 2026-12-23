@@ -12,20 +12,18 @@ metadata:
 
 ## 入口与首次使用
 
-已安装命令时，在目标项目运行 `rqg --help`，按需查看 `rqg graph --help`、`rqg graph show --help` 等子命令帮助。仅复制 Skill 时，将下文的 `rqg` 替换成 `python /实际安装目录/scripts/quality_guard.py`，工作目录仍为目标项目。
+已安装命令时，在目标项目运行 `rqg --help`，按需查看 `rqg graph --help`、`rqg graph show --help` 等子命令帮助。仅复制 Skill 时，将下文的 `rqg` 替换成 `python3 /实际安装目录/scripts/quality_guard.py`，工作目录仍为目标项目。
 
 用户要求在 Git 项目中安装 RQG 时，默认由你完成下文的完整部署和托管推送门禁安装，再验证 Graph。若用户只要试用、仅复制 Skill 或明确不要钩子，按指定范围操作。单纯使用已有 Skill 不自动变更 Git 配置。裸目录无需 Git 钩子。
 
 先完成一次 Graph 初始化，再执行其他查询。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
 
 ```sh
-python .agents/skills/repository-quality-guard/scripts/quality_guard.py graph stats --repo .
+python3 .agents/skills/repository-quality-guard/scripts/quality_guard.py graph stats --repo .
 ```
 
 
-启动器复用当前虚拟环境，或自动在用户缓存中创建环境并安装锁定依赖和 rqgtest。首次审计或查询图关系时，缺少 Graph 会提示并自动编译，完成后继续原命令。直接运行 rqgtest 时使用同一环境的 Python。已封存部署使用部署时的环境。
-
-从源码安装命令时，在首次查询前激活专用虚拟环境，在 Skill 根目录运行 `python scripts/install_source.py`。若用户要求特定编译方式，改用 `python scripts/install_source.py --build_type=thin-lto`，也可选择 `debug` 或 `fat-lto`。
+安装器优先复用当前 Python 和工具。遇到 Python 不兼容或依赖冲突时，会自动使用缓存中的专用环境。新编译默认使用 Release + Fat LTO，需要更快构建时可给源码安装器传 `--build_type=thin-lto` 或 `--build_type=debug`。已封存的部署可直接用 `python3 /实际安装目录/scripts/quality_guard.py` 查询。
 
 源码模式下，Audit 和 Verify 默认按目标项目目录名精确匹配内置 Profile，未匹配时使用通用策略。用户指定可信 Profile 时，两条命令都传入相同的 `--profile NAME` 或 `--profile /绝对路径/配置目录`。相对路径先按用户所在目录解析。
 
@@ -113,19 +111,18 @@ rqg verify --diff-base BASE --details
 
 1. 在宿主项目根目录执行 `git rev-parse --git-path hooks/pre-push`，检查钩子内容和执行权限。若为非 RQG 钩子，保留原文件并报告冲突。发现共享 hooksPath 时先确认影响范围。RQG 源码仓库自身仅使用 `python maintainer/install_dev_hooks.py .`，不要安装宿主钩子。
 
-   完整部署使用项目外的可信 RQG 源码。若只有 skills add 的副本，先确认来源、备份本地定制，并将完整源码复制到项目外的独立目录，避免对安装目录原地部署或跟随共享符号链接写入。缺文件时从用户认可的同版发布源恢复。部署会替换目标目录，不覆盖未获授权的本地改动。在专用虚拟环境中执行以下命令，替换实际路径。有可信 Profile 时将 `--profile NAME_OR_PATH` 传给 deploy.py。
+   完整部署使用项目外的可信 RQG 源码。若只有 skills add 的副本，先确认来源、备份本地定制，并将完整源码复制到项目外的独立目录，避免对安装目录原地部署或跟随共享符号链接写入。缺文件时从用户认可的同版发布源恢复。部署会替换目标目录，不覆盖未获授权的本地改动。执行以下命令，替换实际路径。有可信 Profile 时将 `--profile NAME_OR_PATH` 传给安装器。
 
    ```sh
    RQG=/path/to/trusted-rqg-source
    DEST=.agents/skills/repository-quality-guard
-   python "$RQG/scripts/install_source.py"
-   python "$RQG/runtime/deploy.py" "$RQG" "$DEST"
+   python3 "$RQG/scripts/install_source.py" --destination "$DEST"
    ```
 
-   已有完整部署的新克隆跳过上述两步。确认 `installed/POLICY.json` 存在且策略正确，再执行下列步骤。安装器可重复运行，更新 RQG 后也应刷新托管钩子。
+   已有完整部署的新克隆跳过上述安装命令。确认 `installed/POLICY.json` 存在且策略正确，再执行下列步骤。安装器可重复运行，更新 RQG 后也应刷新托管钩子。
 
    ```sh
-   python .agents/skills/repository-quality-guard/scripts/git_hook_install.py .
+   python3 .agents/skills/repository-quality-guard/scripts/git_hook_install.py .
    git rev-parse --git-path hooks/pre-push
    ```
 

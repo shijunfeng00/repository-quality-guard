@@ -17,6 +17,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  source-bootstrap:
+    name: Ubuntu 22.04 源码安装
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 15
+    steps:
+      - name: 安装最小宿主工具
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 自动补齐依赖并离线复用
+        shell: bash
+        run: |
+          project="$(mktemp -d)"
+          export RQG_DEPENDENCY_CACHE="$project/dependencies"
+          git init -q "$project"
+          skill="$project/.agents/skills/repository-quality-guard"
+          python3 scripts/install_source.py --skip-graph --destination "$skill"
+          RQG_OFFLINE_ONLY=1 python3 "$skill/scripts/quality_guard.py" test \
+            --file "$PWD/tests/test_agent_cli.py" \
+            --tests-root "$PWD/tests" --list
+
   native:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}

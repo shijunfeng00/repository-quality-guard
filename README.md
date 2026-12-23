@@ -45,25 +45,18 @@ npx skills add shijunfeng00/repository-quality-guard
 
 > 帮我在这个项目安装 RQG，初始化调用图，启用并验证 Git 推送门禁。如果已有其他推送钩子，请保留并告诉我。
 
-`skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。首次使用需要联网、Git、Python 3.11+、Node.js 18+、npm、Rust 1.99.1、Cargo 和 C/C++ 构建工具，首次编译可能需要数十分钟。
+`skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。首次安装会联网补齐缺少的依赖，Graph 首次编译可能需要数十分钟。
 
 ### 从 Git 克隆的源码安装
 
-在 Linux 或 WSL2 中，先确保 Git、Python 3.11+、Node.js 18+、npm、Rust 1.99.1 和 C/C++ 编译器可用。Ubuntu 22.04 自带的 `python3` 是 3.10，请另装受支持的 Python 并显式调用。以下以 Python 3.12 为例，在刚克隆的 RQG 仓库执行。末行使用目标 Git 项目路径，也可填 `.` 先检查 RQG 自己。
+在 Linux 或 WSL2 的 RQG 仓库中运行。
 
 ```sh
-python3.12 -m venv ../rqg-venv
-. ../rqg-venv/bin/activate
-python scripts/install_source.py
-rqg --help
-rqg graph stats --repo /path/to/project
+python3 scripts/install_source.py
+python3 scripts/quality_guard.py graph stats --repo /path/to/project
 ```
 
-没有 `python3.12` 时，已安装 uv 的用户可以用 `uv venv --python 3.12 --seed ../rqg-venv` 代替创建虚拟环境的命令。WSL2 请使用 Linux 版 Node.js 和 npm。用 `node -p 'process.platform'` 确认输出为 `linux`，再用 `command -v node npm cargo` 检查执行路径。
-
-Rustup 用户可用 `rustup toolchain install 1.99.1 --profile minimal` 安装工具链，并确认 `cargo` 在 PATH 中。
-
-首次安装会联网获取依赖，默认以 Release + Thin LTO 从源码构建 Graph。可用 `python scripts/install_source.py --build_type fat-lto` 选择 Fat LTO。更新 checkout 后重复运行安装命令。安装器记录 Graph 构建提交，仅在原生编译输入变化或二进制缺失时重新编译。使用 `rqg-bootstrap --github <项目部署目录>` 时默认跟随 GitHub 默认分支的 HEAD，也可加 `--tag v0.22.9` 固定版本。
+新编译默认使用 Release + Fat LTO。快速安装可加 `--build_type=thin-lto` 或 `--build_type=debug`。更新源码后重跑安装命令即可，安装器会复用与当前原生源码匹配的 Graph。`rqg-bootstrap --github <项目部署目录>` 默认安装远端默认分支的 HEAD，可用 `--tag vX.Y.Z` 固定版本。
 
 ## 常用命令
 

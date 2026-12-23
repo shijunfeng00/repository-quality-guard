@@ -20,6 +20,15 @@ if [ ! -f "$qg" ]; then
   exit 1
 fi
 
+rqg_python=python
+if ! command -v "$rqg_python" >/dev/null 2>&1; then
+  rqg_python=python3
+fi
+if ! command -v "$rqg_python" >/dev/null 2>&1; then
+  echo "pre-push: 无法启动 RQG，找不到 Python" >&2
+  exit 1
+fi
+
 head_sha=$(git rev-parse HEAD 2>/dev/null) || exit 1
 if ! git diff --quiet -- || ! git diff --cached --quiet --; then
   echo "pre-push: 存在未提交 tracked 修改；无法证明 push commit 与代码质量审计报告.md 对应，拒绝 push" >&2
@@ -71,7 +80,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 
-  python "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$verify_sha" "$remote_sha" || exit 1
+  "$rqg_python" "$repo_root/.agents/skills/repository-quality-guard/scripts/commit_author_guard.py" "$repo_root" "$verify_sha" "$remote_sha" || exit 1
 
   if [ "$RQG_PREPUSH_AUDIT_MODE" = "ignore-diff" ]; then
     if ! grep -Fxq 'audit_mode: ignore-diff # 忽略diff模式' "$repo_root/代码质量审计报告.md"; then
@@ -83,10 +92,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       continue
     fi
     echo "pre-push: 显式迁移授权，执行完整 QG verify --mode ignore-diff" >&2
-    python "$qg" verify "$repo_root" --mode ignore-diff
+    "$rqg_python" "$qg" verify "$repo_root" --mode ignore-diff
   elif [ -z "$RQG_PREPUSH_AUDIT_MODE" ] || [ "$RQG_PREPUSH_AUDIT_MODE" = "normal" ]; then
     echo "pre-push: QG verify + 代码质量审计报告.md validator (diff-base=$base)" >&2
-    python "$qg" verify "$repo_root" --diff-base "$base"
+    "$rqg_python" "$qg" verify "$repo_root" --diff-base "$base"
   else
     echo "pre-push: 非法 RQG_PREPUSH_AUDIT_MODE，拒绝 push" >&2
     exit 1

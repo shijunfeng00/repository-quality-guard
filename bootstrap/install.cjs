@@ -76,7 +76,7 @@ function installSource(argv) {
   if (tag && (mode !== '--github' || !/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(tag))) {
     throw new Error('--tag requires --github and an exact release tag such as v0.22.9');
   }
-  const python = values.python?.[0] || (process.platform === 'win32' ? 'python' : 'python3');
+  let python = values.python?.[0] || (process.platform === 'win32' ? 'python' : 'python3');
   const destination = mode === '--github' ? directory : values.destination?.[0];
   if (mode === '--github' && values.destination) throw new Error('duplicate destination');
   if (profile && !destination) throw new Error('--source with --profile requires --destination');
@@ -98,9 +98,17 @@ function installSource(argv) {
     const installer = path.join(root, 'scripts', 'install_source.py');
     const installArgs = [installer];
     if (build) installArgs.push('--build_type=' + build);
-    const result = spawnSync(python, installArgs, { stdio: 'inherit' });
+    // Older explicitly tagged releases have a separate deployment entrypoint.
+    const combined = fs.existsSync(path.join(root, 'runtime', 'install_tools.py'));
+    if (destination && combined) installArgs.push('--destination', destination);
+    if (profile && combined) installArgs.push('--profile', profile);
+    let result = spawnSync(python, installArgs, { stdio: 'inherit' });
+    if (result.error?.code === 'ENOENT' && !values.python && python === 'python3') {
+      python = 'python';
+      result = spawnSync(python, installArgs, { stdio: 'inherit' });
+    }
     if (result.error) throw result.error;
-    if (result.status !== 0 || !destination) return result.status ?? 1;
+    if (combined || result.status !== 0 || !destination) return result.status ?? 1;
     const command = [path.join(root, 'runtime', 'deploy.py'), root, destination];
     if (profile) command.push('--profile', profile);
     const deployed = spawnSync(python, command, { stdio: 'inherit' });
@@ -114,7 +122,7 @@ function installSource(argv) {
 async function main(argv) {
   if (argv[0] === '--source' || argv[0] === '--github') return installSource(argv);
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('rqg-bootstrap (--github <destination> [--tag vX.Y.Z] | --source <trusted-checkout> [--destination DIR]) [--python <venv-python>] [--build_type=fat-lto|thin-lto|debug] [--profile NAME_OR_DIR]\n' +
+    console.log('rqg-bootstrap (--github <destination> [--tag vX.Y.Z] | --source <trusted-checkout> [--destination DIR]) [--python <interpreter>] [--build_type=fat-lto|thin-lto|debug] [--profile NAME_OR_DIR]\n' +
       'rqg-bootstrap --bundle DIR --destination DIR --manifest-sha256 HEX ' +
       '(--release-url URL | --asset-root DIR --manifest FILE) [--profile NAME_OR_DIR] [--python PATH]');
     return 0;

@@ -27,6 +27,7 @@ _PROTECTED_ROOT_FILES = frozenset(
         "requirements.txt",
         "runtime/dependencies.lock.json",
         "runtime/install_dependencies.py",
+        "runtime/install_tools.py",
         "metadata/THIRD_PARTY_NOTICES.md",
         "metadata/RELEASE.lock",
     }

@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
+import sysconfig
 import sys
 import tempfile
 
@@ -17,7 +19,7 @@ FLOW = """找复用 → 追影响 → 运行测试 → 审计 → 复核
   rqg audit --staged               静态扫描并生成待填报告
   rqg rule QG195 QG004             查看规则与修复建议
   rqg verify --staged              核验同一范围与报告
-使用 rqg COMMAND --help 逐级查看。激活安装虚拟环境，将 bin 或 Scripts 加入 PATH。
+使用 rqg COMMAND --help 逐级查看。
 在项目或子目录运行，裸目录可通过 --repo PATH 指定项目。"""
 HELP = {
     "rule": "rule CODE [CODE ...] [--json]\n例如 rqg rule QG195 QG004。离线按序查修复卡，修复后重跑 audit。",
@@ -74,31 +76,41 @@ def project(path):
 
 
 def install(root):
-    """Publish the dispatcher inside the active venv, retaining explicit trusted bindings.
+    """Publish the dispatcher for the selected interpreter and bind the trusted root.
 
     Args:
         root: 已完成依赖准备的 RQG 源码目录。
 
     Returns:
-        无返回值。在虚拟环境内安装命令并记录绑定。
+        无返回值。安装命令并记录绑定。
     """
-    if sys.prefix == sys.base_prefix:
-        return
-    folder = Path(sys.executable).parent
-    dest = folder / ("rqg.py" if os.name == "nt" else "rqg")
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
-        f.write(
-            b"#!/bin/sh\n'''exec' \"$(dirname \"$0\")/python\" -I \"$0\" \"$@\"\n' '''\n"
-            if os.name != "nt"
-            else b""
+    isolated = sys.prefix != sys.base_prefix
+    folder = (
+        Path(sys.executable).parent
+        if isolated
+        else Path(
+            sysconfig.get_path("scripts", scheme=sysconfig.get_preferred_scheme("user"))
         )
+    )
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / ("rqg.py" if os.name == "nt" else "rqg")
+    python = sys.executable
+    flag = "-I" if isolated else "-P"
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+        if os.name != "nt":
+            header = (
+                "#!/bin/sh\n"
+                f"'''exec' {shlex.quote(python)} {flag} \"$0\" \"$@\"\n"
+                "' '''\n"
+            )
+            f.write(header.encode())
         f.write((root / "scripts/rqg.py").read_bytes())
     temp = Path(f.name)
     temp.chmod(0o755)
     temp.replace(dest)
     if os.name == "nt":
         (folder / "rqg.cmd").write_text(
-            '@echo off\n"%~dp0python.exe" -I "%~dp0rqg.py" %*\n'
+            f'@echo off\n"{python}" {flag} "%~dp0rqg.py" %*\n'
         )
     key = hashlib.sha256(os.fsencode(root)).hexdigest()
     bindings = folder / "rqg-roots"
@@ -106,7 +118,7 @@ def install(root):
     with tempfile.NamedTemporaryFile(dir=bindings, delete=False) as f:
         f.write(os.fsencode(root))
     Path(f.name).replace(bindings / key)
-    print(f"rqg 已安装到 {folder}，激活虚拟环境后使用 rqg --help", file=sys.stderr)
+    print(f"rqg 已安装。运行 {dest} --help 查看命令。", file=sys.stderr)
 
 
 def locate(repo):
@@ -120,7 +132,7 @@ def locate(repo):
     """
     folder = Path(__file__).parent / "rqg-roots"
     if not folder.is_dir():
-        raise ValueError("请在虚拟环境内运行 python scripts/install_source.py 安装 rqg")
+        raise ValueError("请运行 python scripts/install_source.py 安装 rqg")
     roots = {
         Path(os.fsdecode(f.read_bytes())) for f in folder.iterdir() if len(f.name) == 64
     }

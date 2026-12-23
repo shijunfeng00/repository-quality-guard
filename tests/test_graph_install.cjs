@@ -30,6 +30,7 @@ test('real deploy verifies native identity, preserves the old install on rejecti
     [{ cargo_lock_sha256: '0'.repeat(64) }, /Cargo.lock SHA256 mismatch/],
     [{ bifrost_overlay_manifest_sha256: '0'.repeat(64) }, /overlay identity mismatch/],
     [{ bifrost_overlay_files: {} }, /overlay files mismatch/],
+    [{ bifrost_source_tree: '0'.repeat(40) }, /Bifrost restored tree mismatch/],
     [{ features: [] }, /flow feature contract/],
     [{ release_version: 'wrong-version' }, /release version mismatch/],
     [{ host_and_target_triple: 'unsupported-target' }, /platform or libc mismatch/],

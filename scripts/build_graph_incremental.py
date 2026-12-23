@@ -111,16 +111,14 @@ def git_output(root: Path, *arguments: str) -> str:
 def verify_bifrost_tree(root: Path) -> dict[str, str]:
     """校验当前仓库中固定的 Bifrost 源树和逐文件来源清单。"""
     relative = "runtime/rqggraph/crates"
-    inventory = root / "maintainer/development/BIFROST-OVERLAY.json"
-    info = json.loads(inventory.read_text(encoding="utf-8"))
-    if (info["base_commit"] != EXPECTED_BIFROST_GITLINK
-            or info["source_tree"] != git_output(root, "rev-parse", "HEAD:" + relative)
-            or set(info["files"]) != BIFROST_OVERLAY_PATHS):
-        raise ValueError("Bifrost provenance does not match the pinned source tree")
-    if (git_output(root, "diff", "--name-only", "HEAD", "--", relative)
-            or git_output(root, "diff", "--cached", "--name-only", "HEAD", "--", relative)
-            or git_output(root, "ls-files", "--others", "-z", "--", relative)):
-        raise ValueError("Bifrost source tree has uncommitted changes")
+    inventory = "maintainer/development/BIFROST-OVERLAY.json"
+    info = json.loads((root / inventory).read_text(encoding="utf-8"))
+    if info["schema"] != "rqg-bifrost-overlay-v1" or info["base_commit"] != EXPECTED_BIFROST_GITLINK:
+        raise ValueError("Bifrost provenance does not match the pinned source inventory")
+    if (git_output(root, "diff", "--name-only", "HEAD", "--", relative, inventory)
+            or git_output(root, "diff", "--cached", "--name-only", "HEAD", "--", relative, inventory)
+            or git_output(root, "ls-files", "--others", "-z", "--", relative, inventory)):
+        raise ValueError("Bifrost source tree or inventory has uncommitted changes")
     for name, digest in info["recipe"].items():
         source = root / relative / name
         if source.is_symlink() or sha256(source) != digest:

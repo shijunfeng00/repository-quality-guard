@@ -34,11 +34,11 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
     """读取指定构建提交的原生身份，并验证当前工作树仍是这些输入。
 
     Args:
-        source: 含完整 Git 对象和已应用 overlay 的源码根目录。
+        source: 含完整 Git 对象和固定还原配方的源码根目录。
         build_head: 原始构建提交的完整 SHA；允许当前 HEAD 有 Python-only 更新。
 
     Returns:
-        原提交、Graph 子树、固定 Gitlink、lock 和实际 overlay 的身份。
+        原提交、Graph 子树、还原配方、lock 和实际 overlay 的身份。
 
     Raises:
         ValueError: 提交、工作树、lock 或 overlay 不符合当前构建合同。
@@ -49,6 +49,7 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
         raise ValueError("build_head 必须是原始构建提交的完整 SHA")
     if Path(git_output(source, "rev-parse", "--show-toplevel")).resolve() != source:
         raise ValueError("source 必须是 RQG 工作树根目录")
+    overlay_relative = "maintainer/development/BIFROST-OVERLAY.json"
     identities = git_output(
         source,
         "rev-parse",
@@ -56,9 +57,11 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
         f"{build_head}:runtime/rqggraph",
         "HEAD:runtime/rqggraph",
         "HEAD:runtime/rqggraph/crates",
+        f"{build_head}:{overlay_relative}",
+        f"HEAD:{overlay_relative}",
     ).splitlines()
-    if len(identities) != 4 or identities[1] != identities[2]:
-        raise ValueError("当前 Graph 子树与原始构建提交不同")
+    if len(identities) != 6 or identities[1] != identities[2] or identities[4] != identities[5]:
+        raise ValueError("当前 Graph 子树或 Bifrost 清单与原始构建提交不同")
     overlay_files = verify_bifrost_tree(source)
     if git_output(
         source,
@@ -78,7 +81,7 @@ def read_graph_source_identity(source: Path, build_head: str) -> dict[str, Any]:
     lock_digest = sha256(graph / "Cargo.lock")
     if lock_digest != EXPECTED_LOCK_SHA256:
         raise ValueError("Cargo.lock 与固定版本不同")
-    overlay_path = source / "maintainer/development/BIFROST-OVERLAY.json"
+    overlay_path = source / overlay_relative
     return {
         "source_head": build_head,
         "source_tree": identities[0],

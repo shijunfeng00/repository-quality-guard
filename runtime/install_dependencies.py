@@ -224,6 +224,8 @@ def _python_ready(lock: dict[str, object]) -> bool:
             return False
         if installed_version != str(version):
             return False
+    if importlib.util.find_spec("ruff") is None:
+        return False
     try:
         from apted import APTED, Config
         from tree_sitter import Language, Parser

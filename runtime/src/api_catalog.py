@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from tree_sitter import Node, Parser, Tree
+from tree_sitter import Node, Tree
 
 from .analysis_snapshot import (
     LanguageUnit,
@@ -55,6 +55,7 @@ from .source_inputs import (
     source_language,
     unsupported_source_language,
 )
+from .syntax_projection import offline_parser
 from .topology_facts import SymbolFact
 from .worktree_content import WorktreeReader, WorktreeReadStats, git_worktree_paths
 
@@ -706,8 +707,6 @@ def _extract_api_records(
     list[_ApiRecord], dict[str, dict[str, str]], dict[str, list], dict[str, int]
 ]:
     """Reuse local syntax metadata when a native declaration's inputs match."""
-    from tree_sitter_language_pack import cache_dir, get_parser
-
     selected = {path.relative_to(root).as_posix() for path in paths}
     work = {
         "native_declarations_queries": 0,
@@ -764,7 +763,7 @@ def _extract_api_records(
             "source_sha256": states[relative].digest if relative in sources else "",
         }
     python_metadata = {}
-    parsers: dict[str, Parser] = {}
+    parsers = {}
     trees: dict[str, Tree] = {}
     syntax: dict[str, list] = {}
     records = []
@@ -773,8 +772,9 @@ def _extract_api_records(
     for path in sorted(sources):
         if file_coverage[path]["language"] == "css":
             if "css" not in parsers:
-                parsers["css"] = get_parser("css")
-            trees[path] = parsers["css"].parse(sources[path])
+                parsers["css"] = offline_parser("css", path)
+            _, parser = parsers["css"]
+            trees[path] = parser.parse(sources[path])
             records.extend(
                 _css_records(path, sources[path], trees[path], states[path].digest)
             )
@@ -869,17 +869,9 @@ def _extract_api_records(
                         else ("cpp" if language == "header" else language)
                     )
                     if grammar not in parsers:
-                        suffix = (
-                            ".dll"
-                            if sys.platform == "win32"
-                            else (".dylib" if sys.platform == "darwin" else ".so")
-                        )
-                        if not (
-                            Path(cache_dir()) / f"libtree_sitter_{grammar}{suffix}"
-                        ).is_file():
-                            raise RuntimeError(f"缺少离线 Grammar: {grammar}")
-                        parsers[grammar] = get_parser(grammar)
-                    trees[relative] = parsers[grammar].parse(data)
+                        parsers[grammar] = offline_parser(grammar, relative)
+                    _, parser = parsers[grammar]
+                    trees[relative] = parser.parse(data)
                 header, comments, role = _native_header(
                     trees[relative].root_node, data, start, end
                 )

@@ -16,7 +16,7 @@ metadata:
 
 用户要求在 Git 项目中安装 RQG 时，默认由你完成下文的完整部署和托管推送门禁安装，再验证 Graph。若用户只要试用、仅复制 Skill 或明确不要钩子，按指定范围操作。单纯使用已有 Skill 不自动变更 Git 配置。裸目录无需 Git 钩子。
 
-先执行 \`rqg install\`。首次从源码安装使用 \`python3 scripts/quality_guard.py install\`。安装负责联网准备 Tree-sitter 和其他依赖及构建 Graph。安装后执行下面的查询，看到图统计且退出码为 0 后报告成功。
+先执行 `rqg install`。首次从源码安装使用 `python3 scripts/quality_guard.py install`。安装负责联网准备 Tree-sitter 和其他依赖及构建 Graph。安装后执行下面的查询，看到图统计且退出码为 0 后报告成功。
 
 ```sh
 python3 .agents/skills/repository-quality-guard/scripts/quality_guard.py graph stats --repo .

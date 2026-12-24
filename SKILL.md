@@ -16,14 +16,14 @@ metadata:
 
 用户要求在 Git 项目中安装 RQG 时，默认由你完成下文的完整部署和托管推送门禁安装，再验证 Graph。若用户只要试用、仅复制 Skill 或明确不要钩子，按指定范围操作。单纯使用已有 Skill 不自动变更 Git 配置。裸目录无需 Git 钩子。
 
-先完成一次 Graph 初始化，再执行其他查询。用实际安装路径执行以下命令，看到图统计且退出码为 0 后报告安装成功。
+先执行 \`rqg install\`。首次从源码安装使用 \`python3 scripts/quality_guard.py install\`。安装负责联网准备 Tree-sitter 和其他依赖及构建 Graph。安装后执行下面的查询，看到图统计且退出码为 0 后报告成功。
 
 ```sh
 python3 .agents/skills/repository-quality-guard/scripts/quality_guard.py graph stats --repo .
 ```
 
 
-安装器优先复用当前 Python 和工具。遇到 Python 不兼容或依赖冲突时，会自动使用缓存中的专用环境。新编译默认使用 Release + Fat LTO，需要更快构建时可给源码安装器传 `--build_type=thin-lto` 或 `--build_type=debug`。已封存的部署可直接用 `python3 /实际安装目录/scripts/quality_guard.py` 查询。
+安装器优先复用当前 Python 和工具。遇到 Python 不兼容或依赖冲突时，会自动使用缓存中的专用环境。新编译默认使用 Release + Fat LTO，需要更快构建时可给安装命令传 `--build_type=thin-lto` 或 `--build_type=debug`。已封存的部署可直接用 `python3 /实际安装目录/scripts/quality_guard.py` 查询。
 
 源码模式下，Audit 和 Verify 默认按目标项目目录名精确匹配内置 Profile，未匹配时使用通用策略。用户指定可信 Profile 时，两条命令都传入相同的 `--profile NAME` 或 `--profile /绝对路径/配置目录`。相对路径先按用户所在目录解析。
 
@@ -116,7 +116,7 @@ rqg verify --diff-base BASE --details
    ```sh
    RQG=/path/to/trusted-rqg-source
    DEST=.agents/skills/repository-quality-guard
-   python3 "$RQG/scripts/install_source.py" --destination "$DEST"
+   python3 "$RQG/scripts/quality_guard.py" install --destination "$DEST"
    ```
 
    已有完整部署的新克隆跳过上述安装命令。确认 `installed/POLICY.json` 存在且策略正确，再执行下列步骤。安装器可重复运行，更新 RQG 后也应刷新托管钩子。

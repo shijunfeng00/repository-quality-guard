@@ -45,18 +45,18 @@ npx skills add shijunfeng00/repository-quality-guard
 
 > 帮我在这个项目安装 RQG，初始化调用图，启用并验证 Git 推送门禁。如果已有其他推送钩子，请保留并告诉我。
 
-`skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。首次安装会联网补齐缺少的依赖，Graph 首次编译可能需要数十分钟。
+`skills add` 只复制 Skill。Agent 按 [SKILL.md](SKILL.md) 完成部署和门禁检查。安装会自动联网补齐缺少的依赖，Graph 首次编译可能需要数十分钟。
 
 ### 从 Git 克隆的源码安装
 
 在 Linux 或 WSL2 的 RQG 仓库中运行。
 
 ```sh
-python3 scripts/install_source.py
+python3 scripts/quality_guard.py install
 python3 scripts/quality_guard.py graph stats --repo /path/to/project
 ```
 
-新编译默认使用 Release + Fat LTO。快速安装可加 `--build_type=thin-lto` 或 `--build_type=debug`。更新源码后重跑安装命令即可，安装器会复用与当前原生源码匹配的 Graph。`rqg-bootstrap --github <项目部署目录>` 默认安装远端默认分支的 HEAD，可用 `--tag vX.Y.Z` 固定版本。
+先完成安装，再运行 Graph、API、Audit 等命令。安装会准备 Tree-sitter 语法库和其他缺少的依赖。命令已在 PATH 中时可直接用 \`rqg install\`。新编译默认使用 Release + Fat LTO。快速安装可加 `--build_type=thin-lto` 或 `--build_type=debug`。更新源码后重跑安装命令即可，安装器会复用与当前原生源码匹配的 Graph。`rqg-bootstrap --github <项目部署目录>` 默认安装远端默认分支的 HEAD，可用 `--tag vX.Y.Z` 固定版本。
 
 ## 常用命令
 

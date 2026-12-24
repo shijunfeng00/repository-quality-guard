@@ -37,7 +37,13 @@ jobs:
           export RQG_DEPENDENCY_CACHE="$project/dependencies"
           git init -q "$project"
           skill="$project/.agents/skills/repository-quality-guard"
-          python3 scripts/install_source.py --skip-graph --destination "$skill"
+          if python3 scripts/quality_guard.py graph stats --repo "$project" > "$project/uninstalled.log" 2>&1; then
+            cat "$project/uninstalled.log"
+            exit 1
+          fi
+          grep 'scripts/quality_guard.py install' "$project/uninstalled.log"
+          test ! -e "$RQG_DEPENDENCY_CACHE"
+          python3 scripts/quality_guard.py install --skip-graph --destination "$skill"
           RQG_OFFLINE_ONLY=1 python3 "$skill/scripts/quality_guard.py" test \
             --file "$PWD/tests/test_agent_cli.py" \
             --tests-root "$PWD/tests" --list

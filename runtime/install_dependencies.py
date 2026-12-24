@@ -273,7 +273,9 @@ def _ensure_tree_sitter_grammars(settings: BootstrapSettings) -> None:
             "缺少离线 Tree-sitter grammar payload；离线安装包必须包含 "
             "javascript/typescript/tsx/java/c/cpp/go/rust grammar cache。"
         )
-    _log("正在按官方摘要安装 8 个 Tree-sitter 语法库。")
+    _log(
+        f"正在按官方摘要安装 {len(_REQUIRED_TREE_SITTER_GRAMMARS)} 个 Tree-sitter 语法库。"
+    )
     if (
         not _run(
             [
@@ -487,6 +489,13 @@ def _copy_offline_node_modules(bundle: Path, node_modules: Path) -> bool:
     return True
 
 
+def _managed_node_modules(lock: dict[str, object], settings: BootstrapSettings) -> Path:
+    """Locate the dependency cache generation matching the current Node lock."""
+    packages = _node_packages(lock)
+    identity = "-".join(f"{name}-{packages[name]}" for name in sorted(packages))
+    return _cache_root(settings) / "node" / identity / "node_modules"
+
+
 def _existing_node_modules(
     lock: dict[str, object], settings: BootstrapSettings
 ) -> Path | None:
@@ -500,6 +509,7 @@ def _existing_node_modules(
             candidates.append(
                 Path(node).resolve().parent.parent / "lib" / "node_modules"
             )
+    candidates.append(_managed_node_modules(lock, settings))
     seen: set[Path] = set()
     for candidate in candidates:
         resolved = candidate.expanduser().resolve()
@@ -610,11 +620,7 @@ def _install_node(
         _log(f"Node 锁定依赖已就绪: {existing}")
         return existing
     packages = _node_packages(lock)
-    identity = "-".join(f"{name}-{packages[name]}" for name in sorted(packages))
-    node_modules = _cache_root(settings) / "node" / identity / "node_modules"
-    if _node_probe(node_modules, lock, settings):
-        _log(f"Node 锁定依赖缓存已就绪: {node_modules}")
-        return node_modules
+    node_modules = _managed_node_modules(lock, settings)
     offline = _install_node_offline(bundle, node_modules, lock, settings)
     if offline is not None:
         return offline
@@ -691,32 +697,42 @@ def using_managed_python() -> bool:
     return Path(sys.prefix).resolve() == _managed_venv().resolve()
 
 
-def enter_skill_environment() -> None:
-    """Create or reuse an isolated environment and resume the same command."""
+def enter_skill_environment(*, create: bool = True) -> None:
+    """Resume the same command in the managed Python environment.
+
+    Args:
+        create: Permit preparing a missing virtual environment during installation.
+
+    Returns:
+        A successful switch replaces this process. Missing or failed setup raises.
+    """
     settings = load_bootstrap_settings()
     home = _managed_venv()
     scripts = home / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
-    with _bootstrap_single_flight(settings):
-        if not python.is_file() or not (home / "pyvenv.cfg").is_file():
-            _log(f"准备 RQG 专用 Python 环境 {home}")
-            result = subprocess.run([sys.executable, "-m", "venv", str(home)])
-            if result.returncode:
-                if settings.offline_only:
-                    result.check_returncode()
-                subprocess.run(
-                    [
-                        find_uv(),
-                        "venv",
-                        "--no-config",
-                        "--seed",
-                        "--clear",
-                        "--python",
-                        sys.executable,
-                        str(home),
-                    ],
-                    check=True,
-                )
+    if not create and (not python.is_file() or not (home / "pyvenv.cfg").is_file()):
+        raise RuntimeError("找不到已准备好的 RQG 专用 Python 环境")
+    if create:
+        with _bootstrap_single_flight(settings):
+            if not python.is_file() or not (home / "pyvenv.cfg").is_file():
+                _log(f"准备 RQG 专用 Python 环境 {home}")
+                result = subprocess.run([sys.executable, "-m", "venv", str(home)])
+                if result.returncode:
+                    if settings.offline_only:
+                        result.check_returncode()
+                    subprocess.run(
+                        [
+                            find_uv(),
+                            "venv",
+                            "--no-config",
+                            "--seed",
+                            "--clear",
+                            "--python",
+                            sys.executable,
+                            str(home),
+                        ],
+                        check=True,
+                    )
     env = dict(os.environ, VIRTUAL_ENV=str(home))
     env["PATH"] = str(scripts) + os.pathsep + os.environ.get("PATH", "")
     _log(f"使用 RQG 专用 Python 环境 {python}")
@@ -1029,7 +1045,11 @@ def build_graph(rebuild, *, build_type=None):
 
 
 def prepare_graph_runtime() -> None:
-    """Find the matching native runtime, building only when source is present."""
+    """Select an installed native runtime that matches the source or deployment.
+
+    Returns:
+        None after selecting the binary. Missing or stale builds require install.
+    """
     if graph_cli_override() is not None:
         return
     bundle = Path(__file__).resolve().parents[1]
@@ -1055,21 +1075,40 @@ def prepare_graph_runtime() -> None:
     if existing is not None:
         os.environ["RQG_GRAPH_CLI"] = str(existing[0])
         return
-    if not source_tree.is_file():
-        raise RuntimeError(
-            "没有找到与当前 RQG 源码匹配的 Graph，请运行源码安装器后重新部署。"
-        )
+    raise RuntimeError("缺少与当前源码匹配的 Graph，请先运行 rqg install")
+
+
+def use_installed_runtime(bundle: Path) -> None:
+    """Verify and select existing runtime dependencies for a public command.
+
+    Args:
+        bundle: Current source checkout or installed Skill containing the lock.
+
+    Returns:
+        None when the locked dependencies are available. A missing dependency
+        raises, and an existing managed interpreter may replace this process.
+    """
+    from runtime.src.sdk_install import sdk_ready
+
+    lock = _read_lock(bundle)
+    if not _python_ready(lock) or not sdk_ready(
+        lock["python_wheels"]["rqgtest"]["version"]
+    ):
+        if using_managed_python():
+            raise RuntimeError("当前 Python 的锁定依赖或 rqgtest 缺失")
+        enter_skill_environment(create=False)
+    if not _tree_sitter_grammar_cache_ready():
+        raise RuntimeError("缺少已安装的 Tree-sitter 语法库")
     settings = load_bootstrap_settings()
-    if settings.offline_only:
-        raise RuntimeError("离线模式缺少与当前源码匹配的 Graph，请先安装 rqg-graph。")
-    _log("未找到与当前源码匹配的 Graph，正在准备安装。")
-    try:
-        ensure_graph(False)
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(
-            f"Graph 构建失败，请检查上方构建日志并重试：{error}"
-        ) from error
-    os.environ["RQG_GRAPH_CLI"] = str(binary)
+    environment = settings.environment.copy()
+    ensure_node(environment, download=False)
+    os.environ["PATH"] = environment.get("PATH", os.defpath)
+    node_modules = _existing_node_modules(
+        lock, replace(settings, environment=environment)
+    )
+    if node_modules is None:
+        raise RuntimeError("缺少已安装的锁定 Node parser 依赖")
+    os.environ["RQG_NODE_MODULES"] = str(node_modules)
 
 
 def prepare_runtime_dependencies(

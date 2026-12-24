@@ -52,11 +52,11 @@ You can also ask your agent directly.
 Run these commands from the RQG checkout on Linux or WSL2.
 
 ```sh
-python3 scripts/install_source.py
+python3 scripts/quality_guard.py install
 python3 scripts/quality_guard.py graph stats --repo /path/to/project
 ```
 
-New builds default to Release with Fat LTO. Use `--build_type=thin-lto` or `--build_type=debug` for a faster install. Rerun the installer after updating the checkout to reuse Graph when the native inputs still match. `rqg-bootstrap --github <deployment-dir>` follows HEAD on the remote default branch. Use `--tag vX.Y.Z` to pin a release.
+Complete installation before running Graph, API, or Audit. Installation prepares the Tree-sitter grammars and other missing dependencies. Use \`rqg install\` when the command is already on PATH. New builds default to Release with Fat LTO. Use `--build_type=thin-lto` or `--build_type=debug` for a faster install. Rerun the installer after updating the checkout to reuse Graph when the native inputs still match. `rqg-bootstrap --github <deployment-dir>` follows HEAD on the remote default branch. Use `--tag vX.Y.Z` to pin a release.
 
 ## Commands
 

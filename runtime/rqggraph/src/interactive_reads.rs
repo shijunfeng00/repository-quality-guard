@@ -2,7 +2,7 @@
 //! The caller stores the JSON envelope. Unknown read kinds and unverifiable
 //! budget, coverage or artifact inputs always leave the ordinary query in charge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::cell::RefCell;
 use std::path::Path;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use brokk_bifrost_analysis::analyzer::content_identity::WorkspaceContentIdentity;
 use brokk_bifrost_analysis::analyzer::i_analyzer::{capture_query_reads, current_model_set_read_digest};
 use brokk_bifrost_analysis::analyzer::invalidation::{DerivedArtifactId, DerivedArtifactKind};
-use brokk_bifrost_analysis::analyzer::read_ledger::{LookupKind, LookupQuestion, ReadKey};
+use brokk_bifrost_analysis::analyzer::read_ledger::{LookupKind, LookupQuestion, ReadKey, read_set_digest};
 use brokk_bifrost_analysis::analyzer::semantic::ids::StableDigest;
 use brokk_bifrost_analysis::analyzer::semantic::read_ledger::PersistedDerivationFamily;
 use brokk_bifrost_analysis::analyzer::AnalyzerQueryScope;
@@ -286,10 +286,24 @@ pub(super) fn workspace_coverage(
     adapter: &FactsAdapter<'_>,
     files: &std::collections::BTreeSet<brokk_bifrost_core::analyzer::ProjectFile>,
 ) -> Result<StableDigest, serde_json::Error> {
-    Ok(StableDigest::sha256(serde_json::to_vec(
-        &files.iter().map(|file| (file.rel_path(), adapter.parse_completeness(file).label(),
-            analyzer.is_analyzed(file))).collect::<Vec<_>>(),
-    )?))
+    let _profile = brokk_bifrost_core::profiling::scope("rqg.read_receipt.coverage");
+    // Match the public declaration coverage: only an analyzed file has a
+    // parse status. Asking for an unsupported file's state may hydrate its
+    // configured variants even though that status cannot certify coverage.
+    let candidates: Vec<_> = files.iter().cloned().collect();
+    let analyzed: BTreeSet<_> = analyzer.retain_analyzed(&candidates).into_iter().collect();
+    let coverage: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let status = if analyzed.contains(file) {
+                adapter.parse_completeness(file).label()
+            } else {
+                "unsupported"
+            };
+            (file.rel_path(), status)
+        })
+        .collect();
+    Ok(StableDigest::sha256(serde_json::to_vec(&coverage)?))
 }
 
 pub(super) fn query(
@@ -446,7 +460,7 @@ impl<'a> Context<'a> {
         let identity = DerivedArtifactId::new(DerivedArtifactKind::DerivedQueryLayer, old.read_digest);
         let reads = std::mem::take(&mut old.reads).into_iter().map(Key::decode).collect::<Option<Vec<_>>>()?;
         if reads.is_empty()
-            || brokk_bifrost_analysis::analyzer::read_ledger::read_set_digest(&reads).digest() != old.read_digest
+            || read_set_digest(&reads).digest() != old.read_digest
         {
             return None;
         }
@@ -470,20 +484,29 @@ impl<'a> Context<'a> {
         if committed_only && self.committed_tree.is_none() {
             return execute();
         }
-        let (result, ledger) = capture_query_reads(self.workspace.analyzer(), execute);
+        let (result, ledger) = {
+            let _profile = brokk_bifrost_core::profiling::scope("rqg.read_receipt.execute");
+            capture_query_reads(self.workspace.analyzer(), execute)
+        };
+        let _profile = brokk_bifrost_core::profiling::scope("rqg.read_receipt.encode");
         let mut document = result?;
+        let profile = std::env::var_os("RQG_GRAPH_PROFILE").is_some();
+        let reusable = ledger.budget_dependences() == 0 && reusable_answer(&document)
+            && output_sources(&document, &self.hashes);
+        if !reusable && !profile {
+            return Ok(document);
+        }
         let keys = ledger.publishable_keys();
-        let encoded = keys.as_ref().and_then(|keys| keys.iter().map(Key::encode).collect::<Option<Vec<_>>>());
-        if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+        if profile {
             let unsupported = keys.as_ref().and_then(|keys| keys.iter().find(|key| Key::encode(key).is_none()));
             eprintln!("[RQG-PROFILE] interactive reads {operation} keys={} channels={:?} unsupported={unsupported:?} first_refusal={:?}", ledger.len(), ledger.channels(), ledger.first_refusal());
         }
-        if let Some(reads) = encoded && !reads.is_empty() && ledger.budget_dependences() == 0
-            && reusable_answer(&document) && output_sources(&document, &self.hashes)
+        if reusable && let Some(keys) = keys.filter(|keys| !keys.is_empty())
+            && let Some(reads) = keys.iter().map(Key::encode).collect::<Option<Vec<_>>>()
         {
             let receipt = Receipt {
                 selector, scope: scope.to_owned(), source: self.current.clone(), coverage: self.coverage,
-                read_digest: ledger.digest().digest(), reads, document: document.clone(),
+                read_digest: read_set_digest(&keys).digest(), reads, document: document.clone(),
                 committed_tree: self.committed_tree.clone(),
             };
             document["rqg_interactive_read_receipt"] = serde_json::to_value(receipt)?;

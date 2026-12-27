@@ -273,10 +273,12 @@ fn verify_current(
     }
     let previous_time = memo.replay_elapsed();
     let previous_count = memo.len();
-    let verdict = verify_read_set_for_artifact(
-        identity, workspace, changed.unwrap_or(&unknown), head, &reads,
-        LookupReplayLimits::default(), &NoSummaryAnswers, memo,
-    );
+    let verdict = brokk_bifrost_js_ts_analysis::analyzer::usages::get_definition::js_ts::with_recursive_projection(false, || {
+        verify_read_set_for_artifact(
+            identity, workspace, changed.unwrap_or(&unknown), head, &reads,
+            LookupReplayLimits::default(), &NoSummaryAnswers, memo,
+        )
+    });
     if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
         eprintln!("[RQG-PROFILE] verified read receipt keys={} verdict={:?} elapsed_ms={} replay_ms={} deadline={} lookup_count={}",
             reads.len(), verdict.changed(), start.elapsed().as_millis(), (memo.replay_elapsed() - previous_time).as_millis(),
@@ -304,6 +306,7 @@ pub(super) fn clear_replay() {
 }
 
 pub(super) struct WorkspaceCoverage {
+    rows: Vec<(std::path::PathBuf, &'static str)>,
     pub(super) digest: StableDigest,
     pub(super) unsupported: usize,
     pub(super) partial: bool,
@@ -328,13 +331,14 @@ pub(super) fn workspace_coverage(
             } else {
                 "unsupported"
             };
-            (file.rel_path(), status)
+            (file.rel_path().to_path_buf(), status)
         })
         .collect();
     Ok(WorkspaceCoverage {
         digest: StableDigest::sha256(serde_json::to_vec(&coverage)?),
         unsupported: files.len() - analyzed.len(),
         partial: coverage.iter().any(|(_, status)| *status == "partial"),
+        rows: coverage,
     })
 }
 
@@ -362,7 +366,7 @@ pub(super) fn query(
     let adapter = FactsAdapter::new(analyzer);
     let coverage = workspace_coverage(analyzer, &adapter, &files)?;
     let selector = json!(selector);
-    let context = Context::new(root, snapshot, &workspace, coverage.digest);
+    let context = Context::new(root, snapshot, &workspace, &coverage);
     let reusable = prior.and_then(|value| context.replay(selector.clone(), scope, value));
     if let Some(document) = reusable {
         return Ok(document);
@@ -375,6 +379,7 @@ struct BaseDelta {
     current: String,
     tree: String,
     facts: Arc<ChangedFacts>,
+    additions: Option<BTreeSet<String>>,
 }
 
 // One memo per verified workspace. No lookup answer is carried to another
@@ -457,7 +462,20 @@ fn base_delta(root: &Path, snapshot: &SourceSnapshot, workspace: &WorkspaceAnaly
             eprintln!("[RQG-PROFILE] native_index_delta complete={} paths={} ns={} missing={:?}",
                 facts.is_complete(), blobs.len(), started.elapsed().as_nanos(), facts.incompleteness());
         }
-        *slot = Some(BaseDelta { root: snapshot.root.clone(), current: snapshot.sha256.clone(),
+        // Record additions only for an exact extension of the committed input.
+        // A modification, deletion, path ambiguity or incomplete native delta
+        // requires the normal whole-workspace coverage check.
+        let additions = (facts.is_complete() && snapshot.files.len() > blobs.len()).then(|| {
+            let mut live = snapshot.files.iter().map(|file| {
+                (file.origin == "disk").then_some((file.path.as_str(), file.bifrost_blob_oid.as_str()))
+            }).collect::<Option<BTreeMap<_, _>>>()?;
+            if live.len() != snapshot.files.len() { return None; }
+            for (path, oid) in &blobs {
+                if live.remove(path.as_ref())? != oid.to_string() { return None; }
+            }
+            Some(live.into_keys().map(str::to_owned).collect())
+        }).flatten();
+        *slot = Some(BaseDelta { additions, root: snapshot.root.clone(), current: snapshot.sha256.clone(),
             tree: tree.to_owned(), facts: Arc::clone(&facts) });
         Some(facts)
     })
@@ -540,6 +558,8 @@ pub(super) struct Context<'a> {
     workspace: &'a Arc<WorkspaceAnalyzer>,
     current: Value,
     hashes: BTreeMap<&'a str, &'a str>,
+    parsed: &'a WorkspaceCoverage,
+    extended: OnceLock<Option<(usize, StableDigest)>>,
     coverage: StableDigest,
     head: HeadInputs,
     js_ts_scope: OnceLock<Option<JsTsScopeEvidence>>,
@@ -549,11 +569,12 @@ pub(super) struct Context<'a> {
 
 impl<'a> Context<'a> {
     pub(super) fn new(root: &'a Path, snapshot: &'a SourceSnapshot, workspace: &'a Arc<WorkspaceAnalyzer>,
-        coverage: StableDigest,
+        parsed: &'a WorkspaceCoverage,
     ) -> Self {
         let empty = StableDigest::sha256([]);
         Self {
-            root, snapshot, workspace, current: source_record(snapshot), coverage,
+            root, snapshot, workspace, current: source_record(snapshot), coverage: parsed.digest,
+            parsed, extended: OnceLock::new(),
             hashes: snapshot.files.iter().map(|file| (file.path.as_str(), file.sha256.as_str())).collect(),
             head: HeadInputs {
                 models: current_model_set_read_digest(workspace.analyzer()).unwrap_or(empty),
@@ -577,6 +598,57 @@ impl<'a> Context<'a> {
         Some(document)
     }
 
+    // Only the empty self-edge projection can use this proof. All external
+    // callers, entry references and public coverage are rebuilt at the head.
+    // Native read validation below must still re-answer negative lookups.
+    fn extension_base(&self) -> Option<(usize, StableDigest)> {
+        let tree = self.snapshot.git_tree.as_deref()?;
+        base_delta(self.root, self.snapshot, self.workspace, tree)?;
+        DELTA.with(|slot| {
+            let delta = slot.borrow();
+            let added = delta.as_ref()?.additions.as_ref()?;
+            let mut kept = Vec::with_capacity(self.parsed.rows.len());
+            for row in &self.parsed.rows {
+                if added.contains(row.0.to_str()?) {
+                    // ParseCompleteness only describes published declarations.
+                    // A recovered file can have no published declaration at all.
+                    let file = ProjectFile::new(self.root.to_path_buf(), &row.0);
+                    if row.1 != "complete" || !self.workspace.analyzer().parse_errors(&file)?.is_empty() {
+                        return None;
+                    }
+                } else {
+                    kept.push(row);
+                }
+            }
+            if kept.len() + added.len() != self.snapshot.files.len()
+                || self.parsed.rows.len() != self.snapshot.files.len()
+            {
+                return None;
+            }
+            Some((kept.len(), StableDigest::sha256(serde_json::to_vec(&kept).ok()?)))
+        })
+    }
+
+    fn covers_prior_inventory(&self, old: &Receipt) -> bool {
+        if old.selector[0] != "incoming-recursive-v1"
+            || !self.snapshot.coverage.listing_complete
+            || self.snapshot.coverage.scope != rqg_graph::provenance::CoverageScope::WholeWorkspace
+            || old.committed_tree.is_none() || old.committed_tree != self.snapshot.git_tree
+            || old.source["git_tree"] != self.current["git_tree"]
+            || old.source["git_head"] != self.current["git_head"]
+            || old.source["root_kind"] != self.current["root_kind"]
+            || old.source["files"].as_u64().is_none_or(|n| n >= self.snapshot.files.len() as u64)
+        {
+            return false;
+        }
+        let Some((count, digest)) = self.extended.get_or_init(|| self.extension_base()) else {
+            return false;
+        };
+        let mut expected = self.current["coverage"].clone();
+        expected["listed_files"] = json!(count);
+        old.source["coverage"] == expected && old.source["files"] == *count && old.coverage == *digest
+    }
+
     pub(super) fn prepare(&self, selector: Option<&Value>, scope: &str, prior: Value) -> Option<Pending> {
         let mut old = Receipt::decode(prior)?;
         // For recursion the complete list of call ranges only becomes
@@ -585,10 +657,12 @@ impl<'a> Context<'a> {
             || old.selector.get(0).and_then(Value::as_str) == Some("incoming-recursive-v1"),
             |expected| *expected == old.selector && reusable_answer(&old.document),
         );
-        if !matches || old.scope != scope || old.coverage != self.coverage
+        let same_inventory = old.coverage == self.coverage
+            && old.source["coverage"] == self.current["coverage"];
+        if !matches || old.scope != scope
             || old.source["analysis_generation"] != self.current["analysis_generation"]
-            || old.source["coverage"] != self.current["coverage"]
             || !output_sources(&old.document, &self.hashes)
+            || !(same_inventory || (selector.is_none() && self.covers_prior_inventory(&old)))
         {
             return None;
         }

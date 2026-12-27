@@ -1377,68 +1377,6 @@ index 2a7e98a2284b86f97d00a985b98ec9dbce2c3ed6..811909900fe74889961e059227b3ce6d
  pub(crate) struct GoResolutionBuilder<'source, 'tree> {
      _tree: PhantomData<Node<'tree>>,
      source: &'source str,
-diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
-index 83de04a254e17aaf87e7e85978c39effbdc0e94d..c1cd8e0ec3d5411733313b47cea28a2fb6ff0561 100644
---- a/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
-+++ b/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
-@@ -777,6 +777,25 @@ fn source_callable_application(
-     }
- }
- 
-+fn call_relation_synthetic_source_owner(
-+    unit: &CodeUnit,
-+    owner: tree_sitter::Node<'_>,
-+    source: &str,
-+) -> bool {
-+    // Object methods are indexed as synthetic member surfaces, but their
-+    // authored bodies still own the calls inside them. Do not admit field
-+    // projections, type members, function-valued aliases or inferred bodies.
-+    owner.kind() == "method_definition"
-+        && !owner.has_error()
-+        && owner.parent().is_some_and(|parent| parent.kind() == "object")
-+        && owner.child_by_field_name("body").is_some_and(|body| {
-+            body.kind() == "statement_block" && !body.is_missing()
-+        })
-+        && ts_object_literal_property_name(owner, source).is_some_and(|name| {
-+            unit.fq_segment_texts().last().is_some_and(|segment| *segment == name)
-+        })
-+}
-+
- fn source_callable_initializer_matches(
-     declaration: tree_sitter::Node<'_>,
-     name: &Range,
-@@ -806,6 +825,15 @@ fn source_callable_initializer_matches(
- }
- 
- impl LanguageSupport for JavascriptSupport {
-+    fn call_relation_synthetic_source_owner(
-+        &self,
-+        unit: &CodeUnit,
-+        owner: tree_sitter::Node<'_>,
-+        source: &str,
-+    ) -> bool {
-+        call_relation_synthetic_source_owner(unit, owner, source)
-+    }
-+
-     fn identity_receiver_lookup(
-         &self,
-     ) -> brokk_bifrost_analysis::analyzer::structural::identity::ReceiverLookupPolicy {
-@@ -1105,6 +1133,15 @@ impl LanguageSupport for JavascriptSupport {
- pub struct TypescriptSupport;
- 
- impl LanguageSupport for TypescriptSupport {
-+    fn call_relation_synthetic_source_owner(
-+        &self,
-+        unit: &CodeUnit,
-+        owner: tree_sitter::Node<'_>,
-+        source: &str,
-+    ) -> bool {
-+        call_relation_synthetic_source_owner(unit, owner, source)
-+    }
-+
-     fn identity_receiver_lookup(
-         &self,
-     ) -> brokk_bifrost_analysis::analyzer::structural::identity::ReceiverLookupPolicy {
 diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/semantic/control.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/semantic/control.rs
 index e33677c200f90d99db7e6aca84cba7ae6320a78c..d7ea874fcb62af3f36eaba92db2b545162623a40 100644
 --- a/bifrost-js-ts-analysis/src/analyzer/js_ts/semantic/control.rs
@@ -28572,29 +28510,6 @@ index 7d28c7f6615c6c486e1f116841925cf22131536d..e145aae79f808a3be5c8e50ddd72d797
      /// The three-valued form of [`Self::could_import_file`], which lets a
      /// provider that has a completeness proof retire the caller's backstop.
      ///
-diff --git a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
-index ec6d24e1e0d47e3e9042ac176b9c108aec17bc17..df6581eeccfdfec764f7d73e643b4cbe488442cd 100644
---- a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
-+++ b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
-@@ -434,6 +434,18 @@ impl JavascriptAnalyzer {
-     }
- }
- impl ImportAnalysisProvider for JavascriptAnalyzer {
-+    fn has_exact_usage_import_targets(&self) -> bool {
-+        true
-+    }
-+
-+    fn exact_usage_import_targets(
-+        &self,
-+        token: QueryToken<'_>,
-+        file: &ProjectFile,
-+    ) -> Option<HashSet<ProjectFile>> {
-+        Some(providers::exact_usage_import_targets(self, token, file))
-+    }
-+
-     fn file_dependency_facts_for_files(
-         &self,
-         files: &[ProjectFile],
 diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs
 index a69b069ef4ea3775ba3456bbe0a2b40f86e2c15a..706e18856e6721f1c45716c31d2fb9fdb256975f 100644
 --- a/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs
@@ -28623,11 +28538,397 @@ index a69b069ef4ea3775ba3456bbe0a2b40f86e2c15a..706e18856e6721f1c45716c31d2fb9fd
  /// The file-path resolution targets of `file`'s own imports (module specifier -> file), cached per
  /// file. Without this, `could_import_file` re-ran the resolution for every (candidate, target) pair
  /// the shared usages candidate walker checks -- unbounded per-call cost on a large workspace, never
+diff --git a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
+index ec6d24e1e0d47e3e9042ac176b9c108aec17bc17..3c3fc7b362d2401139ec4191e7cd179205b42252 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
+@@ -321,6 +321,13 @@ impl JsTsSource for JavascriptAnalyzer {
+         );
+     }
+
++    fn module_export_local_bindings(
++        &self,
++        request: brokk_bifrost_js_ts::providers::JsTsModuleExportRequest<'_>,
++    ) -> Option<std::collections::BTreeSet<(ProjectFile, String)>> {
++        crate::analyzer::js_ts::workspace_facts::module_export_local_bindings(self, request)
++    }
++
+     fn usage_index(
+         &self,
+         cancellation: Option<&brokk_bifrost_core::cancellation::CancellationToken>,
+@@ -434,6 +441,18 @@ impl JavascriptAnalyzer {
+     }
+ }
+ impl ImportAnalysisProvider for JavascriptAnalyzer {
++    fn has_exact_usage_import_targets(&self) -> bool {
++        true
++    }
++
++    fn exact_usage_import_targets(
++        &self,
++        token: QueryToken<'_>,
++        file: &ProjectFile,
++    ) -> Option<HashSet<ProjectFile>> {
++        Some(providers::exact_usage_import_targets(self, token, file))
++    }
++
+     fn file_dependency_facts_for_files(
+         &self,
+         files: &[ProjectFile],
+diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
+index 83de04a254e17aaf87e7e85978c39effbdc0e94d..b6d865429d4cac5b8f5f3054c9cc7d16732099b1 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/js_ts/mod.rs
+@@ -16,7 +16,7 @@ pub mod dependency_evidence;
+ pub(crate) mod diagnostics;
+ pub(crate) mod external;
+ pub(crate) mod providers;
+-mod workspace_facts;
++pub(crate) mod workspace_facts;
+ impl brokk_bifrost_analysis::analyzer::store::StoreLanguageSupport for JavascriptSupport {
+     fn selected_dependency_file_evidence(
+         &self,
+@@ -777,6 +777,25 @@ fn source_callable_application(
+     }
+ }
+
++fn call_relation_synthetic_source_owner(
++    unit: &CodeUnit,
++    owner: tree_sitter::Node<'_>,
++    source: &str,
++) -> bool {
++    // Object methods are indexed as synthetic member surfaces, but their
++    // authored bodies still own the calls inside them. Do not admit field
++    // projections, type members, function-valued aliases or inferred bodies.
++    owner.kind() == "method_definition"
++        && !owner.has_error()
++        && owner.parent().is_some_and(|parent| parent.kind() == "object")
++        && owner.child_by_field_name("body").is_some_and(|body| {
++            body.kind() == "statement_block" && !body.is_missing()
++        })
++        && ts_object_literal_property_name(owner, source).is_some_and(|name| {
++            unit.fq_segment_texts().last().is_some_and(|segment| *segment == name)
++        })
++}
++
+ fn source_callable_initializer_matches(
+     declaration: tree_sitter::Node<'_>,
+     name: &Range,
+@@ -806,6 +825,15 @@ fn source_callable_initializer_matches(
+ }
+
+ impl LanguageSupport for JavascriptSupport {
++    fn call_relation_synthetic_source_owner(
++        &self,
++        unit: &CodeUnit,
++        owner: tree_sitter::Node<'_>,
++        source: &str,
++    ) -> bool {
++        call_relation_synthetic_source_owner(unit, owner, source)
++    }
++
+     fn identity_receiver_lookup(
+         &self,
+     ) -> brokk_bifrost_analysis::analyzer::structural::identity::ReceiverLookupPolicy {
+@@ -1105,6 +1133,15 @@ impl LanguageSupport for JavascriptSupport {
+ pub struct TypescriptSupport;
+
+ impl LanguageSupport for TypescriptSupport {
++    fn call_relation_synthetic_source_owner(
++        &self,
++        unit: &CodeUnit,
++        owner: tree_sitter::Node<'_>,
++        source: &str,
++    ) -> bool {
++        call_relation_synthetic_source_owner(unit, owner, source)
++    }
++
+     fn identity_receiver_lookup(
+         &self,
+     ) -> brokk_bifrost_analysis::analyzer::structural::identity::ReceiverLookupPolicy {
+diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/workspace_facts.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/workspace_facts.rs
+index 69d7a77775c0de40847ad2f2c373328e7d46deb4..b396c5a8f7c7a1acc99d536e31fb4f58f2c03d11 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/js_ts/workspace_facts.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/js_ts/workspace_facts.rs
+@@ -5,9 +5,12 @@ use brokk_bifrost_analysis::analyzer::common::{
+     read_replayable_query_cache,
+ };
+ use brokk_bifrost_analysis::analyzer::semantic::StableDigest;
+-use brokk_bifrost_analysis::analyzer::workspace_authority::memo_attribution;
++use brokk_bifrost_analysis::analyzer::workspace_authority::{
++    memo_attribution, record_workspace_authority_read,
++};
+ use brokk_bifrost_analysis::analyzer::{
+-    AuthorityInputs, FactSubject, IAnalyzer, WorkspaceAuthorityMemo, WorkspaceFactFamily,
++    AnalyzerQueryScope, AuthorityInputs, FactSubject, IAnalyzer, WorkspaceAuthorityMemo,
++    WorkspaceFactFamily, capture_subsumed_query_read_receipt, read_attribution_records_reads,
+ };
+ use brokk_bifrost_core::analyzer::canonical_hash::CanonicalHasher;
+ use brokk_bifrost_core::analyzer::capabilities::{
+@@ -16,10 +19,15 @@ use brokk_bifrost_core::analyzer::capabilities::{
+ };
+ use brokk_bifrost_core::analyzer::pool_memo::PoolSafeMemo;
+ use brokk_bifrost_core::analyzer::query_token::{QueryScope, QueryToken};
+-use brokk_bifrost_core::analyzer::{CodeUnit, Language};
++use brokk_bifrost_core::analyzer::{CodeUnit, Language, ProjectFile};
+ use brokk_bifrost_core::cancellation::CancellationToken;
+-use brokk_bifrost_core::path_utils::rel_path_string;
++use brokk_bifrost_core::path_utils::{rel_path_string, workspace_relative_slash_path};
++use brokk_bifrost_js_ts::graph::resolver::JsTsUsageIndex;
+ use brokk_bifrost_js_ts::hierarchy::build_direct_descendant_index_by_unit;
++use brokk_bifrost_js_ts::imports::resolve_js_ts_module_specifier;
++use brokk_bifrost_js_ts::providers::JsTsModuleExportRequest;
++use std::collections::BTreeSet;
++use std::path::{Component, Path};
+ use std::sync::Arc;
+
+ pub(crate) struct Descendants {
+@@ -242,6 +250,193 @@ fn complete_reverse_import_build<T>(
+     })
+ }
+
++#[derive(Clone, Copy)]
++enum ModuleExportProjection {
++    LocalBindings,
++    UnresolvedReexport,
++}
++
++impl ModuleExportProjection {
++    fn environment(self) -> StableDigest {
++        let domain: &[u8] = match self {
++            Self::LocalBindings => b"js-ts-module-local-bindings-v1",
++            Self::UnresolvedReexport => b"js-ts-module-unresolved-reexport-v1",
++        };
++        StableDigest::sha256(domain)
++    }
++
++    fn from_environment(environment: StableDigest) -> Option<Self> {
++        [Self::LocalBindings, Self::UnresolvedReexport]
++            .into_iter()
++            .find(|projection| projection.environment() == environment)
++    }
++}
++
++fn selected_module_files(
++    host: &dyn JsTsMemoSource,
++    file: &ProjectFile,
++    module: &str,
++) -> Vec<ProjectFile> {
++    resolve_js_ts_module_specifier(file, module, host.language(), Some(host.alias_resolver()))
++}
++
++fn module_export_digest(
++    projection: ModuleExportProjection,
++    files: &[ProjectFile],
++    entries: impl IntoIterator<Item = (ProjectFile, String)>,
++) -> Option<StableDigest> {
++    let entries: Vec<_> = entries.into_iter().collect();
++    if entries.iter().any(|(file, _)| !workspace_relative(file.rel_path())) {
++        return None;
++    }
++    let mut hash = CanonicalHasher::new(b"js-ts-module-export-projection-v1");
++    hash.value(projection.environment().as_bytes());
++    hash.sequence("selected-module-files", files, |hash, file| {
++        hash.value(workspace_relative_slash_path(file.rel_path()).as_bytes());
++    });
++    hash.sequence("export-projection", &entries, |hash, (file, name)| {
++        hash.value(workspace_relative_slash_path(file.rel_path()).as_bytes());
++        hash.value(name.as_bytes());
++    });
++    Some(StableDigest::from_array(hash.finish()))
++}
++
++pub(crate) fn workspace_relative(path: &Path) -> bool {
++    !path.as_os_str().is_empty()
++        && path.to_str().is_some()
++        && path.components().all(|component| matches!(component, Component::Normal(_)))
++}
++
++fn read_module_export<T>(
++    host: &dyn JsTsMemoSource,
++    request: JsTsModuleExportRequest<'_>,
++    projection: ModuleExportProjection,
++    project: impl FnOnce(&JsTsUsageIndex, &[ProjectFile], &str) -> T,
++) -> Option<T>
++where
++    T: Clone + IntoIterator<Item = (ProjectFile, String)>,
++{
++    let analyzer = host.analyzer();
++    let read = || {
++        let index = host.usage_index(None)?;
++        Some(project(&index, request.module_files, request.exported_name))
++    };
++    if !read_attribution_records_reads(|| analyzer.read_ledger_attached())
++        || request.language != host.language()
++        || request.file.root() != analyzer.project().root()
++        || !workspace_relative(request.file.rel_path())
++        || !request.aliases.is_some_and(|aliases| {
++            std::ptr::eq(aliases, host.alias_resolver().as_ref())
++        })
++        || request.module_files.is_empty()
++        || request.module_files.iter().any(|file| !workspace_relative(file.rel_path()))
++    {
++        return read();
++    }
++
++    let scope = AnalyzerQueryScope::new(analyzer);
++    let ((answer, files_match), reads) = capture_subsumed_query_read_receipt(analyzer, || {
++        let answer = read();
++        // The original path selection stops at the first viable alias/package
++        // base and extension group. Replay the selection, not just the paths
++        // which happened to exist, so a new higher-priority path is visible.
++        let files_match =
++            selected_module_files(host, request.file, request.module).as_slice()
++                == request.module_files;
++        (answer, files_match)
++    });
++    let digest = answer.as_ref()
++        .filter(|_| {
++            files_match
++                && scope.read_completion().is_ok()
++                && reads.channels == Default::default()
++                && !analyzer.active_query_cancellation().is_some_and(|token| token.is_cancelled())
++        })
++        .and_then(|value| module_export_digest(projection, request.module_files, (*value).clone()));
++    let inputs = match digest {
++        Some(answer) => AuthorityInputs::Fact {
++            language: host.language(),
++            subject: FactSubject::FileNamedMember {
++                rel_path: workspace_relative_slash_path(request.file.rel_path()).into(),
++                owner: request.module.into(),
++                member: request.exported_name.into(),
++                environment: Some(projection.environment()),
++            },
++            answer,
++        },
++        None => AuthorityInputs::Unnamed,
++    };
++    record_workspace_authority_read(analyzer, WorkspaceFactFamily::JsTsModulePaths, inputs);
++    answer
++}
++
++pub(crate) fn module_export_local_bindings(
++    host: &dyn JsTsMemoSource,
++    request: JsTsModuleExportRequest<'_>,
++) -> Option<BTreeSet<(ProjectFile, String)>> {
++    read_module_export(
++        host,
++        request,
++        ModuleExportProjection::LocalBindings,
++        JsTsUsageIndex::local_bindings_for_exported_name,
++    )
++}
++
++pub(crate) fn unresolved_module_reexport(
++    host: &dyn JsTsMemoSource,
++    request: JsTsModuleExportRequest<'_>,
++) -> Option<(ProjectFile, String)> {
++    read_module_export(
++        host,
++        request,
++        ModuleExportProjection::UnresolvedReexport,
++        JsTsUsageIndex::unresolved_reexport_boundary,
++    )
++    .flatten()
++}
++
++fn replay_module_export(
++    host: &dyn JsTsMemoSource,
++    projection: ModuleExportProjection,
++    rel_path: &str,
++    module: &str,
++    exported_name: &str,
++) -> Option<StableDigest> {
++    let analyzer = host.analyzer();
++    let rel_path = Path::new(rel_path);
++    if !workspace_relative(rel_path) {
++        return None;
++    }
++    let file = ProjectFile::new(analyzer.project().root().to_path_buf(), rel_path);
++    let scope = AnalyzerQueryScope::new(analyzer);
++    let (answer, reads) = capture_subsumed_query_read_receipt(analyzer, || {
++        let files = selected_module_files(host, &file, module);
++        if files.is_empty() || files.iter().any(|file| !workspace_relative(file.rel_path())) {
++            return None;
++        }
++        let index = host.usage_index(None)?;
++        match projection {
++            ModuleExportProjection::LocalBindings => module_export_digest(
++                projection,
++                &files,
++                index.local_bindings_for_exported_name(&files, exported_name),
++            ),
++            ModuleExportProjection::UnresolvedReexport => module_export_digest(
++                projection,
++                &files,
++                index.unresolved_reexport_boundary(&files, exported_name),
++            ),
++        }
++    });
++    if scope.read_completion().is_err()
++        || reads.channels != Default::default()
++        || analyzer.active_query_cancellation().is_some_and(|token| token.is_cancelled())
++    {
++        return None;
++    }
++    answer
++}
++
+ fn module_paths_answer(host: &dyn JsTsMemoSource, subject: &FactSubject) -> Option<StableDigest> {
+     let root = host.project().root().to_path_buf();
+     let answer = match subject {
+@@ -255,6 +450,20 @@ fn module_paths_answer(host: &dyn JsTsMemoSource, subject: &FactSubject) -> Opti
+             host.alias_resolver()
+                 .candidate_bases_fact_answer(&file, member)?
+         }
++        FactSubject::FileNamedMember {
++            rel_path,
++            owner,
++            member,
++            environment: Some(environment),
++        } => {
++            return replay_module_export(
++                host,
++                ModuleExportProjection::from_environment(*environment)?,
++                rel_path,
++                owner,
++                member,
++            );
++        }
+         FactSubject::File { rel_path } => {
+             let file = brokk_bifrost_core::analyzer::ProjectFile::new(root, rel_path.as_ref());
+             host.alias_resolver().library_selection_fact_answer(&file)?
+@@ -270,6 +479,11 @@ pub(super) fn answer(
+     language: Language,
+     subject: &FactSubject,
+ ) -> Option<StableDigest> {
++    if family == WorkspaceFactFamily::JsTsReceiverMembers {
++        return crate::analyzer::usages::get_definition::js_ts::replay_member_projection(
++            analyzer, language, subject,
++        );
++    }
+     if family == WorkspaceFactFamily::JsTsMemberSurface {
+         return super::type_flow::member_surface_fact_answer(analyzer, language, subject);
+     }
 diff --git a/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs b/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
-index 5eb2af4a64d24834b4b2b40df63f8657ad8dd319..226edf20d36c37078464af318697ec0f90fc3dbc 100644
+index 5eb2af4a64d24834b4b2b40df63f8657ad8dd319..4fc7a1894a58784eb263df688b2d57b13b6380f0 100644
 --- a/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
 +++ b/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
-@@ -453,6 +453,18 @@ impl TypescriptAnalyzer {
+@@ -336,6 +336,13 @@ impl JsTsSource for TypescriptAnalyzer {
+         );
+     }
+
++    fn module_export_local_bindings(
++        &self,
++        request: brokk_bifrost_js_ts::providers::JsTsModuleExportRequest<'_>,
++    ) -> Option<std::collections::BTreeSet<(ProjectFile, String)>> {
++        crate::analyzer::js_ts::workspace_facts::module_export_local_bindings(self, request)
++    }
++
+     fn usage_index(
+         &self,
+         cancellation: Option<&brokk_bifrost_core::cancellation::CancellationToken>,
+@@ -453,6 +460,18 @@ impl TypescriptAnalyzer {
  }
 
  impl ImportAnalysisProvider for TypescriptAnalyzer {
@@ -28646,3 +28947,781 @@ index 5eb2af4a64d24834b4b2b40df63f8657ad8dd319..226edf20d36c37078464af318697ec0f
      fn file_dependency_facts_for_files(
          &self,
          files: &[ProjectFile],
+diff --git a/bifrost-js-ts-analysis/src/analyzer/usages/get_definition/js_ts.rs b/bifrost-js-ts-analysis/src/analyzer/usages/get_definition/js_ts.rs
+index 918f8432808eb52a03f8c943221049db8e118591..5e2975fc2b1e99f0c37fd33aa3291600927e2fc5 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/usages/get_definition/js_ts.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/usages/get_definition/js_ts.rs
+@@ -39,6 +39,9 @@ use brokk_bifrost_js_ts::syntax::compute_import_binder as compute_jsts_import_bi
+
+ #[derive(Clone)]
+ pub(crate) struct JsTsDefinitionContext {
++    // Tree-sitter's root identity is the address of its owning tree's root.
++    // Keep this exact tree alive and use it with the binder for every site.
++    tree: Arc<Tree>,
+     pub(crate) imports: JsTsImportBinder,
+     pub(crate) aliases: Arc<AliasResolver>,
+     pub(crate) syntax_index: Arc<JsTsReceiverSyntaxIndex>,
+@@ -70,11 +73,14 @@ impl JsTsDefinitionState {
+         self.js_ts_contexts
+             .entry((file.clone(), language))
+             .or_insert_with(|| {
++                let _span = brokk_bifrost_core::profiling::scope("get_definition::js_ts_file_index");
++                let tree = Arc::new(tree.clone());
+                 let (syntax_index, _) =
+                     build_js_ts_receiver_syntax_index(tree.root_node(), source, None)
+                         .expect("uncancelled JS/TS syntax index build");
+                 JsTsDefinitionContext {
+-                    imports: compute_jsts_import_binder(source, tree),
++                    imports: compute_jsts_import_binder(source, &tree),
++                    tree,
+                     aliases: Arc::clone(host.alias_resolver()),
+                     syntax_index,
+                     module_member_writes: Arc::default(),
+@@ -86,7 +92,6 @@ impl JsTsDefinitionState {
+
+ use brokk_bifrost_js_ts::graph::receiver_analysis::JsTsReceiverFactProvider;
+
+-use crate::analyzer::usages::js_ts_graph::cached_jsts_index;
+
+ use crate::analyzer::js_ts::providers::resolve_js_ts_source;
+
+@@ -557,7 +562,7 @@ pub(crate) fn exact_direct_named_import_call(
+     let imported_name = binding.imported_name.as_deref()?;
+     let module = js_ts_module_identity(&binding.module_specifier)?;
+
+-    let lexical_bindings = JsTsLexicalBindingIndex::build(root, source);
++    let lexical_bindings = &*lexical_index(imports, tree, source);
+     if !lexical_bindings.is_program_binding_at(local_name, callee.start_byte(), root)
+         || lexical_bindings.is_program_binding_reassigned(local_name, root)
+     {
+@@ -640,16 +645,17 @@ pub(crate) fn exact_modeled_external_call(
+     source: &str,
+     tree: &Tree,
+     site: &ResolvedReferenceSite,
++    imports: &JsTsImportBinder,
+ ) -> Option<ExactExternalCallProof> {
+     let overlay = analyzer.semantic_model_overlay()?;
+-    let lexical = JsTsLexicalBindingIndex::build(tree.root_node(), source);
++    let lexical = &*lexical_index(imports, tree, source);
+     modeled_external_call_at_site(
+         overlay.as_ref(),
+         language,
+         source,
+         tree.root_node(),
+         site,
+-        &lexical,
++        lexical,
+     )
+     .map(|call| call.proof())
+ }
+@@ -855,6 +861,17 @@ fn jsts_binding_range_belongs_to_import(root: Node<'_>, range: Range) -> bool {
+     }
+ }
+
++fn lexical_index<'a>(
++    imports: &'a JsTsImportBinder,
++    tree: &Tree,
++    source: &str,
++) -> std::borrow::Cow<'a, JsTsLexicalBindingIndex> {
++    match imports.lexical_bindings() {
++        Some(index) => std::borrow::Cow::Borrowed(index),
++        None => std::borrow::Cow::Owned(JsTsLexicalBindingIndex::build(tree.root_node(), source)),
++    }
++}
++
+ pub(crate) fn resolve_js_ts(
+     analyzer: &dyn IAnalyzer,
+     context: &mut DefinitionBatchContext<'_, '_>,
+@@ -881,11 +898,14 @@ pub(crate) fn resolve_js_ts(
+     let batch = context
+         .language_state::<JsTsDefinitionState>()
+         .js_ts_context(host, file, language, source, tree);
++    let tree = batch.tree.as_ref();
+     let support = context.bounded_support();
+     let value_position = jsts_reference_is_value_position(tree, site);
+     let imports = &batch.imports;
+     let aliases = batch.aliases.as_ref();
+-    let lexical_bindings = JsTsLexicalBindingIndex::build(tree.root_node(), source);
++    // The batch's binder was computed from this exact tree. Do not walk
++    // the entire file again for each call site. No node id crosses a tree.
++    let lexical_bindings = &*lexical_index(imports, tree, source);
+     let focused =
+         smallest_named_node_covering(tree.root_node(), site.focus_start_byte, site.focus_end_byte);
+     let structured_reference =
+@@ -987,7 +1007,7 @@ pub(crate) fn resolve_js_ts(
+             tree,
+             imports,
+             aliases,
+-            &lexical_bindings,
++            lexical_bindings,
+             &batch,
+             node,
+         )
+@@ -1056,7 +1076,7 @@ pub(crate) fn resolve_js_ts(
+         site,
+         imports,
+         aliases,
+-        &lexical_bindings,
++        lexical_bindings,
+     ) {
+         return jsts_local_dotted_outcome(analyzer, reference, members);
+     }
+@@ -1068,7 +1088,7 @@ pub(crate) fn resolve_js_ts(
+             source,
+             tree.root_node(),
+             site,
+-            &lexical_bindings,
++            lexical_bindings,
+         )
+     {
+         let reference = format!("{}.{}", modeled.owner.qualified_name, modeled.callable.name);
+@@ -1095,7 +1115,7 @@ pub(crate) fn resolve_js_ts(
+             imports,
+             aliases,
+             &batch.module_member_writes,
+-            &lexical_bindings,
++            lexical_bindings,
+             node,
+             reference,
+             value_position,
+@@ -1192,7 +1212,7 @@ pub(crate) fn resolve_js_ts(
+     if let Some((qualifier, name)) = reference.split_once('.') {
+         let visible_bindings = jsts_all_visible_import_bindings(
+             imports,
+-            &lexical_bindings,
++            lexical_bindings,
+             tree.root_node(),
+             qualifier,
+             site.focus_start_byte,
+@@ -1273,7 +1293,7 @@ pub(crate) fn resolve_js_ts(
+                 &dotted_lookup,
+                 imports,
+                 aliases,
+-                &lexical_bindings,
++                lexical_bindings,
+                 site.focus_start_byte,
+             );
+             let mut declared_finds = JsTsMemberFinds::default();
+@@ -1296,7 +1316,7 @@ pub(crate) fn resolve_js_ts(
+         } else {
+             jsts_lexically_bound_receiver_candidates(
+                 dotted_lookup,
+-                &lexical_bindings,
++                lexical_bindings,
+                 &receiver_candidates,
+             )
+         };
+@@ -1336,7 +1356,7 @@ pub(crate) fn resolve_js_ts(
+             && let Some(local_candidates) = focused.and_then(|node| {
+                 jsts_exact_local_dotted_candidates(
+                     dotted_lookup,
+-                    &lexical_bindings,
++                    lexical_bindings,
+                     node,
+                     &generic_member_candidates,
+                 )
+@@ -1373,7 +1393,7 @@ pub(crate) fn resolve_js_ts(
+             return js_ts_candidates_outcome(analyzer, generic_member_candidates);
+         }
+         match jsts_receiver_provider_member_candidates(
+-            host, support, file, language, source, tree, site, name, &batch,
++            analyzer, host, &context.bounded_support, file, language, source, tree, site, name, &batch,
+         ) {
+             ReceiverAnalysisOutcome::Precise(candidates) if !candidates.is_empty() => {
+                 // The receiver-fact provider proves the value shape but
+@@ -1420,7 +1440,7 @@ pub(crate) fn resolve_js_ts(
+                     && let Some(local_candidates) = focused.and_then(|node| {
+                         jsts_exact_local_dotted_candidates(
+                             dotted_lookup,
+-                            &lexical_bindings,
++                            lexical_bindings,
+                             node,
+                             &candidates,
+                         )
+@@ -1651,7 +1671,7 @@ pub(crate) fn resolve_js_ts(
+     if let Some(outcome) = resolve_js_ts_visible_module_bindings(
+         jsts_visible_import_bindings(
+             imports,
+-            &lexical_bindings,
++            lexical_bindings,
+             tree.root_node(),
+             reference,
+             site.focus_start_byte,
+@@ -1671,7 +1691,7 @@ pub(crate) fn resolve_js_ts(
+     if let Some(outcome) = resolve_js_ts_visible_namespace_bindings(
+         jsts_all_visible_import_bindings(
+             imports,
+-            &lexical_bindings,
++            lexical_bindings,
+             tree.root_node(),
+             reference,
+             site.focus_start_byte,
+@@ -2319,8 +2339,18 @@ fn resolve_js_ts_module_binding(
+         value_position,
+     );
+     if candidates.is_empty() {
+-        if let Some((reexport_file, external_module)) = cached_jsts_index(analyzer, language, None)
+-            .and_then(|index| index.unresolved_reexport_boundary(&files, exported_name))
++        let request = brokk_bifrost_js_ts::providers::JsTsModuleExportRequest {
++            file,
++            language,
++            module,
++            exported_name,
++            aliases,
++            module_files: &files,
++        };
++        if let Some((reexport_file, external_module)) = resolve_js_ts_source(analyzer, language)
++            .and_then(|source| {
++                crate::analyzer::js_ts::workspace_facts::unresolved_module_reexport(source, request)
++            })
+         {
+             // gated upstream: `unresolved_reexport_boundary` only returns Some for
+             // a re-export chain that terminates outside the indexed workspace.
+@@ -3484,10 +3514,161 @@ fn jsts_expression_receiver_members(
+     })
+ }
+
++// Only the recursive projection consumes just the native member result.
++// Other clients, including callers with an outer ledger, keep their full reads.
++struct MemberSource {
++    file: ProjectFile,
++    language: Language,
++    source: Arc<str>,
++    batch: JsTsDefinitionContext,
++}
++
++thread_local! {
++    static MEMBER_SOURCE: std::cell::Cell<Option<Arc<MemberSource>>> = const { std::cell::Cell::new(None) };
++    static RECURSIVE_PROJECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++#[doc(hidden)]
++pub fn with_recursive_projection<T>(capture: bool, solve: impl FnOnce() -> T) -> T {
++    struct Reset(bool, Option<Arc<MemberSource>>);
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            RECURSIVE_PROJECTION.set(self.0);
++            MEMBER_SOURCE.set(self.1.take());
++        }
++    }
++    let _reset = Reset(RECURSIVE_PROJECTION.replace(capture), MEMBER_SOURCE.take());
++    solve()
++}
++
++use brokk_bifrost_analysis::analyzer::semantic::StableDigest;
++use brokk_bifrost_analysis::analyzer::{
++    AnalyzerDefinitionLookup, AnalyzerQueryScope, AuthorityInputs, FactSubject, QueryScope, WorkspaceFactFamily,
++    capture_subsumed_query_read_receipt, read_attribution_records_reads,
++};
++
++fn member_projection_digest(answer: &ReceiverAnalysisOutcome<CodeUnit>) -> Option<StableDigest> {
++    use brokk_bifrost_core::analyzer::canonical_hash::CanonicalHasher;
++    let (kind, units): (&[u8], &[CodeUnit]) = match answer {
++        ReceiverAnalysisOutcome::Unknown => (b"unknown", &[]),
++        // Unsupported is an open answer. Compare the full reason on replay,
++        // without turning it into an empty or complete candidate list.
++        ReceiverAnalysisOutcome::Unsupported { reason } => {
++            let mut hash = CanonicalHasher::new(b"js-ts-member-unsupported-v1");
++            hash.value(reason.as_bytes());
++            return Some(StableDigest::from_array(hash.finish()));
++        }
++        ReceiverAnalysisOutcome::Precise(items) => (b"precise", items),
++        ReceiverAnalysisOutcome::Ambiguous(items) => (b"ambiguous", items),
++        // Incomplete or budget-dependent work cannot authorize replay.
++        _ => return None,
++    };
++    let mut hash = CanonicalHasher::new(b"js-ts-member-projection-v1");
++    hash.value(kind);
++    if units.iter().any(|unit| !crate::analyzer::js_ts::workspace_facts::workspace_relative(
++        unit.source().rel_path(),
++    )) {
++        return None;
++    }
++    hash.sequence("members", units, |hash, unit| {
++        hash.value(brokk_bifrost_core::path_utils::workspace_relative_slash_path(
++            unit.source().rel_path(),
++        ).as_bytes());
++        hash.value(unit.declaration_id().as_str().as_bytes());
++    });
++    Some(StableDigest::from_array(hash.finish()))
++}
++
++fn checked_member_projection(
++    analyzer: &dyn IAnalyzer,
++    support: &AnalyzerDefinitionLookup<'_>,
++    read: impl FnOnce() -> (ReceiverAnalysisOutcome<CodeUnit>, bool),
++) -> (ReceiverAnalysisOutcome<CodeUnit>, Option<StableDigest>) {
++    let scope = AnalyzerQueryScope::new(analyzer);
++    // Keep the original named reads until the native answer is admissible.
++    // The outer boundary forwards non-key channels and runtime metadata once.
++    let (((answer, complete), original), reads) =
++        capture_subsumed_query_read_receipt(analyzer, || {
++            brokk_bifrost_analysis::analyzer::i_analyzer::capture_query_reads(analyzer, read)
++        });
++    let digest = if complete && support.can_publish() && scope.read_completion().is_ok()
++        && reads.channels == Default::default()
++        && !analyzer.active_query_cancellation().is_some_and(|token| token.is_cancelled())
++    {
++        member_projection_digest(&answer)
++    } else {
++        None
++    };
++    if digest.is_none() {
++        // This forwards only named inputs. Never promote a truncated or
++        // budget-dependent lookup to a replayable member fact.
++        analyzer.record_read_capture(&original);
++    }
++    (answer, digest)
++}
++
++// Replay the lookup itself (including empty/ambiguous answers), not just
++// the set of old targets. A new competing declaration must be observable.
++pub(crate) fn replay_member_projection(
++    analyzer: &dyn IAnalyzer,
++    language: Language,
++    subject: &FactSubject,
++) -> Option<StableDigest> {
++    let FactSubject::FileNamedMember {
++        rel_path, owner, member, environment: Some(source_digest),
++    } = subject else { return None };
++    let offsets = owner.strip_prefix("receiver-v1/")?;
++    let (start, end) = offsets.split_once('/')?;
++    let (start, end) = (start.parse::<usize>().ok()?, end.parse::<usize>().ok()?);
++    let path = std::path::Path::new(rel_path.as_ref());
++    if !crate::analyzer::js_ts::workspace_facts::workspace_relative(path) {
++        return None;
++    }
++    let file = ProjectFile::new(analyzer.project().root().to_path_buf(), path);
++    if language_for_file(&file) != language { return None; }
++    let host = resolve_js_ts_source(analyzer, language)?;
++    let scope = AnalyzerQueryScope::new(analyzer);
++    let mut context = DefinitionBatchContext::new(analyzer, scope.token());
++    let source = context.source(&file).ok()?;
++    if start >= end || source.get(start..end).is_none()
++        || StableDigest::sha256(source.as_bytes()) != *source_digest
++    {
++        return None;
++    }
++    // The verification scope belongs to exactly one workspace. Retain at
++    // most one file's syntax and discard it at the end of this read set.
++    let cached = MEMBER_SOURCE.take().filter(|item| {
++        item.file == file && item.language == language && item.source == source
++            && Arc::ptr_eq(&item.batch.aliases, host.alias_resolver())
++    });
++    let prepared = if let Some(item) = cached {
++        item
++    } else {
++        let tree = context.tree(&file, language, &source)?;
++        let batch = context.language_state::<JsTsDefinitionState>()
++            .js_ts_context(host, &file, language, &source, &tree);
++        Arc::new(MemberSource {
++            file: file.clone(), language, source: source.clone(), batch,
++        })
++    };
++    MEMBER_SOURCE.set(Some(Arc::clone(&prepared)));
++    let tree = prepared.batch.tree.as_ref();
++    let node = smallest_named_node_covering(tree.root_node(), start, end)?;
++    let support = AnalyzerDefinitionLookup::new(analyzer, language);
++    let (_, digest) = checked_member_projection(analyzer, &support, || {
++        member_projection(host, &support, &file, language, &source, tree, node, start, member, &prepared.batch)
++    });
++    scope.read_completion().ok()?;
++    context.read_scope.read_completion().ok()?;
++    if !support.can_publish() { return None; }
++    digest
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn jsts_receiver_provider_member_candidates(
++    analyzer: &dyn IAnalyzer,
+     host: &dyn JsTsSource,
+-    support: &dyn BoundedDefinitionLookup,
++    support: &AnalyzerDefinitionLookup<'_>,
+     file: &ProjectFile,
+     language: Language,
+     source: &str,
+@@ -3501,6 +3682,51 @@ fn jsts_receiver_provider_member_candidates(
+     let Some(node) = node else {
+         return ReceiverAnalysisOutcome::Unknown;
+     };
++    use brokk_bifrost_analysis::analyzer::workspace_authority::record_workspace_authority_read;
++    use brokk_bifrost_core::path_utils::workspace_relative_slash_path;
++    let read = || member_projection(
++        host, support, file, language, source, tree, node, site.focus_start_byte, member, batch,
++    );
++    if !RECURSIVE_PROJECTION.get()
++        || !read_attribution_records_reads(|| analyzer.read_ledger_attached())
++        || !crate::analyzer::js_ts::workspace_facts::workspace_relative(file.rel_path())
++        || analyzer.active_query_cancellation().is_some()
++        || analyzer.active_semantic_model_snapshot().is_some()
++        || analyzer.semantic_model_overlay().is_some()
++    {
++        return read().0;
++    }
++    let (answer, digest) = checked_member_projection(analyzer, support, read);
++    let inputs = match digest {
++        Some(digest) => AuthorityInputs::Fact {
++            language,
++            subject: FactSubject::FileNamedMember {
++                rel_path: workspace_relative_slash_path(file.rel_path()).into(),
++                owner: format!("receiver-v1/{}/{}", site.focus_start_byte, site.focus_end_byte).into(),
++                member: member.into(),
++                environment: Some(StableDigest::sha256(source.as_bytes())),
++            },
++            answer: digest,
++        },
++        None => return answer,
++    };
++    record_workspace_authority_read(analyzer, WorkspaceFactFamily::JsTsReceiverMembers, inputs);
++    answer
++}
++
++#[allow(clippy::too_many_arguments)]
++fn member_projection(
++    host: &dyn JsTsSource,
++    support: &dyn BoundedDefinitionLookup,
++    file: &ProjectFile,
++    language: Language,
++    source: &str,
++    tree: &Tree,
++    node: Node<'_>,
++    start: usize,
++    member: &str,
++    batch: &JsTsDefinitionContext,
++) -> (ReceiverAnalysisOutcome<CodeUnit>, bool) {
+     let provider = JsTsReceiverFactProvider::new_with_batch_data(
+         host,
+         support,
+@@ -3516,11 +3742,18 @@ fn jsts_receiver_provider_member_candidates(
+         .resolve_member_targets_at_site(
+             node,
+             Some(member),
+-            site.focus_start_byte,
++            start,
+             ReceiverAnalysisBudget::default(),
+         )
+-        .map(|report| report.analysis.outcome)
+-        .unwrap_or(ReceiverAnalysisOutcome::Unknown)
++        .map(|report| {
++            let complete = !report.analysis.candidates_truncated
++                && !report.receiver_analysis.candidates_truncated
++                && !matches!(report.receiver_analysis.outcome,
++                    ReceiverAnalysisOutcome::ExceededBudget { .. }
++                    | ReceiverAnalysisOutcome::Incomplete { .. });
++            (report.analysis.outcome, complete)
++        })
++        .unwrap_or((ReceiverAnalysisOutcome::Unknown, true))
+ }
+
+ /// Resolve a renamed destructuring key as the property read it is (#2039).
+@@ -4616,6 +4849,12 @@ pub(crate) fn resolve_definition_dispatch<'a>(
+     brokk_bifrost_analysis::analyzer::usages::get_definition::DefinitionResolution,
+ > {
+     let language = language_for_file(&request.file);
++    if brokk_bifrost_core::profiling::enabled() {
++        brokk_bifrost_core::profiling::note(format!(
++            "definition_site={:?} {}..{}",
++            request.file.rel_path(), site.focus_start_byte, site.focus_end_byte,
++        ));
++    }
+     let mut evidence = CallEvidence::default();
+     let outcome = {
+         let mut outcome = js_ts::resolve_js_ts(
+@@ -4628,12 +4867,13 @@ pub(crate) fn resolve_definition_dispatch<'a>(
+             site,
+         );
+         if outcome.status == DefinitionLookupStatus::UnresolvableImportBoundary
+-            && let Some(proof) = tree.as_ref().and_then(|tree| {
+-                let imports = &context
++            && let Some(proof) = tree.as_ref().and_then(|_| {
++                let batch = context
+                     .language_state::<JsTsDefinitionState>()
+                     .js_ts_contexts
+-                    .get(&(request.file.clone(), language))?
+-                    .imports;
++                    .get(&(request.file.clone(), language))?;
++                let imports = &batch.imports;
++                let tree = batch.tree.as_ref();
+                 js_ts::exact_direct_named_import_call(source.as_ref(), tree, site, imports).or_else(
+                     || {
+                         js_ts::exact_modeled_external_call(
+@@ -4642,6 +4882,7 @@ pub(crate) fn resolve_definition_dispatch<'a>(
+                             source.as_ref(),
+                             tree,
+                             site,
++                            imports,
+                         )
+                     },
+                 )
+diff --git a/bifrost-js-ts/src/imports.rs b/bifrost-js-ts/src/imports.rs
+index 48ea83c8e06bf70d37db6f9b30ff68c368e4ec6a..b29212dfde0009205023c27298f20488ccc865cd 100644
+--- a/bifrost-js-ts/src/imports.rs
++++ b/bifrost-js-ts/src/imports.rs
+@@ -1,7 +1,7 @@
+ use crate::access_chain::{ImportMemberChainOwner, JsTsImportedMemberChain};
+ use crate::providers::JsTsSource;
+ use crate::syntax::{JsTsImportBinder, js_ts_statement_module_source, js_ts_string_literal_value};
+-use crate::tsconfig::AliasResolver;
++use crate::tsconfig::{AliasResolver, JsTsReadAuthority};
+ use crate::type_text::{jsts_type_space_candidates, jsts_value_space_candidates};
+ use brokk_bifrost_core::analyzer::common::node_source_text as node_text;
+ use brokk_bifrost_core::analyzer::definition_lookup::sort_units;
+@@ -493,9 +493,35 @@ pub fn resolve_js_ts_module_specifier(
+     language: Language,
+     aliases: Option<&AliasResolver>,
+ ) -> Vec<ProjectFile> {
+-    let files =
+-        resolve_js_ts_module_specifier_files(source_file, module_specifier, language, aliases);
+-    if files.is_empty()
++    let mut paths_available = true;
++    let files = resolve_js_ts_module_specifier_files(
++        source_file,
++        module_specifier,
++        language,
++        aliases,
++        &mut |file| match file.abs_path().try_exists() {
++            Ok(exists) => exists,
++            // A regular file cannot contain an index module. This is an exact
++            // negative path probe. Re-run selection on the verified head so a
++            // later directory or competing file can still change the result.
++            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => false,
++            Err(_) => {
++                paths_available = false;
++                false
++            }
++        },
++    );
++    if !paths_available
++        && let Some(aliases) = aliases
++    {
++        // Keep the legacy fallback value without certifying an I/O failure
++        // as the absence of a higher-priority path.
++        aliases.record_authority_read(JsTsReadAuthority::ModulePathCandidates {
++            file: source_file.clone(),
++            specifier: module_specifier.to_owned(),
++            answer: None,
++        });
++    } else if files.is_empty()
+         && let Some(aliases) = aliases
+     {
+         let paths = js_ts_module_specifier_probed_paths(
+@@ -514,6 +540,7 @@ fn resolve_js_ts_module_specifier_files(
+     module_specifier: &str,
+     language: Language,
+     aliases: Option<&AliasResolver>,
++    exists: &mut impl FnMut(&ProjectFile) -> bool,
+ ) -> Vec<ProjectFile> {
+     let exts = language.extensions();
+     if !module_specifier.starts_with('.') {
+@@ -532,7 +559,9 @@ fn resolve_js_ts_module_specifier_files(
+             .chain(aliases.workspace_package_bases(module_specifier));
+         for base in bases {
+             let mut candidates = Vec::new();
+-            collect_candidate_paths(source_file.root(), &base, language, exts, &mut candidates);
++            collect_candidate_paths(
++                source_file.root(), &base, language, exts, &mut candidates, exists,
++            );
+             if !candidates.is_empty() {
+                 candidates.sort();
+                 candidates.dedup();
+@@ -543,7 +572,7 @@ fn resolve_js_ts_module_specifier_files(
+     }
+     let base = source_file.parent().join(module_specifier);
+     let mut candidates = Vec::new();
+-    collect_candidate_paths(source_file.root(), &base, language, exts, &mut candidates);
++    collect_candidate_paths(source_file.root(), &base, language, exts, &mut candidates, exists);
+     candidates.sort();
+     candidates.dedup();
+     candidates
+@@ -802,9 +831,10 @@ fn collect_candidate_paths(
+     language: Language,
+     extensions: &[&str],
+     out: &mut Vec<ProjectFile>,
++    exists: &mut impl FnMut(&ProjectFile) -> bool,
+ ) {
+     for group in candidate_path_groups(root, module_path, language, extensions) {
+-        out.extend(group.into_iter().filter(ProjectFile::exists));
++        out.extend(group.into_iter().filter(&mut *exists));
+         if !out.is_empty() {
+             return;
+         }
+@@ -827,8 +857,14 @@ pub fn js_ts_module_specifier_probed_paths(
+     aliases: Option<&AliasResolver>,
+ ) -> Vec<ProjectFile> {
+     debug_assert!(
+-        resolve_js_ts_module_specifier_files(source_file, module_specifier, language, aliases)
+-            .is_empty(),
++        resolve_js_ts_module_specifier_files(
++            source_file,
++            module_specifier,
++            language,
++            aliases,
++            &mut ProjectFile::exists,
++        )
++        .is_empty(),
+         "the probed-path set is the stat list of a specifier that resolved to nothing"
+     );
+     let exts = language.extensions();
+@@ -903,8 +939,19 @@ pub fn resolve_js_ts_module_binding_candidates(
+         return Vec::new();
+     }
+
+-    let mut candidates =
+-        jsts_module_export_candidates(host, support, &files, exported_name, value_position);
++    let mut candidates = jsts_module_export_candidates(
++        host,
++        support,
++        crate::providers::JsTsModuleExportRequest {
++            file,
++            language,
++            module,
++            exported_name,
++            aliases,
++            module_files: &files,
++        },
++        value_position,
++    );
+     if value_position {
+         candidates = jsts_value_space_candidates(host, candidates);
+     } else {
+@@ -1144,15 +1191,12 @@ fn resolve_imported_member_step(
+ fn jsts_module_export_candidates(
+     host: &dyn JsTsSource,
+     support: &dyn BoundedDefinitionLookup,
+-    files: &[ProjectFile],
+-    exported_name: &str,
++    request: crate::providers::JsTsModuleExportRequest<'_>,
+     value_position: bool,
+ ) -> Vec<CodeUnit> {
+-    let Some(index) = host.usage_index(None) else {
++    let Some(bindings) = host.module_export_local_bindings(request) else {
+         return Vec::new();
+     };
+-
+-    let bindings = index.local_bindings_for_exported_name(files, exported_name);
+     let mut candidates = Vec::new();
+     for (file, local_name) in bindings {
+         // An export names one exact local binding. Prefer its exact FQN before
+diff --git a/bifrost-js-ts/src/providers.rs b/bifrost-js-ts/src/providers.rs
+index 31c0210fba1b8de3afc7dac2023a6b7c406cc973..7331a55ca183d92f7938cef55f9a9755165b1767 100644
+--- a/bifrost-js-ts/src/providers.rs
++++ b/bifrost-js-ts/src/providers.rs
+@@ -32,6 +32,7 @@ use brokk_bifrost_core::analyzer::{
+ };
+ use brokk_bifrost_core::cancellation::CancellationToken;
+ use brokk_bifrost_core::hash::{HashMap, HashSet};
++use std::collections::BTreeSet;
+ use std::sync::Arc;
+
+ use crate::graph::resolver::JsTsUsageIndex;
+@@ -123,6 +124,29 @@ pub trait JsTsSource: CodeUnitIndex + ImportAnalysisProvider + TypeHierarchyProv
+     /// The memo cell behind it is a `PoolSafeMemo` on the analysis-side cache
+     /// bucket; this is the product, not the cell.
+     fn usage_index(&self, cancellation: Option<&CancellationToken>) -> Option<Arc<JsTsUsageIndex>>;
++
++    /// The named export projection, independently of declaration lookup.
++    fn module_export_local_bindings(
++        &self,
++        request: JsTsModuleExportRequest<'_>,
++    ) -> Option<BTreeSet<(ProjectFile, String)>> {
++        Some(self.usage_index(None)?.local_bindings_for_exported_name(
++            request.module_files,
++            request.exported_name,
++        ))
++    }
++}
++
++/// Selection and ordered module roots already used by the caller.
++#[doc(hidden)]
++#[derive(Clone, Copy)]
++pub struct JsTsModuleExportRequest<'a> {
++    pub file: &'a ProjectFile,
++    pub language: Language,
++    pub module: &'a str,
++    pub exported_name: &'a str,
++    pub aliases: Option<&'a AliasResolver>,
++    pub module_files: &'a [ProjectFile],
+ }
+
+ pub(crate) fn with_usage_definitions<R>(
+@@ -288,6 +312,24 @@ pub fn module_import_skeleton(host: &dyn JsTsSource, code_unit: &CodeUnit) -> Op
+ ///
+ /// The uncached body behind `TypeHierarchyProvider::get_direct_ancestors`.
+ pub fn compute_direct_ancestors(host: &dyn JsTsSource, code_unit: &CodeUnit) -> Vec<CodeUnit> {
++    // The resolver cannot visit an import or a candidate without a
++    // supertype spelling. Avoid attaching the global index to such reads.
++    if !code_unit.is_class() {
++        if brokk_bifrost_core::profiling::enabled() {
++            brokk_bifrost_core::profiling::note("jsts_ancestry=non_class".to_owned());
++        }
++        return Vec::new();
++    }
++    let raw = host.raw_supertypes_of(code_unit);
++    if raw.is_empty() && host.source_facts(code_unit.source()).is_some() {
++        if brokk_bifrost_core::profiling::enabled() {
++            brokk_bifrost_core::profiling::note("jsts_ancestry=empty".to_owned());
++        }
++        return Vec::new();
++    }
++    if brokk_bifrost_core::profiling::enabled() {
++        brokk_bifrost_core::profiling::note("jsts_ancestry=index".to_owned());
++    }
+     let Some(index) = host.usage_index(None) else {
+         return Vec::new();
+     };
+@@ -297,6 +339,6 @@ pub fn compute_direct_ancestors(host: &dyn JsTsSource, code_unit: &CodeUnit) ->
+         host.language(),
+         host.alias_resolver(),
+         code_unit,
+-        &host.raw_supertypes_of(code_unit),
++        &raw,
+     )
+ }
+diff --git a/bifrost-js-ts/src/syntax.rs b/bifrost-js-ts/src/syntax.rs
+index 7f5cd45ee8e9f53e2d46b2c705aa4fc88e9ee72f..8a5534f2f32a5eb25116f4fcdfb955a313ba8d41 100644
+--- a/bifrost-js-ts/src/syntax.rs
++++ b/bifrost-js-ts/src/syntax.rs
+@@ -84,7 +84,9 @@ pub struct JsTsImportBinder {
+     /// declaration rather than only the compatibility projection.
+     provenance_bindings: HashMap<String, Vec<JsTsImportBinding>>,
+     truncated_names: HashSet<String>,
+-    lexical_bindings: Option<JsTsLexicalBindingIndex>,
++    // Receivers clone the binder for each reference. Keep one immutable
++    // index for the tree instead of copying every binding and assignment.
++    lexical_bindings: Option<std::sync::Arc<JsTsLexicalBindingIndex>>,
+ }
+
+ impl JsTsImportBinder {
+@@ -258,7 +260,7 @@ impl JsTsImportBinder {
+                 }
+             }
+         }
+-        self.lexical_bindings = Some(lexical_bindings);
++        self.lexical_bindings = Some(std::sync::Arc::new(lexical_bindings));
+         self
+     }
+     /// This binder's own lexical binding index, when it was built with one.
+@@ -267,12 +269,12 @@ impl JsTsImportBinder {
+     /// a caller that holds a binder holds the index too and need not walk the
+     /// file again to rebuild it.
+     pub fn lexical_bindings(&self) -> Option<&JsTsLexicalBindingIndex> {
+-        self.lexical_bindings.as_ref()
++        self.lexical_bindings.as_deref()
+     }
+
+     fn empty_with_lexical_bindings(lexical_bindings: JsTsLexicalBindingIndex) -> Self {
+         Self {
+-            lexical_bindings: Some(lexical_bindings),
++            lexical_bindings: Some(std::sync::Arc::new(lexical_bindings)),
+             ..Self::empty()
+         }
+     }
+@@ -446,7 +448,7 @@ impl JsTsImportBinder {
+     /// represented explicitly so consumers cannot accidentally turn a
+     /// compatibility projection into exact identity proof.
+     pub fn binding_at(&self, local_name: &str, byte: usize) -> JsTsImportBindingResolution<'_> {
+-        let Some(lexical_bindings) = self.lexical_bindings.as_ref() else {
++        let Some(lexical_bindings) = self.lexical_bindings.as_deref() else {
+             return JsTsImportBindingResolution::Incomplete;
+         };
+         self.binding_at_with_lexical_bindings(local_name, byte, lexical_bindings)

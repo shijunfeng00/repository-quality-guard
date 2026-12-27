@@ -76,7 +76,9 @@ impl IncomingEvidence for Incoming<'_> {
             };
         }
         if context.committed_tree.is_none() { return solve() }
-        let (result, ledger) = capture_query_reads(analyzer, solve);
+        let (result, ledger) = capture_query_reads(analyzer, || {
+            brokk_bifrost_js_ts_analysis::analyzer::usages::get_definition::js_ts::with_recursive_projection(true, solve)
+        });
         // Only the empty self-edge projection is stored. Omission diagnostics
         // remain visible; this never converts an open inventory into a closed one.
         if !result.cancelled && !result.truncated && ledger.budget_dependences() == 0

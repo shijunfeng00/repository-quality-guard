@@ -761,7 +761,7 @@ fn execute(
         && crate::plain_source_session(project.root())?
         && source_snapshot.coverage.listing_complete
     {
-        let mut context = crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, coverage.digest);
+        let mut context = crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, &coverage);
         context.opaque = opaque;
         Some(context)
     } else {

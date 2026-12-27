@@ -3469,7 +3469,7 @@ def _execute_query(parsed: argparse.Namespace) -> int:
             snapshot = _source_snapshot(repo)
             from runtime.src.evidence_statistics import graph_statistics
 
-            graph, _, _ = load_graph(snapshot, ROOT, None)
+            graph, _, _ = load_graph(snapshot, ROOT, None, statistics_only=True)
             parts.append(graph_statistics(graph, machine=parsed.json))
         if parsed.symbol is not None or parsed.file is not None:
             evidence, return_code = _render_native_evidence(parsed, repo)

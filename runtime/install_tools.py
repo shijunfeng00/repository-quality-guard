@@ -9,10 +9,8 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-import tarfile
 import tempfile
 import time
-from urllib.request import urlopen
 
 _NODE_VERSION = "22.24.0"
 _UV_VERSION = "0.12.5"
@@ -86,6 +84,8 @@ def _download(tool: str, url: str, destination: Path, *, offline: bool = False) 
     if not sys.platform.startswith("linux") or platform.machine() not in _LINUX_ASSETS:
         raise RuntimeError(f"当前平台缺少 {tool}，没有 RQG 托管下载项")
     print(f"[RQG] 正在补齐 {tool}", file=sys.stderr, flush=True)
+    from urllib.request import urlopen
+
     for attempt in range(2):
         digest = hashlib.sha256()
         try:
@@ -115,6 +115,8 @@ def _unpack_tool(
 
     Publish the verified directory into the shared cache in one rename.
     """
+    import tarfile
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         directory = Path(staging)

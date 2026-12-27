@@ -1,15 +1,11 @@
 """Standard-library front door for installed and source RQG commands."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
-import shlex
-import sysconfig
 import sys
-import tempfile
 
 SKILL = Path(".agents/skills/repository-quality-guard")
 FLOW = """找复用 → 追影响 → 运行测试 → 审计 → 复核
@@ -89,6 +85,11 @@ def install(root):
     Returns:
         无返回值。安装命令并记录绑定。
     """
+    import hashlib
+    import shlex
+    import sysconfig
+    import tempfile
+
     isolated = sys.prefix != sys.base_prefix
     folder = (
         Path(sys.executable).parent

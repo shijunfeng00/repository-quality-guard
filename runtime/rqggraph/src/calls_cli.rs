@@ -353,6 +353,78 @@ fn sort_projection_rows(
     });
 }
 
+/// Fold per-target evidence into the public batch counters and termination.
+/// A partial target never upgrades to complete when another target succeeds.
+#[derive(Default)]
+struct CallSummary {
+    complete_results: usize,
+    partial_results: usize,
+    truncated_results: usize,
+    cancelled_results: usize,
+    scanned_files: usize,
+    scanned_source_bytes: usize,
+    examined_candidates: usize,
+    caller_inventory_complete: usize,
+    caller_inventory_incomplete: usize,
+    caller_inventory_unknown: usize,
+    partial_reasons: std::collections::BTreeSet<String>,
+}
+
+impl CallSummary {
+    fn record(&mut self, result: &CallRelationResult, inventory: &str, termination: QueryTermination) {
+        match inventory {
+            "complete" => self.caller_inventory_complete += 1,
+            "incomplete" => self.caller_inventory_incomplete += 1,
+            "unknown" => self.caller_inventory_unknown += 1,
+            _ => {}
+        }
+        if result.cancelled {
+            self.cancelled_results += 1;
+        }
+        if result.truncated {
+            self.truncated_results += 1;
+        }
+        match termination {
+            QueryTermination::Complete => self.complete_results += 1,
+            QueryTermination::Cancelled => self.partial_results += 1,
+            QueryTermination::Partial(reason)
+            | QueryTermination::BudgetExhausted(reason)
+            | QueryTermination::Failed(reason) => {
+                self.partial_results += 1;
+                self.partial_reasons.insert(reason);
+            }
+        }
+        self.scanned_files += result.work.scanned_files;
+        self.scanned_source_bytes += result.work.scanned_source_bytes;
+        self.examined_candidates += result.work.examined_candidates;
+    }
+
+    fn termination(
+        &self,
+        targets: usize,
+        native_failure: Option<QueryTermination>,
+        provider_panicked: bool,
+    ) -> QueryTermination {
+        if let Some(failure) = native_failure {
+            failure
+        } else if provider_panicked {
+            QueryTermination::Failed("native_call_provider_panicked".to_owned())
+        } else if self.complete_results == targets && self.partial_results == 0 {
+            QueryTermination::Complete
+        } else if self.cancelled_results > 0 {
+            QueryTermination::Cancelled
+        } else if self.truncated_results > 0 {
+            QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
+        } else {
+            let reason = match (self.partial_reasons.len(), self.partial_reasons.first()) {
+                (1, Some(reason)) => reason.clone(),
+                _ => "call_relation_or_workspace_coverage_incomplete".to_owned(),
+            };
+            QueryTermination::Partial(reason)
+        }
+    }
+}
+
 fn execute(
     arguments: Arguments, batch: Option<Vec<Selector>>, mut partitions: Option<Value>,
 ) -> Result<Value, Box<dyn Error>> {
@@ -429,19 +501,9 @@ fn execute(
         let mut call_rows = Vec::new();
         let mut external_terminal_rows = Vec::new();
         let mut diagnostic_rows = Vec::new();
-        let mut complete_results = 0usize;
-        let mut partial_results = 0usize;
-        let mut truncated_results = 0usize;
-        let mut cancelled_results = 0usize;
+        let mut summary = CallSummary::default();
         let mut proven_sites = 0usize;
         let mut unproven_sites = 0usize;
-        let mut scanned_files = 0usize;
-        let mut scanned_source_bytes = 0usize;
-        let mut examined_candidates = 0usize;
-        let mut caller_inventory_complete = 0usize;
-        let mut caller_inventory_incomplete = 0usize;
-        let mut caller_inventory_unknown = 0usize;
-        let mut partial_reasons = std::collections::BTreeSet::new();
 
         let entry_cancellation = CancellationToken::default();
         let entries = EntryEvidence::new(&workspace, &source_snapshot, &entry_cancellation);
@@ -470,18 +532,6 @@ fn execute(
             let target_record = crate::declaration_record(target, analyzer);
             target_rows.push(target_record);
             let inventory = inventory_label(result, arguments.direction);
-            match inventory {
-                "complete" => caller_inventory_complete += 1,
-                "incomplete" => caller_inventory_incomplete += 1,
-                "unknown" => caller_inventory_unknown += 1,
-                _ => {}
-            }
-            if result.cancelled {
-                cancelled_results += 1;
-            }
-            if result.truncated {
-                truncated_results += 1;
-            }
             let termination = query_termination(
                 result,
                 arguments.direction,
@@ -517,21 +567,7 @@ fn execute(
                 "truncated": result.truncated,
                 "cancelled": result.cancelled,
             }));
-            match termination {
-                QueryTermination::Complete => complete_results += 1,
-                QueryTermination::BudgetExhausted(reason) => {
-                    partial_results += 1;
-                    partial_reasons.insert(reason);
-                }
-                QueryTermination::Cancelled => partial_results += 1,
-                QueryTermination::Partial(reason) | QueryTermination::Failed(reason) => {
-                    partial_results += 1;
-                    partial_reasons.insert(reason);
-                }
-            }
-            scanned_files += result.work.scanned_files;
-            scanned_source_bytes += result.work.scanned_source_bytes;
-            examined_candidates += result.work.examined_candidates;
+            summary.record(result, inventory, termination);
             for (site, binding) in result.sites.iter().zip(&binding_evidence) {
                 match site.proof {
                     UsageProof::Proven => proven_sites += 1,
@@ -607,28 +643,11 @@ fn execute(
         #[cfg(not(feature = "flow"))]
         let native_failure: Option<QueryTermination> = None;
         let provider_panics = crate::provider_panic_diagnostics();
-        let all_complete = complete_results == results.len() && partial_results == 0;
-        let query_termination = if let Some(failure) = native_failure {
-            failure
-        } else if !provider_panics.is_empty() {
-            QueryTermination::Failed("native_call_provider_panicked".to_owned())
-        } else if all_complete {
-            QueryTermination::Complete
-        } else if cancelled_results > 0 {
-            QueryTermination::Cancelled
-        } else if truncated_results > 0 {
-            QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
-        } else {
-            let reason = if partial_reasons.len() == 1 {
-                partial_reasons
-                    .into_iter()
-                    .next()
-                    .expect("one partial reason was counted")
-            } else {
-                "call_relation_or_workspace_coverage_incomplete".to_owned()
-            };
-            QueryTermination::Partial(reason)
-        };
+        let query_termination = summary.termination(
+            results.len(),
+            native_failure,
+            !provider_panics.is_empty(),
+        );
         let status = match &query_termination {
             QueryTermination::Complete => "complete",
             QueryTermination::BudgetExhausted(_) => "partial",
@@ -697,19 +716,19 @@ fn execute(
             "query": {
                 "completion": status,
                 "targets_queried": results.len(),
-                "targets_complete": complete_results,
-                "targets_partial": partial_results,
-                "targets_truncated": truncated_results,
-                "targets_cancelled": cancelled_results,
+                "targets_complete": summary.complete_results,
+                "targets_partial": summary.partial_results,
+                "targets_truncated": summary.truncated_results,
+                "targets_cancelled": summary.cancelled_results,
                 "caller_inventory": {
-                    "complete": caller_inventory_complete,
-                    "incomplete": caller_inventory_incomplete,
-                    "unknown": caller_inventory_unknown,
+                    "complete": summary.caller_inventory_complete,
+                    "incomplete": summary.caller_inventory_incomplete,
+                    "unknown": summary.caller_inventory_unknown,
                     "not_applicable": arguments.direction == Direction::Outgoing,
                 },
-                "scanned_files": scanned_files,
-                "scanned_source_bytes": scanned_source_bytes,
-                "examined_candidates": examined_candidates,
+                "scanned_files": summary.scanned_files,
+                "scanned_source_bytes": summary.scanned_source_bytes,
+                "examined_candidates": summary.examined_candidates,
             },
             "workspace_calls": {
                 "call_sites": call_rows.len(),

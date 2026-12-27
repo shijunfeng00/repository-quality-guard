@@ -303,13 +303,120 @@ fn verify_current(
 
 pub(super) fn clear_replay() {
     REPLAY.set(None);
+    WORKSPACE_COVERAGE.set(None);
 }
 
+#[derive(Clone)]
 pub(super) struct WorkspaceCoverage {
     rows: Vec<(std::path::PathBuf, &'static str)>,
     pub(super) digest: StableDigest,
     pub(super) unsupported: usize,
     pub(super) partial: bool,
+}
+
+struct CachedWorkspaceCoverage {
+    workspace: Weak<WorkspaceAnalyzer>,
+    snapshot: Weak<SourceSnapshot>,
+    analyzed_content: WorkspaceContentIdentity,
+    files: BTreeSet<ProjectFile>,
+    coverage: WorkspaceCoverage,
+}
+
+thread_local! {
+    static WORKSPACE_COVERAGE: RefCell<Option<CachedWorkspaceCoverage>> = const { RefCell::new(None) };
+}
+
+pub(super) fn session_workspace_coverage(
+    workspace: &Arc<WorkspaceAnalyzer>,
+    adapter: &FactsAdapter<'_>,
+    snapshot: &Arc<SourceSnapshot>,
+    files: &BTreeSet<ProjectFile>,
+    has_omissions: bool,
+) -> Result<WorkspaceCoverage, serde_json::Error> {
+    let analyzer = workspace.analyzer();
+    let can_reuse = || {
+        !brokk_bifrost_analysis::analyzer::i_analyzer::read_attribution_records_reads(|| {
+            analyzer.read_ledger_attached()
+        })
+            && crate::SESSION_ACTIVE.with(std::cell::Cell::get)
+            && crate::SESSION_VERIFIED_SNAPSHOT.with(|verified| {
+                verified.borrow().as_ref().is_some_and(|verified| Arc::ptr_eq(verified, snapshot))
+            })
+            && crate::SESSION_WORKSPACE.with(|active| {
+                active.borrow().as_ref().is_some_and(|(_, python_only, _, packs, active, _)| {
+                    !*python_only && packs.is_none() && Arc::ptr_eq(active, workspace)
+                })
+            })
+            && !has_omissions
+            && snapshot.coverage.listing_complete
+            && snapshot.coverage.scope == rqg_graph::provenance::CoverageScope::WholeWorkspace
+            && snapshot.coverage.listed_files == files.len()
+            && snapshot.files.len() == files.len()
+            && snapshot.coverage.omitted_files == 0
+            && snapshot.coverage.omissions.is_empty()
+            && analyzer.project().analysis_generation() == snapshot.analysis_generation
+            && analyzer.project().overlay_content().is_none()
+            && analyzer.active_query_cancellation().is_none()
+            && analyzer.active_query_semantic_model_overlay().is_none()
+            && analyzer.active_query_semantic_model_snapshot().is_none()
+            && analyzer.active_semantic_model_snapshot().is_none()
+            && analyzer.current_query_read_completion().is_ok()
+            && crate::provider_panic_diagnostics().is_empty()
+    };
+    if !can_reuse() {
+        return workspace_coverage(analyzer, adapter, files);
+    }
+    let Some(analyzed_content) = analyzer.workspace_content_identity() else {
+        return workspace_coverage(analyzer, adapter, files);
+    };
+    let cached = WORKSPACE_COVERAGE.with_borrow(|cached| {
+        cached.as_ref().filter(|cached| {
+            std::ptr::eq(cached.workspace.as_ptr(), Arc::as_ptr(workspace))
+                && std::ptr::eq(cached.snapshot.as_ptr(), Arc::as_ptr(snapshot))
+                && cached.analyzed_content == analyzed_content
+                && cached.files == *files
+        }).map(|cached| cached.coverage.clone())
+    });
+    if let Some(coverage) = cached {
+        return Ok(coverage);
+    }
+
+    let scope = AnalyzerQueryScope::capturing_read_incompleteness(analyzer);
+    let coverage = workspace_coverage(analyzer, adapter, files)?;
+    let complete = scope.captured_read_incompleteness().is_empty();
+    drop(scope);
+    // An unanalyzed source might be admitted by later native work. Cache
+    // only fully analyzed source rows and intrinsic non-source entries.
+    let stable_rows = files.iter().zip(&coverage.rows).all(|(file, (_, status))| match *status {
+        "complete" => true,
+        "unsupported" => language_for_file(file) == Language::None,
+        _ => false,
+    });
+    let listed_paths = || {
+        use brokk_bifrost_core::path_utils::workspace_relative_slash_path;
+
+        let paths = files.iter().map(|file| workspace_relative_slash_path(file.rel_path()))
+            .collect::<BTreeSet<_>>();
+        paths.len() == files.len()
+            && snapshot.files.iter().all(|source| {
+                source.origin == "disk" && paths.contains(source.path.as_str())
+            })
+    };
+    if complete
+        && stable_rows
+        && listed_paths()
+        && can_reuse()
+        && analyzer.workspace_content_identity() == Some(analyzed_content)
+    {
+        WORKSPACE_COVERAGE.set(Some(CachedWorkspaceCoverage {
+            workspace: Arc::downgrade(workspace),
+            snapshot: Arc::downgrade(snapshot),
+            analyzed_content,
+            files: files.clone(),
+            coverage: coverage.clone(),
+        }));
+    }
+    Ok(coverage)
 }
 
 pub(super) fn workspace_coverage(
@@ -344,7 +451,7 @@ pub(super) fn workspace_coverage(
 
 pub(super) fn query(
     root: &Path,
-    snapshot: &SourceSnapshot,
+    snapshot: &Arc<SourceSnapshot>,
     selector: &[Value],
     scope: &str,
     prior: Option<Value>,
@@ -360,11 +467,13 @@ pub(super) fn query(
     }
     let project = Arc::new(FilesystemProject::new(root.to_path_buf())?);
     let config = AnalyzerConfig::default();
-    let files = project.all_files_with_omissions()?.0;
+    let (files, omissions) = project.all_files_with_omissions()?;
     let workspace = crate::open_workspace_with_progress(project, config)?;
     let analyzer = workspace.analyzer();
     let adapter = FactsAdapter::new(analyzer);
-    let coverage = workspace_coverage(analyzer, &adapter, &files)?;
+    let coverage = session_workspace_coverage(
+        &workspace, &adapter, snapshot, &files, !omissions.is_empty(),
+    )?;
     let selector = json!(selector);
     let context = Context::new(root, snapshot, &workspace, &coverage);
     let reusable = prior.and_then(|value| context.replay(selector.clone(), scope, value));

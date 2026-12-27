@@ -403,7 +403,9 @@ fn execute(
         results
     };
 
-    let coverage = crate::interactive_reads::workspace_coverage(analyzer, &adapter, &files)?;
+    let coverage = crate::interactive_reads::session_workspace_coverage(
+        &workspace, &adapter, &source_snapshot, &files, !omissions.is_empty(),
+    )?;
     let unsupported_files = coverage.unsupported;
     let workspace_has_gaps = !omissions.is_empty() || unsupported_files > 0 || coverage.partial;
     let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],

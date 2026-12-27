@@ -28305,3 +28305,344 @@ index e648f17596f1ddd773dc81cfafafbf0cfc849474..64831b1115fe597f9ccc80d00163b4c8
          LookupKind::DeclarationFacts => Some(match replayed_declaration(analyzer, question) {
              Some(declaration) => analyzer
                  .workspace_fact_indexes()
+diff --git a/bifrost-analysis/src/analyzer/i_analyzer.rs b/bifrost-analysis/src/analyzer/i_analyzer.rs
+index 3988f5c95243e801ba41288812886b9a25c3d83b..2f6614ad93c488dd3cfc6e5b33ae809078dc96b7 100644
+--- a/bifrost-analysis/src/analyzer/i_analyzer.rs
++++ b/bifrost-analysis/src/analyzer/i_analyzer.rs
+@@ -1329,6 +1329,7 @@ pub struct AnalyzerSnapshotCaches {
+     #[doc(hidden)]
+     pub usage_graphs:
+         Arc<crate::analyzer::usages::workspace_graph_cache::SnapshotWorkspaceUsageGraphCache>,
++    pub(crate) direct_usage_imports: crate::analyzer::usages::candidates::DirectUsageImportCache,
+     java_usage_evidence:
+         Arc<crate::analyzer::usages::java_usage_evidence_cache::SnapshotJavaUsageEvidenceCache>,
+     semantic_models: crate::analyzer::semantic_model::SemanticModelRuntimeCache,
+@@ -1360,6 +1361,7 @@ impl AnalyzerSnapshotCaches {
+             usage_graphs: Arc::new(crate::analyzer::usages::workspace_graph_cache::SnapshotWorkspaceUsageGraphCache::new(
+                 budget,
+             )),
++            direct_usage_imports: budget.region("analysis.direct_usage_imports", None),
+             java_usage_evidence: Arc::new(
+                 crate::analyzer::usages::java_usage_evidence_cache::SnapshotJavaUsageEvidenceCache::new(
+                     budget,
+@@ -1387,6 +1389,7 @@ impl AnalyzerSnapshotCaches {
+             derivations: Arc::clone(&self.derivations),
+             derived_layers: Arc::clone(&self.derived_layers),
+             usage_graphs: Arc::clone(&self.usage_graphs),
++            direct_usage_imports: self.retention_budget.region("analysis.direct_usage_imports", None),
+             java_usage_evidence: Arc::clone(&self.java_usage_evidence),
+             semantic_models: crate::analyzer::semantic_model::SemanticModelRuntimeCache::new(
+                 &self.retention_budget,
+diff --git a/bifrost-analysis/src/analyzer/usages/candidates.rs b/bifrost-analysis/src/analyzer/usages/candidates.rs
+index 0575ad67b24c18ab0ea62dcca66ab25265567e92..c0e1fa38465a85b11ea7acd5c0f42cfcafd238e2 100644
+--- a/bifrost-analysis/src/analyzer/usages/candidates.rs
++++ b/bifrost-analysis/src/analyzer/usages/candidates.rs
+@@ -15,6 +15,7 @@ use crate::analyzer::{
+ use crate::cancellation::CancellationToken;
+ use crate::hash::{HashMap, HashSet, set_with_capacity};
+ use brokk_bifrost_core::analyzer::query_token::QueryToken;
++use brokk_bifrost_core::retention_budget::{BudgetRegion, RetainedBytes};
+ use rayon::prelude::*;
+ use std::collections::{BTreeSet, VecDeque};
+ use std::path::PathBuf;
+@@ -242,40 +243,44 @@ fn find_import_graph_candidates(
+         // that actually share this one avoids paying for every other
+         // language's files on every candidate query (issue #1738's shape,
+         // same as `CodeUnitIndex::analyzed_files_for_language`'s default).
+-        let target_ecosystem = UsageEcosystem::of(target_language);
+-        let ecosystem_files: Vec<ProjectFile> = analyzer
+-            .languages()
+-            .into_iter()
+-            .filter(|&language| UsageEcosystem::of(language) == target_ecosystem)
+-            .flat_map(|language| analyzer.analyzed_files_for_language(language))
+-            .collect();
+-        let importer_files = usage_ecosystem_files(ecosystem_files, target_language);
+-        if let Some(cancellation) = cancellation {
+-            let importers = if target_language == Language::Ruby {
+-                find_transitive_importers_with_cancellation(
+-                    importer_files,
+-                    import_provider,
+-                    token,
+-                    &candidates,
+-                    cancellation,
++        let resolved = cancellation
++            .filter(|_| target_language != Language::Ruby)
++            .and_then(|cancellation| {
++                exact_direct_importers(
++                    analyzer, target, token, &source_files, cancellation,
+                 )
+-            } else {
+-                find_direct_importers_with_cancellation(
+-                    importer_files,
+-                    import_provider,
+-                    token,
+-                    &source_files,
+-                    cancellation,
+-                )
+-            };
++            });
++        if let Some(importers) = resolved {
+             candidates.extend(importers);
+         } else {
+-            let snapshot: Vec<ProjectFile> = candidates.iter().cloned().collect();
+-            for source_file in snapshot {
+-                if is_cancelled(cancellation) {
+-                    return candidates;
++            let importer_files = ecosystem_analyzed_files(analyzer, target_language);
++            if let Some(cancellation) = cancellation {
++                let importers = if target_language == Language::Ruby {
++                    find_transitive_importers_with_cancellation(
++                        importer_files,
++                        import_provider,
++                        token,
++                        &candidates,
++                        cancellation,
++                    )
++                } else {
++                    find_direct_importers_with_cancellation(
++                        importer_files,
++                        import_provider,
++                        token,
++                        &source_files,
++                        cancellation,
++                    )
++                };
++                candidates.extend(importers);
++            } else {
++                let snapshot: Vec<ProjectFile> = candidates.iter().cloned().collect();
++                for source_file in snapshot {
++                    if is_cancelled(cancellation) {
++                        return candidates;
++                    }
++                    candidates.extend(import_provider.referencing_files_of(&source_file));
+                 }
+-                candidates.extend(import_provider.referencing_files_of(&source_file));
+             }
+         }
+     }
+@@ -362,6 +367,122 @@ fn cpp_related_callable_source_files(
+     related
+ }
+
++fn ecosystem_analyzed_files(analyzer: &dyn IAnalyzer, target_language: Language) -> Vec<ProjectFile> {
++    let ecosystem = UsageEcosystem::of(target_language);
++    let files = analyzer
++        .languages()
++        .into_iter()
++        .filter(|&language| UsageEcosystem::of(language) == ecosystem)
++        .flat_map(|language| analyzer.analyzed_files_for_language(language));
++    usage_ecosystem_files(files, target_language)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Hash)]
++pub(crate) struct DirectUsageImportKey {
++    ecosystem: UsageEcosystem,
++    generation: u64,
++    models: crate::analyzer::semantic::ids::StableDigest,
++}
++
++impl RetainedBytes for DirectUsageImportKey {
++    fn retained_bytes(&self) -> usize {
++        std::mem::size_of::<Self>()
++    }
++}
++
++pub(crate) type DirectUsageImportCache = BudgetRegion<DirectUsageImportKey, DirectUsageImportIndex>;
++
++pub(crate) struct DirectUsageImportIndex(HashMap<ProjectFile, HashSet<ProjectFile>>);
++
++impl RetainedBytes for DirectUsageImportIndex {
++    fn retained_bytes(&self) -> usize {
++        let entries = self.0.iter().map(|(target, importers)| {
++            retained_file_paths(target)
++                + crate::hash::set_slot_bytes(importers)
++                + importers.iter().map(retained_file_paths).sum::<usize>()
++        });
++        std::mem::size_of::<Self>() + crate::hash::map_slot_bytes(&self.0) + entries.sum::<usize>()
++    }
++}
++
++fn retained_file_paths(file: &ProjectFile) -> usize {
++    file.retained_bytes().saturating_sub(std::mem::size_of::<ProjectFile>())
++}
++
++impl DirectUsageImportIndex {
++    fn importers_of(&self, seeds: &BTreeSet<ProjectFile>) -> HashSet<ProjectFile> {
++        seeds.iter()
++            .filter_map(|seed| self.0.get(seed))
++            .flatten()
++            .filter(|source| !seeds.contains(*source))
++            .cloned()
++            .collect()
++    }
++}
++
++fn exact_direct_importers(
++    analyzer: &dyn IAnalyzer,
++    target: &CodeUnit,
++    token: QueryToken<'_>,
++    seeds: &BTreeSet<ProjectFile>,
++    cancellation: &CancellationToken,
++) -> Option<HashSet<ProjectFile>> {
++    use crate::analyzer::i_analyzer::{current_model_set_read_digest, read_attribution_records_reads};
++
++    // The existing walk is the read-attributed path. This memo is scoped to the
++    // live analyzer and has no receipt to replay into another ledger.
++    if cancellation.is_cancelled()
++        || analyzer.read_ledger_attached()
++        || read_attribution_records_reads(|| false)
++        || !analyzer
++            .import_analysis_provider_for_file(target.source())?
++            .has_exact_usage_import_targets()
++    {
++        return None;
++    }
++    let language = language_for_target(target);
++    let key = DirectUsageImportKey {
++        ecosystem: UsageEcosystem::of(language),
++        generation: analyzer.project().analysis_generation(),
++        models: current_model_set_read_digest(analyzer)?,
++    };
++    let cache = &analyzer.snapshot_caches()?.direct_usage_imports;
++    if let Some(index) = cache.get(&key) {
++        return Some(index.importers_of(seeds));
++    }
++
++    let scope = AnalyzerQueryScope::for_advisory_read(analyzer);
++    let files = ecosystem_analyzed_files(analyzer, language);
++    let context = brokk_bifrost_core::analyzer::carried_context::CarriedContext::current();
++    let rows: Option<Vec<_>> = files
++        .par_iter()
++        .map(|file| {
++            context.run(|| {
++                if cancellation.is_cancelled() {
++                    return None;
++                }
++                let provider = analyzer.import_analysis_provider_for_file(file)?;
++                let targets = provider.exact_usage_import_targets(token, file)?;
++                Some((file, targets))
++            })
++        })
++        .collect();
++    let mut index: HashMap<ProjectFile, HashSet<ProjectFile>> = HashMap::default();
++    for (file, targets) in rows? {
++        for target in targets {
++            index.entry(target).or_default().insert(file.clone());
++        }
++    }
++    if cancellation.is_cancelled()
++        || scope.read_completion().is_err()
++        || analyzer.project().analysis_generation() != key.generation
++        || current_model_set_read_digest(analyzer) != Some(key.models)
++    {
++        return None;
++    }
++    Some(cache.insert(key, DirectUsageImportIndex(index)).importers_of(seeds))
++}
++
+ fn find_direct_importers_with_cancellation(
+     files: impl IntoIterator<Item = ProjectFile>,
+     import_provider: &dyn ImportAnalysisProvider,
+diff --git a/bifrost-core/src/analyzer/capabilities.rs b/bifrost-core/src/analyzer/capabilities.rs
+index 7d28c7f6615c6c486e1f116841925cf22131536d..e145aae79f808a3be5c8e50ddd72d797123043eb 100644
+--- a/bifrost-core/src/analyzer/capabilities.rs
++++ b/bifrost-core/src/analyzer/capabilities.rs
+@@ -477,6 +477,24 @@ pub trait ImportAnalysisProvider: Send + Sync {
+     ) {
+     }
+
++    /// Whether this provider can enumerate the exact direct-usage import
++    /// targets of an analyzed source file independently of any usage target.
++    fn has_exact_usage_import_targets(&self) -> bool {
++        false
++    }
++
++    /// The exact set for the generic direct-usage walk, including its
++    /// imported-declaration source fallback. Implement only when candidate
++    /// membership for an arbitrary seed set is exactly set intersection.
++    /// An empty set is a complete answer; None uses the existing walker.
++    fn exact_usage_import_targets(
++        &self,
++        _token: QueryToken<'_>,
++        _file: &ProjectFile,
++    ) -> Option<HashSet<ProjectFile>> {
++        None
++    }
++
+     /// The three-valued form of [`Self::could_import_file`], which lets a
+     /// provider that has a completeness proof retire the caller's backstop.
+     ///
+diff --git a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
+index ec6d24e1e0d47e3e9042ac176b9c108aec17bc17..df6581eeccfdfec764f7d73e643b4cbe488442cd 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/javascript/mod.rs
+@@ -434,6 +434,18 @@ impl JavascriptAnalyzer {
+     }
+ }
+ impl ImportAnalysisProvider for JavascriptAnalyzer {
++    fn has_exact_usage_import_targets(&self) -> bool {
++        true
++    }
++
++    fn exact_usage_import_targets(
++        &self,
++        token: QueryToken<'_>,
++        file: &ProjectFile,
++    ) -> Option<HashSet<ProjectFile>> {
++        Some(providers::exact_usage_import_targets(self, token, file))
++    }
++
+     fn file_dependency_facts_for_files(
+         &self,
+         files: &[ProjectFile],
+diff --git a/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs b/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs
+index a69b069ef4ea3775ba3456bbe0a2b40f86e2c15a..706e18856e6721f1c45716c31d2fb9fdb256975f 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/js_ts/providers.rs
+@@ -255,6 +255,23 @@ pub(crate) fn could_import_file(
+     resolved_import_target_files(host, token, source_file).contains(target)
+ }
+
++pub(crate) fn exact_usage_import_targets(
++    host: &dyn JsTsMemoSource,
++    token: QueryToken<'_>,
++    file: &ProjectFile,
++) -> HashSet<ProjectFile> {
++    // The default three-valued adapter translates a path miss to Unknown,
++    // so admission uses the union of the positive paths and the fallback
++    // declaration sources for every possible seed set.
++    let mut targets = (*resolved_import_target_files(host, token, file)).clone();
++    targets.extend(
++        imported_code_units_of(host, token, file)
++            .iter()
++            .map(|unit| unit.source().clone()),
++    );
++    targets
++}
++
+ /// The file-path resolution targets of `file`'s own imports (module specifier -> file), cached per
+ /// file. Without this, `could_import_file` re-ran the resolution for every (candidate, target) pair
+ /// the shared usages candidate walker checks -- unbounded per-call cost on a large workspace, never
+diff --git a/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs b/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
+index 5eb2af4a64d24834b4b2b40df63f8657ad8dd319..226edf20d36c37078464af318697ec0f90fc3dbc 100644
+--- a/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
++++ b/bifrost-js-ts-analysis/src/analyzer/typescript/mod.rs
+@@ -453,6 +453,18 @@ impl TypescriptAnalyzer {
+ }
+
+ impl ImportAnalysisProvider for TypescriptAnalyzer {
++    fn has_exact_usage_import_targets(&self) -> bool {
++        true
++    }
++
++    fn exact_usage_import_targets(
++        &self,
++        token: QueryToken<'_>,
++        file: &ProjectFile,
++    ) -> Option<HashSet<ProjectFile>> {
++        Some(providers::exact_usage_import_targets(self, token, file))
++    }
++
+     fn file_dependency_facts_for_files(
+         &self,
+         files: &[ProjectFile],

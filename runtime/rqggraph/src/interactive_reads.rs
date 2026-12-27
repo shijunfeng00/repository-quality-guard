@@ -153,6 +153,25 @@ struct Receipt {
     document: Value,
 }
 
+// The session host only transports these keys. Keep them opaque until
+// native verification, while accepting existing structured receipts.
+impl Receipt {
+    fn encode(self, opaque: bool) -> Option<Value> {
+        if opaque {
+            serde_json::to_string(&self).ok().map(Value::String)
+        } else {
+            serde_json::to_value(self).ok()
+        }
+    }
+
+    fn decode(value: Value) -> Option<Self> {
+        match value {
+            Value::String(raw) => serde_json::from_str(&raw).ok(),
+            other => serde_json::from_value(other).ok(),
+        }
+    }
+}
+
 fn source_record(snapshot: &SourceSnapshot) -> Value {
     json!({"sha256":snapshot.sha256, "root_kind":snapshot.root_kind,
         "git_head":snapshot.git_head, "git_tree":snapshot.git_tree,
@@ -237,9 +256,10 @@ fn verify_current(
     mut reads: Vec<ReadKey>,
     changed: Option<&ChangedFacts>,
     memo: &mut LookupMemo,
+    budget: std::time::Duration,
 ) -> bool {
     let start = std::time::Instant::now();
-    let deadline = CancellationToken::default().with_timeout(std::time::Duration::from_secs(2));
+    let deadline = CancellationToken::default().with_timeout(budget);
     let _scope = AnalyzerQueryScope::with_cancellation(workspace.analyzer(), &deadline);
     let unknown = ChangedFacts::without_base();
     // Check cheap structural inputs before replaying expensive workspace lookups.
@@ -283,11 +303,17 @@ pub(super) fn clear_replay() {
     REPLAY.set(None);
 }
 
+pub(super) struct WorkspaceCoverage {
+    pub(super) digest: StableDigest,
+    pub(super) unsupported: usize,
+    pub(super) partial: bool,
+}
+
 pub(super) fn workspace_coverage(
     analyzer: &dyn brokk_bifrost_analysis::analyzer::i_analyzer::IAnalyzer,
     adapter: &FactsAdapter<'_>,
     files: &std::collections::BTreeSet<brokk_bifrost_core::analyzer::ProjectFile>,
-) -> Result<StableDigest, serde_json::Error> {
+) -> Result<WorkspaceCoverage, serde_json::Error> {
     let _profile = brokk_bifrost_core::profiling::scope("rqg.read_receipt.coverage");
     // Match the public declaration coverage: only an analyzed file has a
     // parse status. Asking for an unsupported file's state may hydrate its
@@ -305,7 +331,11 @@ pub(super) fn workspace_coverage(
             (file.rel_path(), status)
         })
         .collect();
-    Ok(StableDigest::sha256(serde_json::to_vec(&coverage)?))
+    Ok(WorkspaceCoverage {
+        digest: StableDigest::sha256(serde_json::to_vec(&coverage)?),
+        unsupported: files.len() - analyzed.len(),
+        partial: coverage.iter().any(|(_, status)| *status == "partial"),
+    })
 }
 
 pub(super) fn query(
@@ -332,7 +362,7 @@ pub(super) fn query(
     let adapter = FactsAdapter::new(analyzer);
     let coverage = workspace_coverage(analyzer, &adapter, &files)?;
     let selector = json!(selector);
-    let context = Context::new(root, snapshot, &workspace, coverage);
+    let context = Context::new(root, snapshot, &workspace, coverage.digest);
     let reusable = prior.and_then(|value| context.replay(selector.clone(), scope, value));
     if let Some(document) = reusable {
         return Ok(document);
@@ -495,6 +525,15 @@ fn js_ts_source_listing(workspace: &WorkspaceAnalyzer, snapshot: &SourceSnapshot
     Some(())
 }
 
+// An authenticated receipt is still unusable until the caller's exact
+// selector and all of its remaining native call questions have been checked.
+pub(super) struct Pending {
+    receipt: Receipt,
+    calls: Vec<ReadKey>,
+    key_count: usize,
+    remaining: std::time::Duration,
+}
+
 pub(super) struct Context<'a> {
     root: &'a Path,
     snapshot: &'a SourceSnapshot,
@@ -504,6 +543,7 @@ pub(super) struct Context<'a> {
     coverage: StableDigest,
     head: HeadInputs,
     js_ts_scope: OnceLock<Option<JsTsScopeEvidence>>,
+    pub(super) opaque: bool,
     pub(super) committed_tree: Option<String>,
 }
 
@@ -520,22 +560,34 @@ impl<'a> Context<'a> {
                 policy_semantic_hash: empty, policy_source: empty, configuration: empty, epoch: analysis_epoch_digest(),
             },
             js_ts_scope: OnceLock::new(),
+            opaque: false,
             committed_tree: committed_input(root, snapshot),
         }
     }
 
     pub(super) fn replay(&self, selector: Value, scope: &str, prior: Value) -> Option<Value> {
-        let mut old = self.verified_receipt(selector, scope, prior, false)?;
-        refresh_source(&mut old.document, &old.source, &self.current)?;
-        Some(old.document)
+        let pending = self.prepare(Some(&selector), scope, prior)?;
+        self.replay_outgoing(&selector, &pending)
     }
 
-    fn verified_receipt(&self, selector: Value, scope: &str, prior: Value, recursive: bool) -> Option<Receipt> {
-        let mut old: Receipt = serde_json::from_value(prior).ok()?;
-        if old.selector != selector || old.scope != scope || old.coverage != self.coverage
+    pub(super) fn replay_outgoing(&self, selector: &Value, pending: &Pending) -> Option<Value> {
+        let old = self.finish(selector, pending)?;
+        let mut document = old.document.clone();
+        refresh_source(&mut document, &old.source, &self.current)?;
+        Some(document)
+    }
+
+    pub(super) fn prepare(&self, selector: Option<&Value>, scope: &str, prior: Value) -> Option<Pending> {
+        let mut old = Receipt::decode(prior)?;
+        // For recursion the complete list of call ranges only becomes
+        // available during native traversal. Check it in finish().
+        let matches = selector.map_or_else(
+            || old.selector.get(0).and_then(Value::as_str) == Some("incoming-recursive-v1"),
+            |expected| *expected == old.selector && reusable_answer(&old.document),
+        );
+        if !matches || old.scope != scope || old.coverage != self.coverage
             || old.source["analysis_generation"] != self.current["analysis_generation"]
             || old.source["coverage"] != self.current["coverage"]
-            || (!recursive && !reusable_answer(&old.document))
             || !output_sources(&old.document, &self.hashes)
         {
             return None;
@@ -555,8 +607,19 @@ impl<'a> Context<'a> {
                 && previous.snapshot == self.snapshot.sha256
                 && previous.head == self.head && previous.coverage == self.coverage
         }).map(|previous| previous.memo).unwrap_or_default();
-        let count = reads.len();
-        if !verify_current(self.workspace, &self.head, identity, reads, changed.as_deref(), &mut memo)
+        // Bifrost verifies a conjunction of read keys. Preserve the full
+        // canonical digest above. Shared structural questions use the session
+        // memo once. Only independent callee projections run on the frontier.
+        let key_count = reads.len();
+        let outgoing = selector.is_some_and(|s| s.get(0).and_then(Value::as_str) == Some("outgoing"));
+        let (calls, reads): (Vec<_>, Vec<_>) = reads.into_iter().partition(|key| {
+            outgoing && matches!(key, ReadKey::Lookup {
+                kind: LookupKind::Callees | LookupKind::Dispatch | LookupKind::ProcedureDispatch, ..
+            })
+        });
+        let budget = std::time::Duration::from_secs(2);
+        let started = std::time::Instant::now();
+        if !verify_current(self.workspace, &self.head, identity, reads, changed.as_deref(), &mut memo, budget)
             || !crate::provider_panic_diagnostics().is_empty()
         {
             return None;
@@ -566,8 +629,27 @@ impl<'a> Context<'a> {
             snapshot: self.snapshot.sha256.clone(),
             head: self.head, coverage: self.coverage, memo,
         }));
+        let remaining = budget.saturating_sub(started.elapsed());
+        Some(Pending { receipt: old, calls, key_count, remaining })
+    }
+
+    fn finish<'p>(&self, selector: &Value, pending: &'p Pending) -> Option<&'p Receipt> {
+        let old = &pending.receipt;
+        if old.selector != *selector || !crate::provider_panic_diagnostics().is_empty() {
+            return None;
+        }
+        if !pending.calls.is_empty() {
+            let identity = DerivedArtifactId::new(DerivedArtifactKind::DerivedQueryLayer, old.read_digest);
+            if pending.remaining.is_zero()
+                || !verify_current(self.workspace, &self.head, identity, pending.calls.clone(), None,
+                    &mut LookupMemo::new(), pending.remaining)
+                || !crate::provider_panic_diagnostics().is_empty()
+            {
+                return None;
+            }
+        }
         if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
-            eprintln!("[RQG-PROFILE] interactive read reuse {} keys={}", selector[0].as_str().unwrap_or("partition"), count);
+            eprintln!("[RQG-PROFILE] interactive read reuse {} keys={}", selector[0].as_str().unwrap_or("partition"), pending.key_count);
         }
         Some(old)
     }
@@ -642,12 +724,12 @@ impl<'a> Context<'a> {
             return None;
         }
         self.complete_js_ts_scope_reads(&mut keys);
-        serde_json::to_value(Receipt {
+        Receipt {
             selector, scope: scope.to_owned(), source: self.current.clone(), coverage: self.coverage,
             read_digest: read_set_digest(&keys).digest(),
             reads: keys.iter().map(Key::encode).collect::<Option<Vec<_>>>()?,
             document, committed_tree: self.committed_tree.clone(),
-        }).ok()
+        }.encode(self.opaque)
     }
 }
 

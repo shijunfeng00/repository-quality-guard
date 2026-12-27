@@ -974,6 +974,7 @@ def _read_graph_document(
                 ]
                 command["rqg_partition_reads"] = {
                     "scope": trace_cache.facts.identity,
+                    "encoding": "opaque-json-v1",
                     "items": [trace_cache.facts.load(key) for key in partition_keys],
                 }
             else:

@@ -403,15 +403,9 @@ fn execute(
         results
     };
 
-    let unsupported_files = files
-        .iter()
-        .filter(|file| !analyzer.is_analyzed(file))
-        .count();
-    let workspace_has_gaps = !omissions.is_empty()
-        || unsupported_files > 0
-        || files.iter().any(|file| {
-            analyzer.is_analyzed(file) && adapter.parse_completeness(file).label() == "partial"
-        });
+    let coverage = crate::interactive_reads::workspace_coverage(analyzer, &adapter, &files)?;
+    let unsupported_files = coverage.unsupported;
+    let workspace_has_gaps = !omissions.is_empty() || unsupported_files > 0 || coverage.partial;
     let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],
                   facts: Vec<CallRelationResult>,
                   mut shared: Option<Option<crate::entry_coverage::EntryReferences>>|
@@ -760,33 +754,39 @@ fn execute(
     }
     let scope = partitions.as_ref().and_then(|request| request["scope"].as_str()).map(str::to_owned);
     let partition_scope = scope.as_deref();
+    let opaque = partitions.as_ref().is_some_and(|request| request["encoding"] == "opaque-json-v1");
     let mut prior = partitions.as_mut().and_then(|request| request["items"].as_array_mut())
         .filter(|prior| prior.len() == rows.len());
     let read_context = if prior.is_some() && partition_scope.is_some()
         && crate::plain_source_session(project.root())?
         && source_snapshot.coverage.listing_complete
     {
-        let coverage = crate::interactive_reads::workspace_coverage(analyzer, &adapter, &files)?;
-        Some(crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, coverage))
+        let mut context = crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, coverage.digest);
+        context.opaque = opaque;
+        Some(context)
     } else {
         None
     };
     let selectors = slots.iter().map(|&index| json!(["outgoing", rows[index]["file"], rows[index]["target_id"]]))
         .collect::<Vec<_>>();
-    let reused = slots.iter().zip(&selectors).map(|(&index, selector)| {
-        if arguments.direction != Direction::Outgoing {
-            return None;
-        }
+    let recording = brokk_bifrost_analysis::analyzer::i_analyzer::read_attribution_records_reads(
+        || analyzer.read_ledger_attached(),
+    );
+    let pending = slots.iter().zip(&selectors).map(|(&index, selector)| {
         let old = prior.as_deref_mut()?.get_mut(index)?.take();
-        if old.is_null() {
+        if old.is_null() || recording {
             return None;
         }
-        read_context.as_ref()?.replay(selector.clone(), partition_scope?, old)
+        let expected = (arguments.direction == Direction::Outgoing).then_some(selector);
+        read_context.as_ref()?.prepare(expected, partition_scope?, old)
     }).collect::<Vec<_>>();
     let capture_partitions = read_context.as_ref().is_some_and(|context| context.committed_tree.is_some());
     let outgoing = |index: usize| {
-        if let Some(document) = &reused[index] {
-            return Ok(document.clone());
+        if let Some(item) = &pending[index]
+            && let Some(context) = &read_context
+            && let Some(document) = context.replay_outgoing(&selectors[index], item)
+        {
+            return Ok(document);
         }
         let target = std::slice::from_ref(&targets[index]);
         let execute = || render(target, serial(target), None);
@@ -797,11 +797,34 @@ fn execute(
         }
     };
     #[cfg(feature = "flow")]
-    let concurrent = if arguments.direction == Direction::Outgoing && !capture_partitions
+    let concurrent = if !capture_partitions
+        && (arguments.direction == Direction::Outgoing || read_context.is_some())
         && let Some(memo) = crate::dependency_frontier::active_memo()
     {
-        crate::dependency_frontier::map(targets.len(), analyzer, memo, |index| {
-            outgoing(index).map_err(|error| error.to_string())
+        crate::dependency_frontier::map(targets.len(), analyzer, memo, read_context.is_some(), |index| {
+            if arguments.direction == Direction::Outgoing {
+                return outgoing(index).map_err(|error| error.to_string());
+            }
+            let target = std::slice::from_ref(&targets[index]);
+            let mut incoming = crate::interactive_reads::Incoming::new(
+                read_context.as_ref().zip(partition_scope), target, std::slice::from_ref(&pending[index]),
+                arguments.max_files, arguments.max_sites,
+            );
+            let facts = adapter.incoming_with_evidence(
+                target, arguments.max_files, arguments.max_sites, Some(&mut incoming),
+            );
+            if facts.len() != 1 {
+                return Err("incomplete incoming call".to_owned());
+            }
+            // A semantic omission is a finished, partial projection. Keep
+            // its original status. Retry operational failures as a batch.
+            if facts[0].cancelled || facts[0].diagnostics.iter().any(|d| !matches!(d.code,
+                CallRelationDiagnosticCode::CandidatesOmitted | CallRelationDiagnosticCode::TargetsAmbiguous))
+            {
+                return Err("incoming query requires batch fallback".to_owned());
+            }
+            let (references, _) = incoming.take(0);
+            render(target, facts, references).map_err(|error| error.to_string())
         })
     } else {
         None
@@ -825,7 +848,7 @@ fn execute(
         }
     } else {
         let mut incoming = crate::interactive_reads::Incoming::new(
-            read_context.as_ref().zip(partition_scope), &targets, &slots, prior,
+            read_context.as_ref().zip(partition_scope), &targets, &pending,
             arguments.max_files, arguments.max_sites,
         );
         let facts = match arguments.direction {

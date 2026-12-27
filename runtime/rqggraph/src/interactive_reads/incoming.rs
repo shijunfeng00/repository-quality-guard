@@ -1,6 +1,7 @@
 //! Reuse only the recursive projection, never the inventory of possible callers.
 //! All sites of a declaration share a native definition batch and one read set.
 use super::{Context, Value, capture_query_reads, json};
+use brokk_bifrost_analysis::analyzer::i_analyzer::read_attribution_records_reads;
 use crate::entry_coverage::{EntryReferences, project_entry_references};
 use brokk_bifrost_analysis::analyzer::CodeUnit;
 use brokk_bifrost_analysis::analyzer::usages::call_relations::{CallRelationWork, IncomingEvidence};
@@ -13,8 +14,7 @@ type Projection = (Option<Option<EntryReferences>>, Option<Value>);
 pub(crate) struct Incoming<'a> {
     session: Option<(&'a Context<'a>, &'a str)>,
     targets: &'a [CodeUnit],
-    slots: &'a [usize],
-    prior: Option<&'a mut Vec<Value>>,
+    prior: &'a [Option<super::Pending>],
     max_files: usize,
     max_sites: usize,
     results: Vec<Projection>,
@@ -23,9 +23,9 @@ pub(crate) struct Incoming<'a> {
 impl<'a> Incoming<'a> {
     pub(crate) fn new(
         session: Option<(&'a Context<'a>, &'a str)>, targets: &'a [CodeUnit],
-        slots: &'a [usize], prior: Option<&'a mut Vec<Value>>, max_files: usize, max_sites: usize,
+        prior: &'a [Option<super::Pending>], max_files: usize, max_sites: usize,
     ) -> Self {
-        Self { session, targets, slots, prior, max_files, max_sites,
+        Self { session, targets, prior, max_files, max_sites,
             results: (0..targets.len()).map(|_| (None, None)).collect() }
     }
 
@@ -57,16 +57,15 @@ impl IncomingEvidence for Incoming<'_> {
         let Some((context, scope)) = self.session else { return solve() };
         let analyzer = context.workspace.analyzer();
         // A parent ledger would need all outgoing edges, including non-self ones.
-        if analyzer.read_ledger_attached() { return solve() }
+        if read_attribution_records_reads(|| analyzer.read_ledger_attached()) { return solve() }
         let target = &self.targets[index];
         let path = target.source().rel_path().to_string_lossy().into_owned();
         let Some(hash) = context.hashes.get(path.as_str()) else { return solve() };
         let selector = json!(["incoming-recursive-v1", path, hash, target.declaration_id().to_string(), points]);
         let profile = std::env::var_os("RQG_GRAPH_PROFILE").is_some();
-        if let Some(old) = self.prior.as_deref_mut().and_then(|rows| rows.get_mut(self.slots[index]))
-            && !old.is_null()
-            && let Some(saved) = context.verified_receipt(selector.clone(), scope, old.take(), true)
-            && let Ok((bytes, diagnostics)) = serde_json::from_value::<(usize, Vec<CallRelationDiagnostic>)>(saved.document)
+        if let Some(pending) = &self.prior[index]
+            && let Some(saved) = context.finish(&selector, pending)
+            && let Ok((bytes, diagnostics)) = serde_json::from_value::<(usize, Vec<CallRelationDiagnostic>)>(saved.document.clone())
             && reusable(&diagnostics)
         {
             if profile { eprintln!("[RQG-PROFILE] recursive replay sites={}", points.len()); }

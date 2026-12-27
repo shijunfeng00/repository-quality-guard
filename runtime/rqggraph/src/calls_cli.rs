@@ -354,7 +354,7 @@ fn sort_projection_rows(
 }
 
 fn execute(
-    arguments: Arguments, batch: Option<Vec<Selector>>, partitions: Option<Value>,
+    arguments: Arguments, batch: Option<Vec<Selector>>, mut partitions: Option<Value>,
 ) -> Result<Value, Box<dyn Error>> {
     if let Some(file) = arguments.file.as_deref() {
         validate_relative_path(file)?;
@@ -413,7 +413,8 @@ fn execute(
             analyzer.is_analyzed(file) && adapter.parse_completeness(file).label() == "partial"
         });
     let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],
-                  facts: Vec<CallRelationResult>|
+                  facts: Vec<CallRelationResult>,
+                  mut shared: Option<Option<crate::entry_coverage::EntryReferences>>|
      -> Result<Value, Box<dyn Error>> {
         let mut results: Vec<_> = targets.iter().zip(facts).collect();
         let relation_panics = crate::provider_panic_diagnostics();
@@ -498,7 +499,9 @@ fn execute(
                 && !written_caller_complete
                 && target.is_callable()
             {
-                entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+                shared.take().unwrap_or_else(|| {
+                    entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+                })
             } else {
                 None
             };
@@ -733,7 +736,7 @@ fn execute(
     };
     let Some(items) = batch else {
         let targets = resolve(&arguments)?;
-        return render(&targets, serial(&targets));
+        return render(&targets, serial(&targets), None);
     };
     let mut rows = Vec::with_capacity(items.len());
     let mut targets = Vec::with_capacity(items.len());
@@ -755,11 +758,11 @@ fn execute(
         }
         rows.push(row);
     }
-    let partition_scope = partitions.as_ref().and_then(|request| request["scope"].as_str());
-    let prior = partitions.as_ref().and_then(|request| request["items"].as_array())
+    let scope = partitions.as_ref().and_then(|request| request["scope"].as_str()).map(str::to_owned);
+    let partition_scope = scope.as_deref();
+    let mut prior = partitions.as_mut().and_then(|request| request["items"].as_array_mut())
         .filter(|prior| prior.len() == rows.len());
     let read_context = if prior.is_some() && partition_scope.is_some()
-        && arguments.direction == Direction::Outgoing
         && crate::plain_source_session(project.root())?
         && source_snapshot.coverage.listing_complete
     {
@@ -771,7 +774,10 @@ fn execute(
     let selectors = slots.iter().map(|&index| json!(["outgoing", rows[index]["file"], rows[index]["target_id"]]))
         .collect::<Vec<_>>();
     let reused = slots.iter().zip(&selectors).map(|(&index, selector)| {
-        let old = prior?.get(index)?.clone();
+        if arguments.direction != Direction::Outgoing {
+            return None;
+        }
+        let old = prior.as_deref_mut()?.get_mut(index)?.take();
         if old.is_null() {
             return None;
         }
@@ -783,7 +789,7 @@ fn execute(
             return Ok(document.clone());
         }
         let target = std::slice::from_ref(&targets[index]);
-        let execute = || render(target, serial(target));
+        let execute = || render(target, serial(target), None);
         if let Some(context) = &read_context && let Some(scope) = partition_scope {
             context.capture(selectors[index].clone(), scope, "outgoing_partition", execute, true)
         } else {
@@ -810,7 +816,7 @@ fn execute(
                 Err(error) => rows[index]["error"] = json!(error),
             }
         }
-    } else if read_context.is_some() {
+    } else if read_context.is_some() && arguments.direction == Direction::Outgoing {
         for (position, index) in slots.into_iter().enumerate() {
             match outgoing(position) {
                 Ok(document) => rows[index]["result"] = document,
@@ -818,19 +824,34 @@ fn execute(
             }
         }
     } else {
+        let mut incoming = crate::interactive_reads::Incoming::new(
+            read_context.as_ref().zip(partition_scope), &targets, &slots, prior,
+            arguments.max_files, arguments.max_sites,
+        );
         let facts = match arguments.direction {
             Direction::Incoming if !targets.is_empty() => catch_unwind(AssertUnwindSafe(|| {
-                adapter.incoming_batch(&targets, arguments.max_files, arguments.max_sites)
+                adapter.incoming_with_evidence(
+                    &targets, arguments.max_files, arguments.max_sites, Some(&mut incoming),
+                )
             }))
-            .unwrap_or_else(|_| serial(&targets)),
+            .unwrap_or_else(|_| {
+                incoming.clear();
+                serial(&targets)
+            }),
             _ => serial(&targets),
         };
         if facts.len() != targets.len() {
             return Err("incomplete call batch".into());
         }
-        for ((index, target), fact) in slots.into_iter().zip(&targets).zip(facts) {
-            match render(std::slice::from_ref(target), vec![fact]) {
-                Ok(document) => rows[index]["result"] = document,
+        for (position, ((&index, target), fact)) in slots.iter().zip(&targets).zip(facts).enumerate() {
+            let (references, receipt) = incoming.take(position);
+            match render(std::slice::from_ref(target), vec![fact], references) {
+                Ok(mut document) => {
+                    if let Some(receipt) = receipt && crate::provider_panic_diagnostics().is_empty() {
+                        document["rqg_interactive_read_receipt"] = receipt;
+                    }
+                    rows[index]["result"] = document;
+                }
                 Err(error) => rows[index]["error"] = json!(error.to_string()),
             }
         }

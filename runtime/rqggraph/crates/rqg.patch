@@ -673,9 +673,27 @@ index e7e3292ab1e663201963e2da341f161ca95c5cc5..62cbee2370d6835b2a1b1fa954db4c6b
  
  /// A project retains only weak references to analyzer request ownership.
 diff --git a/bifrost-analysis/src/analyzer/usages/call_relations.rs b/bifrost-analysis/src/analyzer/usages/call_relations.rs
-index 5a8ffb62cf397a2b57ef6d3b0cb5349cb8b0fd68..32ba51eb720e8157e8070f6c850739e0f0404a13 100644
+index 5a8ffb62cf397a2b57ef6d3b0cb5349cb8b0fd68..f0b8fd0805e6accd923ad5271445831f0e941034 100644
 --- a/bifrost-analysis/src/analyzer/usages/call_relations.rs
 +++ b/bifrost-analysis/src/analyzer/usages/call_relations.rs
+@@ -535,7 +535,7 @@ pub fn request_for_callee_range(file: &ProjectFile, range: Range) -> DefinitionL
+
+ pub use crate::analyzer::semantic::call_relations::CallRelationWork;
+
+-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+ pub enum CallRelationDiagnosticCode {
+     BudgetExhausted,
+     ParseFailed,
+@@ -546,7 +546,7 @@ pub enum CallRelationDiagnosticCode {
+     ExternalBoundary,
+ }
+
+-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
++#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+ pub struct CallRelationDiagnostic {
+     pub code: CallRelationDiagnosticCode,
+     pub message: String,
 @@ -1904,7 +1904,7 @@ pub fn project_incoming_call_hit(
      hit: UsageHit,
      proof: UsageProof,
@@ -685,9 +703,93 @@ index 5a8ffb62cf397a2b57ef6d3b0cb5349cb8b0fd68..32ba51eb720e8157e8070f6c850739e0
          .ok_or(IncomingCallOmission::CallerUnavailable)?;
      let Some(syntax) =
          syntax_cache.syntax_for_range(analyzer, &hit.file, hit.start_offset, hit.end_offset)
-@@ -3242,10 +3242,11 @@ impl CallRelationService {
+@@ -2780,6 +2780,22 @@ impl CallRelationService {
+         limits: CallRelationLimits,
+         max_unproven: usize,
+         cancellation: Option<&CancellationToken>,
++    ) -> Vec<CallRelationResult> {
++        Self::incoming_batch_with_evidence(
++            analyzer, token, targets, limits, max_unproven, cancellation, None,
++        )
++    }
++
++    /// Observe the original usage result and the exact, admitted recursive sites.
++    #[doc(hidden)]
++    pub fn incoming_batch_with_evidence(
++        analyzer: &dyn IAnalyzer,
++        token: QueryToken<'_>,
++        targets: &[CodeUnit],
++        limits: CallRelationLimits,
++        max_unproven: usize,
++        cancellation: Option<&CancellationToken>,
++        mut evidence: Option<&mut dyn IncomingEvidence>,
+     ) -> Vec<CallRelationResult> {
+         let mut answers: Vec<Option<CallRelationResult>> =
+             (0..targets.len()).map(|_| None).collect();
+@@ -2808,6 +2824,10 @@ impl CallRelationService {
+         );
+         assert_eq!(queries.len(), legacy.len());
+         for ((index, target), query) in indices.into_iter().zip(&legacy).zip(queries) {
++            let observer = evidence.as_mut().map(|observer| {
++                observer.references(index, &query);
++                (index, &mut **observer as &mut dyn IncomingEvidence)
++            });
+             answers[index] = Some(Self::project_incoming_query(
+                 analyzer,
+                 token,
+@@ -2815,6 +2835,7 @@ impl CallRelationService {
+                 limits,
+                 cancellation,
+                 query,
++                observer,
+             ));
+         }
+         targets
+@@ -3037,6 +3058,7 @@ impl CallRelationService {
          limits: CallRelationLimits,
          cancellation: Option<&CancellationToken>,
+         query: super::finder::QueryResult,
++        observer: Option<(usize, &mut dyn IncomingEvidence)>,
+     ) -> CallRelationResult {
+         let mut work = CallRelationWork {
+             scanned_files: query.candidate_files.len(),
+@@ -3148,7 +3170,7 @@ impl CallRelationService {
+         // itself. Recover those exact recursive edges from the target's own
+         // outgoing relation so incoming and outgoing traversal stay symmetric.
+         if !cancelled {
+-            let recursive = Self::outgoing_bounded(
++            let recursive = Self::outgoing_bounded_inner(
+                 analyzer,
+                 token,
+                 target,
+@@ -3162,6 +3184,13 @@ impl CallRelationService {
+                         .saturating_sub(work.examined_candidates),
+                 },
+                 cancellation,
++                observer,
++            );
++            record_call_relation_read(
++                analyzer,
++                crate::analyzer::read_ledger::LookupKind::Callees,
++                target,
++                &recursive,
+             );
+             work.add(recursive.work);
+             truncated |= recursive.truncated;
+@@ -3225,7 +3254,7 @@ impl CallRelationService {
+         limits: CallRelationLimits,
+         cancellation: Option<&CancellationToken>,
+     ) -> CallRelationResult {
+-        let result = Self::outgoing_bounded_inner(analyzer, token, caller, limits, cancellation);
++        let result = Self::outgoing_bounded_inner(analyzer, token, caller, limits, cancellation, None);
+         record_call_relation_read(
+             analyzer,
+             crate::analyzer::read_ledger::LookupKind::Callees,
+@@ -3241,11 +3270,13 @@ impl CallRelationService {
+         caller: &CodeUnit,
+         limits: CallRelationLimits,
+         cancellation: Option<&CancellationToken>,
++        observer: Option<(usize, &mut dyn IncomingEvidence)>,
      ) -> CallRelationResult {
 -        if !is_call_relation_unit(caller) {
 +        let ordinary_caller = is_call_relation_unit(caller);
@@ -699,7 +801,7 @@ index 5a8ffb62cf397a2b57ef6d3b0cb5349cb8b0fd68..32ba51eb720e8157e8070f6c850739e0
              language_support_for_hook(language_for_file(caller.source()), "call_relation_provider")
                  .and_then(|support| support.call_relation_provider())
          {
-@@ -3308,6 +3309,11 @@ impl CallRelationService {
+@@ -3308,6 +3339,11 @@ impl CallRelationService {
                  ..CallRelationResult::default()
              };
          };
@@ -711,7 +813,80 @@ index 5a8ffb62cf397a2b57ef6d3b0cb5349cb8b0fd68..32ba51eb720e8157e8070f6c850739e0
          let Some(caller_range) = analyzer.ranges_of(caller).into_iter().min_by_key(range_key)
          else {
              return CallRelationResult {
-@@ -4959,6 +4965,45 @@ pub fn nearest_call_relation_unit(
+@@ -3322,8 +3358,8 @@ impl CallRelationService {
+         let candidate_limit = limits.max_candidates.saturating_add(1);
+         let candidates =
+             call_reference_ranges_in_tree(&tree, language, &caller_range, candidate_limit);
+-        let mut truncated = candidates.len() > limits.max_candidates;
+-        let mut diagnostics = truncated
++        let truncated = candidates.len() > limits.max_candidates;
++        let diagnostics = truncated
+             .then(|| {
+                 CallRelationDiagnostic::new(
+                     CallRelationDiagnosticCode::CandidateLimit,
+@@ -3341,14 +3377,37 @@ impl CallRelationService {
+             .into_iter()
+             .take(limits.max_candidates)
+             .collect::<Vec<_>>();
++        let solve = || Self::resolve_outgoing_sites(
++            analyzer, token, caller, source, &tree, &candidates, cancellation, truncated, diagnostics,
++        );
++        if !truncated && !candidates.is_empty() && cancellation.is_none()
++            && let Some((index, observer)) = observer
++        {
++            let points = candidates.iter().map(|r| (r.start_byte, r.end_byte)).collect::<Vec<_>>();
++            return observer.recursive(index, &points, Box::new(solve));
++        }
++        solve()
++    }
++
++    fn resolve_outgoing_sites(
++        analyzer: &dyn IAnalyzer,
++        token: QueryToken<'_>,
++        caller: &CodeUnit,
++        source: Arc<str>,
++        tree: &tree_sitter::Tree,
++        candidates: &[Range],
++        cancellation: Option<&CancellationToken>,
++        mut truncated: bool,
++        mut diagnostics: Vec<CallRelationDiagnostic>,
++    ) -> CallRelationResult {
+         let batch = resolve_call_references_with_source(
+             analyzer,
+             token,
+             caller.source(),
+             Arc::clone(&source),
+-            &tree,
+-            &tree,
+-            &candidates,
++            tree,
++            tree,
++            candidates,
+             cancellation,
+             None,
+         );
+@@ -3458,6 +3517,20 @@ impl CallRelationService {
+     }
+ }
+
++/// Internal consumer of the same per-file, per-site proof used by incoming traversal.
++/// A replay must preserve work and diagnostics and is only a recursive projection.
++#[doc(hidden)]
++pub trait IncomingEvidence {
++    fn references(&mut self, index: usize, query: &super::finder::QueryResult);
++
++    fn recursive(
++        &mut self,
++        index: usize,
++        points: &[(usize, usize)],
++        solve: Box<dyn FnOnce() -> CallRelationResult + '_>,
++    ) -> CallRelationResult;
++}
++
+ struct CallReferenceResolutionBatch {
+     resolved: Vec<(Range, CallTargetLookupOutcome)>,
+     cancelled: bool,
+@@ -4959,6 +5032,45 @@ pub fn nearest_call_relation_unit(
      }
  }
  
@@ -28100,3 +28275,33 @@ index 0000000..d015274
 +        solve.expect("non-producing request owns its fallback")()
 +    }
 +}
+diff --git a/bifrost-analysis/src/analyzer/read_verification.rs b/bifrost-analysis/src/analyzer/read_verification.rs
+index e648f17596f1ddd773dc81cfafafbf0cfc849474..64831b1115fe597f9ccc80d00163b4c825729ad9 100644
+--- a/bifrost-analysis/src/analyzer/read_verification.rs
++++ b/bifrost-analysis/src/analyzer/read_verification.rs
+@@ -1626,6 +1626,25 @@ pub fn replay_lookup(
+                 },
+             })
+         }
++        // File scopes are indexed synthetic declarations, intentionally absent
++        // from get_declarations(). Demand an actual native range in the head
++        // before asking the original producer for the declaration/parent digest.
++        LookupKind::DeclarationFacts if matches!(question, LookupQuestion::Declaration {
++            kind: crate::analyzer::CodeUnitType::FileScope, ..
++        }) => {
++            let LookupQuestion::Declaration { rel_path, .. } = question else { return None };
++            let unit = CodeUnit::file_scope(analyzed_file(analyzer, rel_path)?);
++            if !crate::analyzer::read_ledger::declaration_question_matches(question, &unit)
++                || analyzer.ranges(&unit).is_empty()
++            {
++                return None;
++            }
++            let index = analyzer.workspace_fact_indexes().into_iter()
++                .find(|index| index.fact_index_language() == unit.source().language())?;
++            let digest = index.declaration_facts_digest(&unit);
++            analyzer.current_query_read_completion().ok()?;
++            Some(digest)
++        }
+         LookupKind::DeclarationFacts => Some(match replayed_declaration(analyzer, question) {
+             Some(declaration) => analyzer
+                 .workspace_fact_indexes()

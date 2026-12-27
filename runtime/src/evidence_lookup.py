@@ -966,10 +966,10 @@ def _read_graph_document(
             if (
                 state.get("partition_reads") is True
                 and operation == "calls-batch"
-                and arguments[1] == "outgoing"
+                and arguments[1] in {"incoming", "outgoing"}
             ):
                 partition_keys = [
-                    ["native-outgoing-partition-v1", item["file"], item["target_id"]]
+                    [f"native-{arguments[1]}-partition-v1", item["file"], item["target_id"]]
                     for item in json.loads(arguments[2])
                 ]
                 command["rqg_partition_reads"] = {

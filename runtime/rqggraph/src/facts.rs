@@ -70,9 +70,19 @@ impl<'a> FactsAdapter<'a> {
         max_files: usize,
         max_candidates: usize,
     ) -> Vec<CallRelationResult> {
+        self.incoming_with_evidence(targets, max_files, max_candidates, None)
+    }
+
+    pub fn incoming_with_evidence(
+        &self,
+        targets: &[CodeUnit],
+        max_files: usize,
+        max_candidates: usize,
+        evidence: Option<&mut dyn brokk_bifrost_analysis::analyzer::usages::call_relations::IncomingEvidence>,
+    ) -> Vec<CallRelationResult> {
         use brokk_bifrost_analysis::analyzer::usages::{CallRelationLimits, FuzzyResult};
         let scope = AnalyzerQueryScope::new(self.analyzer);
-        CallRelationService::incoming_batch_with_unproven_limit(
+        CallRelationService::incoming_batch_with_evidence(
             self.analyzer,
             scope.token(),
             targets,
@@ -83,6 +93,7 @@ impl<'a> FactsAdapter<'a> {
             },
             FuzzyResult::MAX_UNPROVEN_HITS_PER_SYMBOL,
             None,
+            evidence,
         )
     }
 

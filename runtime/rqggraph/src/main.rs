@@ -1181,7 +1181,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             format!("rqg.session.request.{operation}")
         });
         let result = (|| -> Result<Value, Box<dyn Error>> {
-            let request = parsed?;
+            let mut request = parsed?;
+            let partition_reads = request.get_mut("rqg_partition_reads").map(Value::take);
             let args = request
                 .get("argv")
                 .and_then(Value::as_array)
@@ -1257,8 +1258,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
             let partitions = (frontier_enabled()
-                && batch.as_ref().is_some_and(|(direction, _)| *direction == calls_cli::Direction::Outgoing))
-                .then(|| request.get("rqg_partition_reads").cloned())
+                && batch.is_some())
+                .then_some(partition_reads)
                 .flatten();
             let partitioned = partitions.is_some();
             let run = || -> Result<Value, Box<dyn Error>> {
@@ -1333,6 +1334,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         })();
         SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
         if result.is_err() || !provider_panic_diagnostics().is_empty() {
+            interactive_reads::clear_replay();
             if let Some(memo) = &frozen_calls { memo.clear(); }
             #[cfg(feature = "flow")]
             if let Some(cache) = &frontier_cache {

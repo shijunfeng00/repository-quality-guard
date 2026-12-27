@@ -7,7 +7,7 @@ use std::error::Error;
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use brokk_bifrost_analysis::analyzer::content_identity::WorkspaceContentIdentity;
 use brokk_bifrost_analysis::analyzer::i_analyzer::{capture_query_reads, current_model_set_read_digest};
@@ -24,7 +24,8 @@ use brokk_bifrost_analysis::analyzer::{
 use brokk_bifrost_core::analyzer::project::Project;
 use brokk_bifrost_core::gitblob::{self, ParseVariant};
 use brokk_bifrost_analysis::analyzer::{IndexFamily, WorkspaceAnalyzer};
-use brokk_bifrost_core::analyzer::Language;
+use brokk_bifrost_core::analyzer::common::language_for_file;
+use brokk_bifrost_core::analyzer::{Language, ProjectFile};
 use rqg_graph::{AnalyzerConfig, FactsAdapter, FilesystemProject, SourceSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -233,8 +234,9 @@ fn verify_current(
     workspace: &brokk_bifrost_analysis::analyzer::WorkspaceAnalyzer,
     head: &HeadInputs,
     identity: DerivedArtifactId,
-    reads: &[ReadKey],
+    mut reads: Vec<ReadKey>,
     changed: Option<&ChangedFacts>,
+    memo: &mut LookupMemo,
 ) -> bool {
     let start = std::time::Instant::now();
     let deadline = CancellationToken::default().with_timeout(std::time::Duration::from_secs(2));
@@ -242,27 +244,23 @@ fn verify_current(
     let unknown = ChangedFacts::without_base();
     // Check cheap structural inputs before replaying expensive workspace lookups.
     // The receipt is authenticated in its canonical order before this replay.
-    let mut ordered;
-    let reads = if variable_first_enabled() {
-        ordered = reads.to_vec();
-        ordered.sort_by_key(|key| match key {
+    if variable_first_enabled() {
+        reads.sort_by_key(|key| match key {
             ReadKey::File { .. } | ReadKey::PathAbsent { .. } | ReadKey::Index { .. } | ReadKey::Models(_) => 0,
             ReadKey::Scope { .. } => 1,
             _ => 2,
         });
-        ordered.as_slice()
-    } else {
-        reads
-    };
-    let mut memo = LookupMemo::new();
+    }
+    let previous_time = memo.replay_elapsed();
+    let previous_count = memo.len();
     let verdict = verify_read_set_for_artifact(
-        identity, workspace, changed.unwrap_or(&unknown), head, reads,
-        LookupReplayLimits::default(), &NoSummaryAnswers, &mut memo,
+        identity, workspace, changed.unwrap_or(&unknown), head, &reads,
+        LookupReplayLimits::default(), &NoSummaryAnswers, memo,
     );
     if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
         eprintln!("[RQG-PROFILE] verified read receipt keys={} verdict={:?} elapsed_ms={} replay_ms={} deadline={} lookup_count={}",
-            reads.len(), verdict.changed(), start.elapsed().as_millis(), memo.replay_elapsed().as_millis(),
-            deadline.soft_deadline_passed() || deadline.is_cancelled(), memo.len());
+            reads.len(), verdict.changed(), start.elapsed().as_millis(), (memo.replay_elapsed() - previous_time).as_millis(),
+            deadline.soft_deadline_passed() || deadline.is_cancelled(), memo.len() - previous_count);
     }
     if std::env::var_os("RQG_DIAGNOSE_SPELLINGS").is_some()
         && let Some((kind, question, expected)) = reads.iter().find_map(|key| match key {
@@ -279,6 +277,10 @@ fn verify_current(
             answer.is_some(), answer == Some(expected), start.elapsed().as_millis());
     }
     matches!(verdict, ReadVerdict::Unchanged) && !deadline.is_cancelled()
+}
+
+pub(super) fn clear_replay() {
+    REPLAY.set(None);
 }
 
 pub(super) fn workspace_coverage(
@@ -345,7 +347,18 @@ struct BaseDelta {
     facts: Arc<ChangedFacts>,
 }
 
+// One memo per verified workspace. No lookup answer is carried to another
+// snapshot, workspace instance, model context, or coverage state.
+struct Replay {
+    workspace: Weak<WorkspaceAnalyzer>,
+    snapshot: String,
+    head: HeadInputs,
+    coverage: StableDigest,
+    memo: LookupMemo,
+}
+
 thread_local! {
+    static REPLAY: RefCell<Option<Replay>> = const { RefCell::new(None) };
     static DELTA: RefCell<Option<BaseDelta>> = const { RefCell::new(None) };
     static CLEAN: RefCell<Option<(String, Option<String>)>> = const { RefCell::new(None) };
 }
@@ -420,19 +433,82 @@ fn base_delta(root: &Path, snapshot: &SourceSnapshot, workspace: &WorkspaceAnaly
     })
 }
 
+const JS_TS_SCOPE: [Language; 2] = [Language::JavaScript, Language::TypeScript];
+
+struct JsTsScopeEvidence {
+    javascript: WorkspaceContentIdentity,
+    typescript: WorkspaceContentIdentity,
+    combined: WorkspaceContentIdentity,
+    source_listing_matches: OnceLock<bool>,
+}
+
+impl JsTsScopeEvidence {
+    fn from_workspace(workspace: &WorkspaceAnalyzer) -> Option<Self> {
+        let identities = workspace.analyzer().workspace_content_identities()?;
+        Some(Self {
+            javascript: identities.language(Language::JavaScript)?,
+            typescript: identities.language(Language::TypeScript)?,
+            combined: identities.scope(|language| JS_TS_SCOPE.contains(&language))?,
+            source_listing_matches: OnceLock::new(),
+        })
+    }
+}
+
+fn js_ts_source_listing(workspace: &WorkspaceAnalyzer, snapshot: &SourceSnapshot) -> Option<()> {
+    let analyzer = workspace.analyzer();
+    let project = analyzer.project();
+    if !snapshot.coverage.listing_complete
+        || snapshot.coverage.scope != rqg_graph::provenance::CoverageScope::WholeWorkspace
+        || project.overlay_content().is_some()
+    {
+        return None;
+    }
+
+    let mut expected: BTreeMap<_, _> = snapshot
+        .files
+        .iter()
+        .filter_map(|source| {
+            let file = ProjectFile::new(project.root().to_path_buf(), Path::new(&source.path));
+            JS_TS_SCOPE
+                .contains(&language_for_file(&file))
+                .then_some((file, source.bifrost_blob_oid.as_str()))
+        })
+        .collect();
+    let indexes = analyzer.workspace_fact_indexes();
+    for language in JS_TS_SCOPE {
+        let mut matching = indexes.iter().filter(|index| index.fact_index_language() == language);
+        let index = matching.next()?;
+        if matching.next().is_some() || !index.holds_workspace_listing_proof() {
+            return None;
+        }
+        for (file, blob) in index.analyzed_blobs()? {
+            if language_for_file(&file) != language
+                || expected.remove(&file) != Some(blob.to_string().as_str())
+            {
+                return None;
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return None;
+    }
+    Some(())
+}
+
 pub(super) struct Context<'a> {
     root: &'a Path,
     snapshot: &'a SourceSnapshot,
-    workspace: &'a WorkspaceAnalyzer,
+    workspace: &'a Arc<WorkspaceAnalyzer>,
     current: Value,
     hashes: BTreeMap<&'a str, &'a str>,
     coverage: StableDigest,
     head: HeadInputs,
+    js_ts_scope: OnceLock<Option<JsTsScopeEvidence>>,
     pub(super) committed_tree: Option<String>,
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(root: &'a Path, snapshot: &'a SourceSnapshot, workspace: &'a WorkspaceAnalyzer,
+    pub(super) fn new(root: &'a Path, snapshot: &'a SourceSnapshot, workspace: &'a Arc<WorkspaceAnalyzer>,
         coverage: StableDigest,
     ) -> Self {
         let empty = StableDigest::sha256([]);
@@ -443,16 +519,23 @@ impl<'a> Context<'a> {
                 models: current_model_set_read_digest(workspace.analyzer()).unwrap_or(empty),
                 policy_semantic_hash: empty, policy_source: empty, configuration: empty, epoch: analysis_epoch_digest(),
             },
+            js_ts_scope: OnceLock::new(),
             committed_tree: committed_input(root, snapshot),
         }
     }
 
     pub(super) fn replay(&self, selector: Value, scope: &str, prior: Value) -> Option<Value> {
+        let mut old = self.verified_receipt(selector, scope, prior, false)?;
+        refresh_source(&mut old.document, &old.source, &self.current)?;
+        Some(old.document)
+    }
+
+    fn verified_receipt(&self, selector: Value, scope: &str, prior: Value, recursive: bool) -> Option<Receipt> {
         let mut old: Receipt = serde_json::from_value(prior).ok()?;
         if old.selector != selector || old.scope != scope || old.coverage != self.coverage
             || old.source["analysis_generation"] != self.current["analysis_generation"]
             || old.source["coverage"] != self.current["coverage"]
-            || !reusable_answer(&old.document)
+            || (!recursive && !reusable_answer(&old.document))
             || !output_sources(&old.document, &self.hashes)
         {
             return None;
@@ -467,14 +550,59 @@ impl<'a> Context<'a> {
         let changed = reads.iter().any(|key| matches!(key, ReadKey::Index { .. }))
             .then(|| old.committed_tree.as_deref()
                 .and_then(|tree| base_delta(self.root, self.snapshot, self.workspace, tree))).flatten();
-        if !verify_current(self.workspace, &self.head, identity, &reads, changed.as_deref()) {
+        let mut memo = REPLAY.take().filter(|previous| {
+            std::ptr::eq(previous.workspace.as_ptr(), self.workspace.as_ref())
+                && previous.snapshot == self.snapshot.sha256
+                && previous.head == self.head && previous.coverage == self.coverage
+        }).map(|previous| previous.memo).unwrap_or_default();
+        let count = reads.len();
+        if !verify_current(self.workspace, &self.head, identity, reads, changed.as_deref(), &mut memo)
+            || !crate::provider_panic_diagnostics().is_empty()
+        {
             return None;
         }
-        refresh_source(&mut old.document, &old.source, &self.current)?;
+        REPLAY.set(Some(Replay {
+            workspace: Arc::downgrade(self.workspace),
+            snapshot: self.snapshot.sha256.clone(),
+            head: self.head, coverage: self.coverage, memo,
+        }));
         if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
-            eprintln!("[RQG-PROFILE] interactive read reuse {} keys={}", selector[0].as_str().unwrap_or("partition"), reads.len());
+            eprintln!("[RQG-PROFILE] interactive read reuse {} keys={}", selector[0].as_str().unwrap_or("partition"), count);
         }
-        Some(old.document)
+        Some(old)
+    }
+
+    fn complete_js_ts_scope_reads(&self, keys: &mut Vec<ReadKey>) {
+        let mut changed = false;
+        for key in keys.iter_mut() {
+            let ReadKey::Scope { languages, identity } = key else {
+                continue;
+            };
+            if languages.as_ref() != JS_TS_SCOPE.as_slice() {
+                continue;
+            }
+            let Some(evidence) = self
+                .js_ts_scope
+                .get_or_init(|| JsTsScopeEvidence::from_workspace(self.workspace))
+            else {
+                return;
+            };
+            // Bifrost's JS/TS configuration recorder labels its delegate's
+            // singleton fold with both languages. Complete that producer's
+            // dependency on this capture's verified workspace.
+            if (*identity == evidence.javascript || *identity == evidence.typescript)
+                && *evidence.source_listing_matches.get_or_init(|| {
+                    js_ts_source_listing(self.workspace, self.snapshot).is_some()
+                })
+            {
+                *identity = evidence.combined;
+                changed = true;
+            }
+        }
+        if changed {
+            keys.sort_unstable();
+            keys.dedup();
+        }
     }
 
     pub(super) fn capture(
@@ -501,16 +629,27 @@ impl<'a> Context<'a> {
             let unsupported = keys.as_ref().and_then(|keys| keys.iter().find(|key| Key::encode(key).is_none()));
             eprintln!("[RQG-PROFILE] interactive reads {operation} keys={} channels={:?} unsupported={unsupported:?} first_refusal={:?}", ledger.len(), ledger.channels(), ledger.first_refusal());
         }
-        if reusable && let Some(keys) = keys.filter(|keys| !keys.is_empty())
-            && let Some(reads) = keys.iter().map(Key::encode).collect::<Option<Vec<_>>>()
+        if reusable && let Some(keys) = keys
+            && let Some(receipt) = self.receipt(selector, scope, keys, document.clone())
         {
-            let receipt = Receipt {
-                selector, scope: scope.to_owned(), source: self.current.clone(), coverage: self.coverage,
-                read_digest: read_set_digest(&keys).digest(), reads, document: document.clone(),
-                committed_tree: self.committed_tree.clone(),
-            };
-            document["rqg_interactive_read_receipt"] = serde_json::to_value(receipt)?;
+            document["rqg_interactive_read_receipt"] = receipt;
         }
         Ok(document)
     }
+
+    fn receipt(&self, selector: Value, scope: &str, mut keys: Vec<ReadKey>, document: Value) -> Option<Value> {
+        if keys.is_empty() {
+            return None;
+        }
+        self.complete_js_ts_scope_reads(&mut keys);
+        serde_json::to_value(Receipt {
+            selector, scope: scope.to_owned(), source: self.current.clone(), coverage: self.coverage,
+            read_digest: read_set_digest(&keys).digest(),
+            reads: keys.iter().map(Key::encode).collect::<Option<Vec<_>>>()?,
+            document, committed_tree: self.committed_tree.clone(),
+        }).ok()
+    }
 }
+
+mod incoming;
+pub(super) use incoming::Incoming;

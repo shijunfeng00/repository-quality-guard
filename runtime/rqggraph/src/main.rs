@@ -1438,21 +1438,17 @@ mod tests {
                 .lock()
                 .expect("provider panic diagnostics mutex") = stale_diagnostics;
 
-            let document = document_for(Arguments {
-                command: Command::Declarations,
-                repository: repository.clone(),
-                pretty: false,
-                target_fqn: None,
-                target_id: None,
-                file: None,
-                max_files: DEFAULT_MAX_FILES,
-                max_usages: DEFAULT_MAX_USAGES,
-                direction: None,
-                max_sites: 1000,
-                contracts_json: None,
-                python_only: false,
-            })
-            .expect("build declarations document");
+            let arguments = parse_arguments_from(
+                [
+                    OsString::from("declarations"),
+                    OsString::from("--repo"),
+                    repository.clone().into_os_string(),
+                ]
+                .into_iter(),
+            )
+            .expect("parse declarations arguments")
+            .expect("declarations is a query");
+            let document = document_for(arguments).expect("build declarations document");
 
             assert_eq!(
                 document["provider_panics"],

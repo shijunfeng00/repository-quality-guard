@@ -969,7 +969,11 @@ def _read_graph_document(
                 and arguments[1] in {"incoming", "outgoing"}
             ):
                 partition_keys = [
-                    [f"native-{arguments[1]}-partition-v1", item["file"], item["target_id"]]
+                    [
+                        f"native-{arguments[1]}-partition-v1",
+                        item["file"],
+                        item["target_id"],
+                    ]
                     for item in json.loads(arguments[2])
                 ]
                 command["rqg_partition_reads"] = {

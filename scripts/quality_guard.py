@@ -14,16 +14,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-def _prepare_dependencies() -> None:
-    """Select installed dependencies without downloading or building anything."""
-    from runtime.install_tools import ensure_supported_python
-
-    ensure_supported_python(download=False)
-    from runtime.install_dependencies import use_installed_runtime
-
-    use_installed_runtime(ROOT)
-
-
 def main(argv=None):
     """Resolve public commands before importing optional dependencies.
 
@@ -48,7 +38,12 @@ def run_workflow(argv: list[str] | None = None) -> int:
         QG workflow 的进程退出码。
     """
     try:
-        _prepare_dependencies()
+        from runtime.install_tools import ensure_supported_python
+
+        ensure_supported_python(download=False)
+        from runtime.install_dependencies import use_installed_runtime
+
+        use_installed_runtime(ROOT)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(
             f"[QG] 安装未就绪：{error}。请在 RQG 源码目录先运行 "
@@ -57,7 +52,7 @@ def run_workflow(argv: list[str] | None = None) -> int:
         )
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "3e91ef00f04b4693ef527fad8816bba30a99059a0aa293d6a6c761dfd5a5fab0"
+    seal = "0c87863920163969acfa260d88ee6df3435cf41acedb286f055fdf5dc996a3ca"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if argv and argv[0] == "test":

@@ -406,22 +406,25 @@ impl CallSummary {
         provider_panicked: bool,
     ) -> QueryTermination {
         if let Some(failure) = native_failure {
-            failure
-        } else if provider_panicked {
-            QueryTermination::Failed("native_call_provider_panicked".to_owned())
-        } else if self.complete_results == targets && self.partial_results == 0 {
-            QueryTermination::Complete
-        } else if self.cancelled_results > 0 {
-            QueryTermination::Cancelled
-        } else if self.truncated_results > 0 {
-            QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
-        } else {
-            let reason = match (self.partial_reasons.len(), self.partial_reasons.first()) {
-                (1, Some(reason)) => reason.clone(),
-                _ => "call_relation_or_workspace_coverage_incomplete".to_owned(),
-            };
-            QueryTermination::Partial(reason)
+            return failure;
         }
+        if provider_panicked {
+            return QueryTermination::Failed("native_call_provider_panicked".to_owned());
+        }
+        if self.complete_results == targets && self.partial_results == 0 {
+            return QueryTermination::Complete;
+        }
+        if self.cancelled_results > 0 {
+            return QueryTermination::Cancelled;
+        }
+        if self.truncated_results > 0 {
+            return QueryTermination::BudgetExhausted("call_relation_limit".to_owned());
+        }
+        let reason = match (self.partial_reasons.len(), self.partial_reasons.first()) {
+            (1, Some(reason)) => reason.clone(),
+            _ => "call_relation_or_workspace_coverage_incomplete".to_owned(),
+        };
+        QueryTermination::Partial(reason)
     }
 }
 
@@ -889,15 +892,17 @@ fn execute(
         }
         for (position, ((&index, target), fact)) in slots.iter().zip(&targets).zip(facts).enumerate() {
             let (references, receipt) = incoming.take(position);
-            match render(std::slice::from_ref(target), vec![fact], references) {
-                Ok(mut document) => {
-                    if let Some(receipt) = receipt && crate::provider_panic_diagnostics().is_empty() {
-                        document["rqg_interactive_read_receipt"] = receipt;
-                    }
-                    rows[index]["result"] = document;
+            let mut document = match render(std::slice::from_ref(target), vec![fact], references) {
+                Ok(document) => document,
+                Err(error) => {
+                    rows[index]["error"] = json!(error.to_string());
+                    continue;
                 }
-                Err(error) => rows[index]["error"] = json!(error.to_string()),
+            };
+            if let Some(receipt) = receipt && crate::provider_panic_diagnostics().is_empty() {
+                document["rqg_interactive_read_receipt"] = receipt;
             }
+            rows[index]["result"] = document;
         }
     }
     let mut models = rows

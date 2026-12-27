@@ -718,10 +718,11 @@ def enter_skill_environment(*, create: bool = True) -> None:
         with _bootstrap_single_flight(settings):
             if not python.is_file() or not (home / "pyvenv.cfg").is_file():
                 _log(f"准备 RQG 专用 Python 环境 {home}")
-                result = subprocess.run([sys.executable, "-m", "venv", str(home)])
+                result = subprocess.run(
+                    [sys.executable, "-m", "venv", str(home)],
+                    check=settings.offline_only,
+                )
                 if result.returncode:
-                    if settings.offline_only:
-                        result.check_returncode()
                     subprocess.run(
                         [
                             find_uv(),

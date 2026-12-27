@@ -267,10 +267,13 @@ def load_graph(
                 not isinstance(payload, dict)
                 or not isinstance(payload.get("symbols"), list)
                 or not isinstance(payload.get("edges"), list)
-                or (not statistics_only and (
-                    not isinstance(payload.get("includes"), list)
-                    or not isinstance(payload.get("cpp_provider_coverage"), dict)
-                ))
+                or (
+                    not statistics_only
+                    and (
+                        not isinstance(payload.get("includes"), list)
+                        or not isinstance(payload.get("cpp_provider_coverage"), dict)
+                    )
+                )
                 or not isinstance(payload.get("side_effects"), list)
             ):
                 raise ValueError(f"缓存结构损坏，需显式清理: {cache_file}")

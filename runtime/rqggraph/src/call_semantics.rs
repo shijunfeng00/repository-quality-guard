@@ -596,10 +596,12 @@ pub fn call_return_projection(
             Arc::clone(artifact)
         } else {
             let mut budget = SemanticBudget::default();
+            let timing = brokk_bifrost_core::profiling::scope_with(|| "rqg.returns.materialize".to_owned());
             let outcome = workspace.materialize_program_semantics(
                 &site.file,
                 &mut SemanticRequest::new(&mut budget, &cancellation),
             );
+            drop(timing);
             let Ok(outcome) = outcome else {
                 diagnostics.push(unavailable(site, "caller_artifact_materialization_failed"));
                 continue;
@@ -656,11 +658,13 @@ pub fn call_return_projection(
         }
 
         let mut budget = SemanticBudget::default();
+        let timing = brokk_bifrost_core::profiling::scope_with(|| "rqg.returns.dispatch".to_owned());
         let dispatch_outcome = DispatchOracle::resolve_call(
             &oracle,
             &call_handle,
             &mut SemanticRequest::new(&mut budget, &cancellation),
         );
+        drop(timing);
         let Ok(dispatch_outcome) = dispatch_outcome else {
             diagnostics.push(unavailable(site, "dispatch_query_failed"));
             continue;
@@ -686,6 +690,7 @@ pub fn call_return_projection(
             continue;
         }
 
+        let timing = brokk_bifrost_core::profiling::scope_with(|| "rqg.returns.binding".to_owned());
         let bindings_outcome = ValueFlowOracle::call_bindings(
             &oracle,
             &call_handle,
@@ -693,6 +698,7 @@ pub fn call_return_projection(
             &OracleCallContext::default(),
             &mut SemanticRequest::new(&mut budget, &cancellation),
         );
+        drop(timing);
         let Ok(bindings_outcome) = bindings_outcome else {
             diagnostics.push(unavailable(site, "call_binding_query_failed"));
             continue;

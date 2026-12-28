@@ -9,10 +9,8 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-import tarfile
 import tempfile
 import time
-from urllib.request import urlopen
 
 _NODE_VERSION = "22.24.0"
 _UV_VERSION = "0.12.5"
@@ -86,6 +84,8 @@ def _download(tool: str, url: str, destination: Path, *, offline: bool = False) 
     if not sys.platform.startswith("linux") or platform.machine() not in _LINUX_ASSETS:
         raise RuntimeError(f"当前平台缺少 {tool}，没有 RQG 托管下载项")
     print(f"[RQG] 正在补齐 {tool}", file=sys.stderr, flush=True)
+    from urllib.request import urlopen
+
     for attempt in range(2):
         digest = hashlib.sha256()
         try:
@@ -115,6 +115,8 @@ def _unpack_tool(
 
     Publish the verified directory into the shared cache in one rename.
     """
+    import tarfile
+
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         directory = Path(staging)
@@ -156,8 +158,11 @@ def find_uv(*, download: bool = True) -> str | None:
     return str(managed / "uv")
 
 
-def ensure_supported_python() -> None:
+def ensure_supported_python(*, download: bool = True) -> None:
     """Select an interpreter with the required standard library.
+
+    Args:
+        download: Allow provisioning a new interpreter when none is present.
 
     Returns:
         None when already running on Python 3.11 or later. A successful switch replaces
@@ -174,7 +179,9 @@ def ensure_supported_python() -> None:
             is not None
         ):
             os.execv(candidate, [candidate, *sys.argv])
-    uv = find_uv()
+    uv = find_uv(download=download)
+    if uv is None:
+        raise RuntimeError("找不到已安装的 Python 3.11+")
     find = [
         uv,
         "python",
@@ -182,11 +189,12 @@ def ensure_supported_python() -> None:
         "--no-config",
         "--no-project",
         "--managed-python",
+        "--offline",
         "3.12",
     ]
     python = _probe(find)
     if not python:
-        if os.getenv("RQG_OFFLINE_ONLY") == "1":
+        if not download or os.getenv("RQG_OFFLINE_ONLY") == "1":
             raise RuntimeError("离线缓存没有支持的 Python 3.11+")
         subprocess.run(
             [uv, "python", "install", "--no-config", "--no-bin", "3.12"],
@@ -210,12 +218,15 @@ def _linux_node(folder: Path, environment: dict[str, str]) -> bool:
     return _probe([node, "-e", probe], env=environment) is not None
 
 
-def ensure_node(environment: dict[str, str], *, require_npm: bool = False) -> None:
+def ensure_node(
+    environment: dict[str, str], *, require_npm: bool = False, download: bool = True
+) -> None:
     """Prepare a native Node.js executable for Linux and WSL.
 
     Args:
         environment: Subprocess environment whose PATH is updated when required.
         require_npm: Require a usable npm candidate when installing locked packages.
+        download: Allow provisioning a native Node.js distribution when missing.
 
     Returns:
         None after selecting a native executable or on platforms outside this bootstrap.
@@ -243,6 +254,8 @@ def ensure_node(environment: dict[str, str], *, require_npm: bool = False) -> No
         if needs_path:
             prepend_path(folder, environment)
         return
+    if not download:
+        raise RuntimeError("找不到已安装的 Linux Node.js 18+")
     url = f"https://nodejs.org/dist/v{_NODE_VERSION}/{artifact}.tar.xz"
     _unpack_tool(
         "node", url, managed, offline=environment.get("RQG_OFFLINE_ONLY") == "1"

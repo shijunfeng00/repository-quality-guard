@@ -120,6 +120,14 @@ pub(crate) fn entry_references(
         max_files,
         max_references,
     );
+    project_entry_references(&references, max_files, max_references)
+}
+
+pub(crate) fn project_entry_references(
+    references: &brokk_bifrost_analysis::analyzer::usages::QueryResult,
+    max_files: usize,
+    max_references: usize,
+) -> Option<EntryReferences> {
     if references.proof_authority != UsageProofAuthority::Native
         || references.graph_failure.is_some()
     {

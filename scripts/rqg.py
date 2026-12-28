@@ -1,18 +1,15 @@
 """Standard-library front door for installed and source RQG commands."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
-import shlex
-import sysconfig
 import sys
-import tempfile
 
 SKILL = Path(".agents/skills/repository-quality-guard")
 FLOW = """找复用 → 追影响 → 运行测试 → 审计 → 复核
+  rqg install                      准备依赖和 Graph
   rqg api search "price"           查找已有接口
   rqg graph show --symbol price    查看上下游和定义
   rqg test --list                  选择测试范围
@@ -22,6 +19,10 @@ FLOW = """找复用 → 追影响 → 运行测试 → 审计 → 复核
 使用 rqg COMMAND --help 逐级查看。
 在项目或子目录运行，裸目录可通过 --repo PATH 指定项目。"""
 HELP = {
+    "install": (
+        "install [--build_type {fat-lto,thin-lto,debug}] [--destination DIR] "
+        "[--profile PROFILE]\n准备依赖和 Graph，可任选部署目录。"
+    ),
     "rule": "rule CODE [CODE ...] [--json]\n例如 rqg rule QG195 QG004。离线按序查修复卡，修复后重跑 audit。",
     "test": "test [--tests-root DIR] [--list] [--file PATH | --files PATH ...] [--case ID] [--report FILE]\n例如 rqg test --file tests/test_api.py。保留 rqgtest 原回执和退出码，之后运行 audit。",
     "audit": "audit [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--json-output FILE] [--mode MODE] [--targets-manifest FILE] [--semantic-cache]\n--mode ignore-diff --semantic-cache 复用单项目旧报告，跨快照草稿需复核。\n例如 rqg audit --staged。3 表示报告待补全，按报告填写后执行相同范围的 verify。",
@@ -84,6 +85,11 @@ def install(root):
     Returns:
         无返回值。安装命令并记录绑定。
     """
+    import hashlib
+    import shlex
+    import sysconfig
+    import tempfile
+
     isolated = sys.prefix != sys.base_prefix
     folder = (
         Path(sys.executable).parent
@@ -121,22 +127,33 @@ def install(root):
     print(f"rqg 已安装。运行 {dest} --help 查看命令。", file=sys.stderr)
 
 
-def locate(repo):
+def locate(repo, *, source_only=False):
     """Only load explicitly installed trees. Prefer a local deployment to a source checkout.
 
     Args:
         repo: 命令针对的项目目录。
+        source_only: 安装命令需要包含 Graph 还原配方的源码目录。
 
     Returns:
         显式安装且可用于该项目的 RQG 根目录。
     """
     folder = Path(__file__).parent / "rqg-roots"
     if not folder.is_dir():
-        raise ValueError("请运行 python scripts/install_source.py 安装 rqg")
+        raise ValueError(
+            "请在 RQG 源码目录运行 python3 scripts/quality_guard.py install"
+        )
     roots = {
         Path(os.fsdecode(f.read_bytes())) for f in folder.iterdir() if len(f.name) == 64
     }
     active = {r for r in roots if (r / "scripts/quality_guard.py").is_file()}
+    if source_only:
+        active = {
+            r for r in active if (r / "runtime/rqggraph/crates/restore.py").is_file()
+        }
+        if not active:
+            raise ValueError(
+                "请在 RQG 源码目录运行 python3 scripts/quality_guard.py install"
+            )
     for base in (repo, *repo.parents):
         if base / SKILL in active:
             return base / SKILL
@@ -166,6 +183,17 @@ def dispatch(args, root=None):
         print(FLOW)
         return 0
     command = args[0]
+    if command == "install":
+        if root is None and {"-h", "--help"}.intersection(args):
+            print("rqg " + HELP["install"])
+            return 0
+        source = root or locate(project(Path.cwd()), source_only=True)
+        if not (source / "runtime/rqggraph/crates/restore.py").is_file():
+            raise ValueError(
+                "请在 RQG 源码目录运行 python3 scripts/quality_guard.py install"
+            )
+        runpy.run_path(str(source / "scripts/install_source.py"))["main"](args[1:])
+        return 0
     if command not in HELP and command not in (
         "doc-search",
         "doc-generate",

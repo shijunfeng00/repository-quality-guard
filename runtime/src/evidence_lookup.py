@@ -966,14 +966,19 @@ def _read_graph_document(
             if (
                 state.get("partition_reads") is True
                 and operation == "calls-batch"
-                and arguments[1] == "outgoing"
+                and arguments[1] in {"incoming", "outgoing"}
             ):
                 partition_keys = [
-                    ["native-outgoing-partition-v1", item["file"], item["target_id"]]
+                    [
+                        f"native-{arguments[1]}-partition-v1",
+                        item["file"],
+                        item["target_id"],
+                    ]
                     for item in json.loads(arguments[2])
                 ]
                 command["rqg_partition_reads"] = {
                     "scope": trace_cache.facts.identity,
+                    "encoding": "opaque-json-v1",
                     "items": [trace_cache.facts.load(key) for key in partition_keys],
                 }
             else:
@@ -3468,7 +3473,7 @@ def _execute_query(parsed: argparse.Namespace) -> int:
             snapshot = _source_snapshot(repo)
             from runtime.src.evidence_statistics import graph_statistics
 
-            graph, _, _ = load_graph(snapshot, ROOT, None)
+            graph, _, _ = load_graph(snapshot, ROOT, None, statistics_only=True)
             parts.append(graph_statistics(graph, machine=parsed.json))
         if parsed.symbol is not None or parsed.file is not None:
             evidence, return_code = _render_native_evidence(parsed, repo)

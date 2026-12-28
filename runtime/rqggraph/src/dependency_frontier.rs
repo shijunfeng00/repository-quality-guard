@@ -1,10 +1,10 @@
-//! Limit independent outgoing work in one frozen native Graph workspace.
+//! Limit independent call targets in one frozen native Graph workspace.
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use brokk_bifrost_analysis::analyzer::i_analyzer::{IAnalyzer, capture_query_reads};
+use brokk_bifrost_analysis::analyzer::i_analyzer::{IAnalyzer, ReadAttribution, capture_query_reads, read_attribution_records_reads};
 use brokk_bifrost_flow::value_flow::ValueFlowCache;
 use brokk_bifrost_python_analysis::analyzer::python::native_request::FrozenCallTargets;
 use serde_json::Value;
@@ -104,15 +104,19 @@ pub(super) fn map(
     length: usize,
     analyzer: &dyn IAnalyzer,
     memo: FrozenCallTargets,
+    replay_only: bool,
     work: impl Fn(usize) -> Result<Value, String> + Sync,
 ) -> Option<Vec<Result<Value, String>>> {
     let workers = worker_count(length);
     if workers < 2
         || analyzer.active_query_cancellation().is_some()
-        || analyzer.read_ledger_attached()
+        || read_attribution_records_reads(|| analyzer.read_ledger_attached())
+        || (replay_only && (analyzer.active_semantic_model_snapshot().is_some()
+            || analyzer.semantic_model_overlay().is_some()))
     {
         return None;
     }
+    let attribution = ReadAttribution::for_request();
     let cache = active_cache();
     let next = AtomicUsize::new(0);
     let started = Instant::now();
@@ -120,6 +124,9 @@ pub(super) fn map(
         let mut threads = Vec::with_capacity(workers);
         for _ in 0..workers {
             let task = || {
+                // A sibling can transiently open its own ledger. Native
+                // verification must never broadcast reads into that ledger.
+                let _attribution = attribution.install();
                 let mut rows = Vec::new();
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
@@ -128,7 +135,9 @@ pub(super) fn map(
                     }
                     let answer = catch_unwind(AssertUnwindSafe(|| {
                         enter_cache(cache.clone(), || memo.enter(|| {
-                            capture_query_reads(analyzer, || work(index)).0
+                            // Verification must run outside a read ledger. Dirty
+                            // workspaces never publish new partition receipts.
+                            if replay_only { work(index) } else { capture_query_reads(analyzer, || work(index)).0 }
                         }))
                     }));
                     rows.push((index, answer));
@@ -144,7 +153,12 @@ pub(super) fn map(
         && crate::provider_panic_diagnostics().is_empty()
         && ordered.iter().all(|(_, row)| row.as_ref().ok().and_then(|row| row.as_ref().ok())
             .is_some_and(|row| {
-                matches!(row["provider_run"]["termination"]["status"].as_str(), Some("complete" | "partial"))
+                let termination = &row["provider_run"]["termination"];
+                (matches!(termination["status"].as_str(), Some("complete" | "partial"))
+                    || (replay_only && row["direction"] == "incoming"
+                        && row["status"] == "partial" && row["query"]["targets_cancelled"] == 0
+                        && termination["status"] == "budget_exhausted"
+                        && termination["reason"] == "call_relation_limit"))
                     && row["native_semantics"]["query_stopped"] != true
             }));
     if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {

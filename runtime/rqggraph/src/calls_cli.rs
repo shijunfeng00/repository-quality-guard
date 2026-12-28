@@ -353,8 +353,83 @@ fn sort_projection_rows(
     });
 }
 
+/// Fold per-target evidence into the public batch counters and termination.
+/// A partial target never upgrades to complete when another target succeeds.
+#[derive(Default)]
+struct CallSummary {
+    complete_results: usize,
+    partial_results: usize,
+    truncated_results: usize,
+    cancelled_results: usize,
+    scanned_files: usize,
+    scanned_source_bytes: usize,
+    examined_candidates: usize,
+    caller_inventory_complete: usize,
+    caller_inventory_incomplete: usize,
+    caller_inventory_unknown: usize,
+    partial_reasons: std::collections::BTreeSet<String>,
+}
+
+impl CallSummary {
+    fn record(&mut self, result: &CallRelationResult, inventory: &str, termination: QueryTermination) {
+        match inventory {
+            "complete" => self.caller_inventory_complete += 1,
+            "incomplete" => self.caller_inventory_incomplete += 1,
+            "unknown" => self.caller_inventory_unknown += 1,
+            _ => {}
+        }
+        if result.cancelled {
+            self.cancelled_results += 1;
+        }
+        if result.truncated {
+            self.truncated_results += 1;
+        }
+        match termination {
+            QueryTermination::Complete => self.complete_results += 1,
+            QueryTermination::Cancelled => self.partial_results += 1,
+            QueryTermination::Partial(reason)
+            | QueryTermination::BudgetExhausted(reason)
+            | QueryTermination::Failed(reason) => {
+                self.partial_results += 1;
+                self.partial_reasons.insert(reason);
+            }
+        }
+        self.scanned_files += result.work.scanned_files;
+        self.scanned_source_bytes += result.work.scanned_source_bytes;
+        self.examined_candidates += result.work.examined_candidates;
+    }
+
+    fn termination(
+        &self,
+        targets: usize,
+        native_failure: Option<QueryTermination>,
+        provider_panicked: bool,
+    ) -> QueryTermination {
+        if let Some(failure) = native_failure {
+            return failure;
+        }
+        if provider_panicked {
+            return QueryTermination::Failed("native_call_provider_panicked".to_owned());
+        }
+        if self.complete_results == targets && self.partial_results == 0 {
+            return QueryTermination::Complete;
+        }
+        if self.cancelled_results > 0 {
+            return QueryTermination::Cancelled;
+        }
+        if self.truncated_results > 0 {
+            return QueryTermination::BudgetExhausted("call_relation_limit".to_owned());
+        }
+        let reason = match (self.partial_reasons.len(), self.partial_reasons.first()) {
+            (1, Some(reason)) => reason.clone(),
+            _ => "call_relation_or_workspace_coverage_incomplete".to_owned(),
+        };
+        QueryTermination::Partial(reason)
+    }
+}
+
 fn execute(
-    arguments: Arguments, batch: Option<Vec<Selector>>, partitions: Option<Value>,
+    arguments: Arguments, batch: Option<Vec<Selector>>, mut partitions: Option<Value>,
 ) -> Result<Value, Box<dyn Error>> {
     if let Some(file) = arguments.file.as_deref() {
         validate_relative_path(file)?;
@@ -403,17 +478,14 @@ fn execute(
         results
     };
 
-    let unsupported_files = files
-        .iter()
-        .filter(|file| !analyzer.is_analyzed(file))
-        .count();
-    let workspace_has_gaps = !omissions.is_empty()
-        || unsupported_files > 0
-        || files.iter().any(|file| {
-            analyzer.is_analyzed(file) && adapter.parse_completeness(file).label() == "partial"
-        });
+    let coverage = crate::interactive_reads::session_workspace_coverage(
+        &workspace, &adapter, &source_snapshot, &files, !omissions.is_empty(),
+    )?;
+    let unsupported_files = coverage.unsupported;
+    let workspace_has_gaps = !omissions.is_empty() || unsupported_files > 0 || coverage.partial;
     let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],
-                  facts: Vec<CallRelationResult>|
+                  facts: Vec<CallRelationResult>,
+                  mut shared: Option<Option<crate::entry_coverage::EntryReferences>>|
      -> Result<Value, Box<dyn Error>> {
         let mut results: Vec<_> = targets.iter().zip(facts).collect();
         let relation_panics = crate::provider_panic_diagnostics();
@@ -432,19 +504,9 @@ fn execute(
         let mut call_rows = Vec::new();
         let mut external_terminal_rows = Vec::new();
         let mut diagnostic_rows = Vec::new();
-        let mut complete_results = 0usize;
-        let mut partial_results = 0usize;
-        let mut truncated_results = 0usize;
-        let mut cancelled_results = 0usize;
+        let mut summary = CallSummary::default();
         let mut proven_sites = 0usize;
         let mut unproven_sites = 0usize;
-        let mut scanned_files = 0usize;
-        let mut scanned_source_bytes = 0usize;
-        let mut examined_candidates = 0usize;
-        let mut caller_inventory_complete = 0usize;
-        let mut caller_inventory_incomplete = 0usize;
-        let mut caller_inventory_unknown = 0usize;
-        let mut partial_reasons = std::collections::BTreeSet::new();
 
         let entry_cancellation = CancellationToken::default();
         let entries = EntryEvidence::new(&workspace, &source_snapshot, &entry_cancellation);
@@ -473,18 +535,6 @@ fn execute(
             let target_record = crate::declaration_record(target, analyzer);
             target_rows.push(target_record);
             let inventory = inventory_label(result, arguments.direction);
-            match inventory {
-                "complete" => caller_inventory_complete += 1,
-                "incomplete" => caller_inventory_incomplete += 1,
-                "unknown" => caller_inventory_unknown += 1,
-                _ => {}
-            }
-            if result.cancelled {
-                cancelled_results += 1;
-            }
-            if result.truncated {
-                truncated_results += 1;
-            }
             let termination = query_termination(
                 result,
                 arguments.direction,
@@ -498,7 +548,9 @@ fn execute(
                 && !written_caller_complete
                 && target.is_callable()
             {
-                entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+                shared.take().unwrap_or_else(|| {
+                    entry_references(analyzer, target, arguments.max_files, arguments.max_sites)
+                })
             } else {
                 None
             };
@@ -518,21 +570,7 @@ fn execute(
                 "truncated": result.truncated,
                 "cancelled": result.cancelled,
             }));
-            match termination {
-                QueryTermination::Complete => complete_results += 1,
-                QueryTermination::BudgetExhausted(reason) => {
-                    partial_results += 1;
-                    partial_reasons.insert(reason);
-                }
-                QueryTermination::Cancelled => partial_results += 1,
-                QueryTermination::Partial(reason) | QueryTermination::Failed(reason) => {
-                    partial_results += 1;
-                    partial_reasons.insert(reason);
-                }
-            }
-            scanned_files += result.work.scanned_files;
-            scanned_source_bytes += result.work.scanned_source_bytes;
-            examined_candidates += result.work.examined_candidates;
+            summary.record(result, inventory, termination);
             for (site, binding) in result.sites.iter().zip(&binding_evidence) {
                 match site.proof {
                     UsageProof::Proven => proven_sites += 1,
@@ -608,28 +646,11 @@ fn execute(
         #[cfg(not(feature = "flow"))]
         let native_failure: Option<QueryTermination> = None;
         let provider_panics = crate::provider_panic_diagnostics();
-        let all_complete = complete_results == results.len() && partial_results == 0;
-        let query_termination = if let Some(failure) = native_failure {
-            failure
-        } else if !provider_panics.is_empty() {
-            QueryTermination::Failed("native_call_provider_panicked".to_owned())
-        } else if all_complete {
-            QueryTermination::Complete
-        } else if cancelled_results > 0 {
-            QueryTermination::Cancelled
-        } else if truncated_results > 0 {
-            QueryTermination::BudgetExhausted("call_relation_limit".to_owned())
-        } else {
-            let reason = if partial_reasons.len() == 1 {
-                partial_reasons
-                    .into_iter()
-                    .next()
-                    .expect("one partial reason was counted")
-            } else {
-                "call_relation_or_workspace_coverage_incomplete".to_owned()
-            };
-            QueryTermination::Partial(reason)
-        };
+        let query_termination = summary.termination(
+            results.len(),
+            native_failure,
+            !provider_panics.is_empty(),
+        );
         let status = match &query_termination {
             QueryTermination::Complete => "complete",
             QueryTermination::BudgetExhausted(_) => "partial",
@@ -698,19 +719,19 @@ fn execute(
             "query": {
                 "completion": status,
                 "targets_queried": results.len(),
-                "targets_complete": complete_results,
-                "targets_partial": partial_results,
-                "targets_truncated": truncated_results,
-                "targets_cancelled": cancelled_results,
+                "targets_complete": summary.complete_results,
+                "targets_partial": summary.partial_results,
+                "targets_truncated": summary.truncated_results,
+                "targets_cancelled": summary.cancelled_results,
                 "caller_inventory": {
-                    "complete": caller_inventory_complete,
-                    "incomplete": caller_inventory_incomplete,
-                    "unknown": caller_inventory_unknown,
+                    "complete": summary.caller_inventory_complete,
+                    "incomplete": summary.caller_inventory_incomplete,
+                    "unknown": summary.caller_inventory_unknown,
                     "not_applicable": arguments.direction == Direction::Outgoing,
                 },
-                "scanned_files": scanned_files,
-                "scanned_source_bytes": scanned_source_bytes,
-                "examined_candidates": examined_candidates,
+                "scanned_files": summary.scanned_files,
+                "scanned_source_bytes": summary.scanned_source_bytes,
+                "examined_candidates": summary.examined_candidates,
             },
             "workspace_calls": {
                 "call_sites": call_rows.len(),
@@ -733,7 +754,7 @@ fn execute(
     };
     let Some(items) = batch else {
         let targets = resolve(&arguments)?;
-        return render(&targets, serial(&targets));
+        return render(&targets, serial(&targets), None);
     };
     let mut rows = Vec::with_capacity(items.len());
     let mut targets = Vec::with_capacity(items.len());
@@ -755,35 +776,44 @@ fn execute(
         }
         rows.push(row);
     }
-    let partition_scope = partitions.as_ref().and_then(|request| request["scope"].as_str());
-    let prior = partitions.as_ref().and_then(|request| request["items"].as_array())
+    let scope = partitions.as_ref().and_then(|request| request["scope"].as_str()).map(str::to_owned);
+    let partition_scope = scope.as_deref();
+    let opaque = partitions.as_ref().is_some_and(|request| request["encoding"] == "opaque-json-v1");
+    let mut prior = partitions.as_mut().and_then(|request| request["items"].as_array_mut())
         .filter(|prior| prior.len() == rows.len());
     let read_context = if prior.is_some() && partition_scope.is_some()
-        && arguments.direction == Direction::Outgoing
         && crate::plain_source_session(project.root())?
         && source_snapshot.coverage.listing_complete
     {
-        let coverage = crate::interactive_reads::workspace_coverage(analyzer, &adapter, &files)?;
-        Some(crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, coverage))
+        let mut context = crate::interactive_reads::Context::new(project.root(), &source_snapshot, &workspace, &coverage);
+        context.opaque = opaque;
+        Some(context)
     } else {
         None
     };
     let selectors = slots.iter().map(|&index| json!(["outgoing", rows[index]["file"], rows[index]["target_id"]]))
         .collect::<Vec<_>>();
-    let reused = slots.iter().zip(&selectors).map(|(&index, selector)| {
-        let old = prior?.get(index)?.clone();
-        if old.is_null() {
+    let recording = brokk_bifrost_analysis::analyzer::i_analyzer::read_attribution_records_reads(
+        || analyzer.read_ledger_attached(),
+    );
+    let pending = slots.iter().zip(&selectors).map(|(&index, selector)| {
+        let old = prior.as_deref_mut()?.get_mut(index)?.take();
+        if old.is_null() || recording {
             return None;
         }
-        read_context.as_ref()?.replay(selector.clone(), partition_scope?, old)
+        let expected = (arguments.direction == Direction::Outgoing).then_some(selector);
+        read_context.as_ref()?.prepare(expected, partition_scope?, old)
     }).collect::<Vec<_>>();
     let capture_partitions = read_context.as_ref().is_some_and(|context| context.committed_tree.is_some());
     let outgoing = |index: usize| {
-        if let Some(document) = &reused[index] {
-            return Ok(document.clone());
+        if let Some(item) = &pending[index]
+            && let Some(context) = &read_context
+            && let Some(document) = context.replay_outgoing(&selectors[index], item)
+        {
+            return Ok(document);
         }
         let target = std::slice::from_ref(&targets[index]);
-        let execute = || render(target, serial(target));
+        let execute = || render(target, serial(target), None);
         if let Some(context) = &read_context && let Some(scope) = partition_scope {
             context.capture(selectors[index].clone(), scope, "outgoing_partition", execute, true)
         } else {
@@ -791,11 +821,34 @@ fn execute(
         }
     };
     #[cfg(feature = "flow")]
-    let concurrent = if arguments.direction == Direction::Outgoing && !capture_partitions
+    let concurrent = if !capture_partitions
+        && (arguments.direction == Direction::Outgoing || read_context.is_some())
         && let Some(memo) = crate::dependency_frontier::active_memo()
     {
-        crate::dependency_frontier::map(targets.len(), analyzer, memo, |index| {
-            outgoing(index).map_err(|error| error.to_string())
+        crate::dependency_frontier::map(targets.len(), analyzer, memo, read_context.is_some(), |index| {
+            if arguments.direction == Direction::Outgoing {
+                return outgoing(index).map_err(|error| error.to_string());
+            }
+            let target = std::slice::from_ref(&targets[index]);
+            let mut incoming = crate::interactive_reads::Incoming::new(
+                read_context.as_ref().zip(partition_scope), target, std::slice::from_ref(&pending[index]),
+                arguments.max_files, arguments.max_sites,
+            );
+            let facts = adapter.incoming_with_evidence(
+                target, arguments.max_files, arguments.max_sites, Some(&mut incoming),
+            );
+            if facts.len() != 1 {
+                return Err("incomplete incoming call".to_owned());
+            }
+            // A semantic omission is a finished, partial projection. Keep
+            // its original status. Retry operational failures as a batch.
+            if facts[0].cancelled || facts[0].diagnostics.iter().any(|d| !matches!(d.code,
+                CallRelationDiagnosticCode::CandidatesOmitted | CallRelationDiagnosticCode::TargetsAmbiguous))
+            {
+                return Err("incoming query requires batch fallback".to_owned());
+            }
+            let (references, _) = incoming.take(0);
+            render(target, facts, references).map_err(|error| error.to_string())
         })
     } else {
         None
@@ -810,7 +863,7 @@ fn execute(
                 Err(error) => rows[index]["error"] = json!(error),
             }
         }
-    } else if read_context.is_some() {
+    } else if read_context.is_some() && arguments.direction == Direction::Outgoing {
         for (position, index) in slots.into_iter().enumerate() {
             match outgoing(position) {
                 Ok(document) => rows[index]["result"] = document,
@@ -818,21 +871,38 @@ fn execute(
             }
         }
     } else {
+        let mut incoming = crate::interactive_reads::Incoming::new(
+            read_context.as_ref().zip(partition_scope), &targets, &pending,
+            arguments.max_files, arguments.max_sites,
+        );
         let facts = match arguments.direction {
             Direction::Incoming if !targets.is_empty() => catch_unwind(AssertUnwindSafe(|| {
-                adapter.incoming_batch(&targets, arguments.max_files, arguments.max_sites)
+                adapter.incoming_with_evidence(
+                    &targets, arguments.max_files, arguments.max_sites, Some(&mut incoming),
+                )
             }))
-            .unwrap_or_else(|_| serial(&targets)),
+            .unwrap_or_else(|_| {
+                incoming.clear();
+                serial(&targets)
+            }),
             _ => serial(&targets),
         };
         if facts.len() != targets.len() {
             return Err("incomplete call batch".into());
         }
-        for ((index, target), fact) in slots.into_iter().zip(&targets).zip(facts) {
-            match render(std::slice::from_ref(target), vec![fact]) {
-                Ok(document) => rows[index]["result"] = document,
-                Err(error) => rows[index]["error"] = json!(error.to_string()),
+        for (position, ((&index, target), fact)) in slots.iter().zip(&targets).zip(facts).enumerate() {
+            let (references, receipt) = incoming.take(position);
+            let mut document = match render(std::slice::from_ref(target), vec![fact], references) {
+                Ok(document) => document,
+                Err(error) => {
+                    rows[index]["error"] = json!(error.to_string());
+                    continue;
+                }
+            };
+            if let Some(receipt) = receipt && crate::provider_panic_diagnostics().is_empty() {
+                document["rqg_interactive_read_receipt"] = receipt;
             }
+            rows[index]["result"] = document;
         }
     }
     let mut models = rows

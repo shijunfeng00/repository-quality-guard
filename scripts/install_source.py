@@ -8,13 +8,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main():
+def main(argv=None):
     """Parse source installation modes and invoke the selected installer.
+
+    Args:
+        argv: Installer arguments without the subcommand. Defaults to the process arguments.
 
     Returns:
         None on success. Invalid options and install failures exit with a diagnostic.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="rqg install", description=__doc__)
     parser.add_argument(
         "--rqgtest-source", type=Path, help="显式指定可信 SDK，强制重装"
     )
@@ -38,7 +41,7 @@ def main():
     )
     parser.add_argument("--destination", type=Path, help="安装后部署到目标 Skill 目录")
     parser.add_argument("--profile", help="部署使用的可信 Profile")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.build_type and (args.skip_graph or args.debug_graph):
         parser.error("--build_type 不能与 --skip-graph 或 --debug-graph 一起使用")
     if args.profile and not args.destination:
@@ -94,10 +97,10 @@ def install(args):
         if args.profile:
             command.extend(["--profile", args.profile])
         subprocess.run(command, check=True)
-    else:
-        from scripts.rqg import install as install_command
 
-        install_command(ROOT)
+    from scripts.rqg import install as install_command
+
+    install_command(ROOT)
 
 
 if __name__ == "__main__":

@@ -1181,7 +1181,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             format!("rqg.session.request.{operation}")
         });
         let result = (|| -> Result<Value, Box<dyn Error>> {
-            let request = parsed?;
+            let mut request = parsed?;
+            let partition_reads = request.get_mut("rqg_partition_reads").map(Value::take);
             let args = request
                 .get("argv")
                 .and_then(Value::as_array)
@@ -1257,8 +1258,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = Some(current));
             let metadata_only = arguments.command == Command::ModelInputs;
             let partitions = (frontier_enabled()
-                && batch.as_ref().is_some_and(|(direction, _)| *direction == calls_cli::Direction::Outgoing))
-                .then(|| request.get("rqg_partition_reads").cloned())
+                && batch.is_some())
+                .then_some(partition_reads)
                 .flatten();
             let partitioned = partitions.is_some();
             let run = || -> Result<Value, Box<dyn Error>> {
@@ -1333,6 +1334,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         })();
         SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
         if result.is_err() || !provider_panic_diagnostics().is_empty() {
+            interactive_reads::clear_replay();
             if let Some(memo) = &frozen_calls { memo.clear(); }
             #[cfg(feature = "flow")]
             if let Some(cache) = &frontier_cache {
@@ -1436,21 +1438,17 @@ mod tests {
                 .lock()
                 .expect("provider panic diagnostics mutex") = stale_diagnostics;
 
-            let document = document_for(Arguments {
-                command: Command::Declarations,
-                repository: repository.clone(),
-                pretty: false,
-                target_fqn: None,
-                target_id: None,
-                file: None,
-                max_files: DEFAULT_MAX_FILES,
-                max_usages: DEFAULT_MAX_USAGES,
-                direction: None,
-                max_sites: 1000,
-                contracts_json: None,
-                python_only: false,
-            })
-            .expect("build declarations document");
+            let arguments = parse_arguments_from(
+                [
+                    OsString::from("declarations"),
+                    OsString::from("--repo"),
+                    repository.clone().into_os_string(),
+                ]
+                .into_iter(),
+            )
+            .expect("parse declarations arguments")
+            .expect("declarations is a query");
+            let document = document_for(arguments).expect("build declarations document");
 
             assert_eq!(
                 document["provider_panics"],

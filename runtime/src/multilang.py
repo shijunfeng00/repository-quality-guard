@@ -211,6 +211,7 @@ def _node_facts_batch(
     snapshots: list[RepositoryAnalysisSnapshot],
     *,
     graph_facts: bool = True,
+    statistics_only: bool = False,
     work_receipts: list[dict[str, Any]] | None = None,
 ) -> list[list[dict[str, Any]]]:
     """使用随 Skill 发布的 parser 从统一快照提取 JS/TS/CSS 事实。
@@ -218,6 +219,7 @@ def _node_facts_batch(
     Args:
         snapshots: 已读取源文件的统一仓库快照。
         graph_facts: 显式图查询需要的签名、文档和控制流事实；质量规则仅取其消费事实。
+        statistics_only: 保留拓扑事实，省略统计不读取的局部值流和文档。
 
     Returns:
         按输入快照顺序排列的 JS/TS/CSS 静态事实列表。
@@ -233,6 +235,7 @@ def _node_facts_batch(
                 "language": snapshot.language_units[path].language,
                 "source": snapshot.language_units[path].source,
                 "graph_facts": graph_facts,
+                **({"statistics_only": True} if statistics_only else {}),
             }
             for path in snapshot.language_paths
             if snapshot.language_units[path].language in _NODE_LANGUAGES
@@ -360,18 +363,24 @@ def _node_facts_batch(
 
 
 def node_facts(
-    snapshot: RepositoryAnalysisSnapshot, *, graph_facts: bool = True
+    snapshot: RepositoryAnalysisSnapshot,
+    *,
+    graph_facts: bool = True,
+    statistics_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract Node parser facts from one immutable snapshot.
 
     Args:
         snapshot: Source and configuration inputs captured for the repository.
         graph_facts: Include compiler graph projections when requested.
+        statistics_only: Retain topology facts and omit unused details.
 
     Returns:
         Script and CSS facts in snapshot order.
     """
-    return _node_facts_batch([snapshot], graph_facts=graph_facts)[0]
+    return _node_facts_batch(
+        [snapshot], graph_facts=graph_facts, statistics_only=statistics_only
+    )[0]
 
 
 def _script_usage(

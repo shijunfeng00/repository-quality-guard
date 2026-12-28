@@ -453,6 +453,10 @@ function referencedFunction(expr, checker, filesByAbsolutePath, propertyFacts, s
 
 const scriptWork = {programs: 0, source_parses: 0, source_reuses: 0, syntax_collections: 0, property_collections: 0, project_hits: 0, project_misses: 0};
 
+function scriptProjection(item) {
+  return item.graph_facts === false ? false : item.statistics_only === true ? 'statistics-v1' : true;
+}
+
 function createSnapshotPrograms(items, batchState) {
   const scripts = items.filter(item => item.language === 'javascript' || item.language === 'typescript');
   const byPath = new Map();
@@ -556,7 +560,7 @@ function createSnapshotPrograms(items, batchState) {
     const projectKey = hash(JSON.stringify(['script-readset-project-v1', parserSha256,
       ts.version, typescriptEntrySha256, postcssEntrySha256, process.version,
       nodeExecutableSha256, configPath, roots,
-      roots.map(filename => byPath.get(filename).graph_facts !== false)]));
+      roots.map(filename => scriptProjection(byPath.get(filename)))]));
     const projectCache = directory ? {key: projectKey,
       filename: path.join(directory, `project-${projectKey}.json`)} : null;
     let saved = null;
@@ -1486,7 +1490,9 @@ function parseScript(item, programContext) {
       if (graphFacts) {
         const exportedNames = (exportsByPosition.get(node.getStart(sf)) || []).sort();
         Object.assign(definition, {
-          parameter_names: (node.parameters || []).map(p => p.name.getText(sf)),
+          ...(item.statistics_only === true ? {} : {
+            parameter_names: (node.parameters || []).map(p => p.name.getText(sf))
+          }),
           exported_names: exportedNames,
           module_directives: moduleDirectives,
           function_directives: node.body && ts.isBlock(node.body)
@@ -1495,10 +1501,12 @@ function parseScript(item, programContext) {
           async_declared: Boolean(node.modifiers && node.modifiers.some(
             modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)),
           ...compilerSignature(node, programContext.checker),
-          api_docstring: apiDocumentation(node, programContext.checker),
-          flow: item.language === 'typescript'
-            ? flowMetrics(node, sf, programContext.checker, programContext.byPath, programContext.propertyFacts)
-            : {has_body: Boolean(node.body), points: [], definitions: [], uses: [], calls: [], edges: [], gaps: []}
+          ...(item.statistics_only === true ? {} : {
+            api_docstring: apiDocumentation(node, programContext.checker),
+            flow: item.language === 'typescript'
+              ? flowMetrics(node, sf, programContext.checker, programContext.byPath, programContext.propertyFacts)
+              : {has_body: Boolean(node.body), points: [], definitions: [], uses: [], calls: [], edges: [], gaps: []}
+          })
         });
       }
       definitions.push(definition);
@@ -1738,7 +1746,7 @@ if (!scriptCacheHit) {
         parserSha256, ts.version, typescriptEntrySha256, postcssEntrySha256,
         process.version, nodeExecutableSha256, context.programDigest,
         context.configPath, context.configSha256, context.checkJs,
-        item.language, item.path, item.graph_facts !== false, fact.source_sha256,
+        item.language, item.path, scriptProjection(item), fact.source_sha256,
         [...new Set(fact.definitions.flatMap(definition => definition.callsites
           .map(callsite => callsite.target?.path).filter(Boolean)))].sort().map(targetPath => {
             const target = context.byPath.get(path.posix.normalize(

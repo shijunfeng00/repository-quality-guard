@@ -231,13 +231,16 @@ def _serialize(topology, snapshot, cpp_unit_results: list[dict] | None = None) -
     }
 
 
-def load_graph(snapshot, skill_root: Path, cache_dir: Path | None):
+def load_graph(
+    snapshot, skill_root: Path, cache_dir: Path | None, *, statistics_only=False
+):
     """Load or rebuild normalized graph facts with content-addressed freshness.
 
     Args:
         snapshot: Authoritative source snapshot for the target repository.
         skill_root: Skill root used to fingerprint provider implementations.
         cache_dir: Optional external directory for immutable graph snapshots.
+        statistics_only: Request the script facts consumed by graph statistics.
 
     Returns:
         Graph JSON facts, cache HIT/MISS label, and content digest.
@@ -250,20 +253,27 @@ def load_graph(snapshot, skill_root: Path, cache_dir: Path | None):
     repo_id = hashlib.sha256(str(snapshot.root.resolve()).encode("utf-8")).hexdigest()[
         :24
     ]
-    cache_file = cache_dir / f"{repo_id}.json"
+    entry_format = "rqg-statistics-v1" if statistics_only else "rqg-evidence-v4"
+    suffix = "-stats-v1" if statistics_only else ""
+    cache_file = cache_dir / f"{repo_id}{suffix}.json"
     if cache_file.is_file():
         try:
             entry = json.loads(cache_file.read_text(encoding="utf-8"))
         except (ValueError, OSError) as err:
             raise ValueError(f"缓存损坏，需显式清理: {cache_file}: {err}") from err
-        if entry.get("format") == "rqg-evidence-v4" and entry.get("digest") == key:
+        if entry.get("format") == entry_format and entry.get("digest") == key:
             payload = entry.get("graph")
             if (
                 not isinstance(payload, dict)
                 or not isinstance(payload.get("symbols"), list)
                 or not isinstance(payload.get("edges"), list)
-                or not isinstance(payload.get("includes"), list)
-                or not isinstance(payload.get("cpp_provider_coverage"), dict)
+                or (
+                    not statistics_only
+                    and (
+                        not isinstance(payload.get("includes"), list)
+                        or not isinstance(payload.get("cpp_provider_coverage"), dict)
+                    )
+                )
                 or not isinstance(payload.get("side_effects"), list)
             ):
                 raise ValueError(f"缓存结构损坏，需显式清理: {cache_file}")
@@ -272,15 +282,42 @@ def load_graph(snapshot, skill_root: Path, cache_dir: Path | None):
     from runtime.src.relation_graph import RepositoryRelationGraph, normalized_topology
     from runtime.src.topology_facts import merge_topologies
 
-    python_topology = normalized_topology(RepositoryRelationGraph(snapshot))
+    relations = RepositoryRelationGraph(snapshot)
     cpp_unit_results: list[dict] = []
+    script_facts = None
+    if statistics_only:
+        from dataclasses import replace
+        from runtime.src.multilang import node_facts
+        from runtime.src.relation_topology_projection import project_relation_topology
+        from runtime.src.side_effect_contracts import side_effect_facts
+
+        # Connectivity uses the complete projected edge set. The remaining
+        # enrichment in normalized_topology never adds symbols or edges.
+        base = project_relation_topology(relations)
+        python_topology = replace(base, side_effects=side_effect_facts(snapshot, base))
+        script_facts = node_facts(snapshot, statistics_only=True)
+    else:
+        python_topology = normalized_topology(relations)
     multilang_topology = normalized_multilang_topology(
-        snapshot, cpp_unit_results=cpp_unit_results
+        snapshot, script_facts=script_facts, cpp_unit_results=cpp_unit_results
     )
     topology = merge_topologies((python_topology, multilang_topology))
-    payload = _serialize(topology, snapshot, cpp_unit_results)
+    if statistics_only:
+        # Only the connectivity renderer reads this distinct cache format.
+        payload = {
+            "symbols": [{"id": s.symbol_id, "kind": s.kind} for s in topology.symbols],
+            "edges": [
+                {"source": e.source_id, "target": e.target_id, "kind": e.kind.value}
+                for e in topology.edges
+            ],
+            "side_effects": [
+                {"proof_status": f.proof_status} for f in topology.side_effects
+            ],
+        }
+    else:
+        payload = _serialize(topology, snapshot, cpp_unit_results)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    entry = {"format": "rqg-evidence-v4", "digest": key, "graph": payload}
+    entry = {"format": entry_format, "digest": key, "graph": payload}
     encoded = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     # Same-directory atomic replacement prevents a partially written reusable graph.
     descriptor, tmp = tempfile.mkstemp(prefix=".rqg-evidence-", dir=cache_dir)

@@ -7,8 +7,6 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 
@@ -53,7 +51,6 @@ class RuffRunner:
             pattern.removesuffix("/**")
             for pattern in dict.fromkeys((".agents", ".git", *exclude))
         )
-        self._install_error = ""
         self.subprocess_env = dict(environment)
         self.subprocess_env["UV_CACHE_DIR"] = str(cache_root / "uv-cache")
         self.subprocess_env["UV_TOOL_DIR"] = str(cache_root / "uv-tools")
@@ -344,34 +341,12 @@ class RuffRunner:
         return ["--force-exclude", "--", *paths]
 
     def _resolve_ruff_command(self) -> list[str] | Finding:
-        """
-        解析可用 Ruff 命令，必要时只从随包离线 wheelhouse 安装。
-
-        Returns:
-            可执行 Ruff 命令前缀；失败时返回 QG900 发现。
-        """
+        """Resolve an installed Ruff command or report unavailable lint coverage."""
         executable = shutil.which("ruff")
         if executable is not None:
             return [executable]
         if importlib.util.find_spec("ruff") is not None:
             # 被审仓库是工具输入；同名包不参与 Python 工具的启动导入。
-            return [sys.executable, "-P", "-m", "ruff"]
-        directory = Path(__file__).resolve().parents[2] / "offline" / "wheelhouse"
-        wheelhouse = (
-            directory
-            if directory.is_dir() and any(directory.glob("ruff*.whl"))
-            else None
-        )
-        if wheelhouse is not None and self._install_ruff(
-            ["--no-index", "--find-links", str(wheelhouse)]
-        ):
-            return [sys.executable, "-P", "-m", "ruff"]
-        # The local installation is authoritative first. A missing/incompatible
-        # local Wheel may be resolved online, but never with pip's default
-        # multi-minute retry/connection waits.
-        if self._online_registry_reachable() and self._install_ruff(
-            ["--retries", "0", "--timeout", "3"]
-        ):
             return [sys.executable, "-P", "-m", "ruff"]
         return Finding(
             code="QG900",
@@ -380,84 +355,10 @@ class RuffRunner:
             path=".",
             line=1,
             column=1,
-            message=("Ruff 依赖安装失败，扫描未执行：" + self._install_error),
-            suggestion="优先安装本地 Ruff Wheel；联网可用时允许从索引安装后重试。",
+            message="缺少已安装的 Ruff，扫描未执行。",
+            suggestion="请先运行 rqg install 安装锁定版本的 Ruff，再重新审计。",
             source="integration",
         )
-
-    def _online_registry_reachable(self) -> bool:
-        """Check index reachability once before a potentially long pip invocation.
-
-        Returns:
-            True when an HTTP registry responds, including an authorization error.
-        """
-        index = self.subprocess_env.get("PIP_INDEX_URL", "https://pypi.org/simple/")
-        if not index.startswith(("http://", "https://")):
-            self._install_error = "unsupported HTTP package index; no online fallback"
-            return False
-        try:
-            with urllib.request.urlopen(index, timeout=3) as response:
-                response.read(1)
-            return True
-        except urllib.error.HTTPError:
-            # HTTP 403/404 still demonstrates a working network; pip reports
-            # authorization/package failures with its own exact diagnostics.
-            return True
-        except (OSError, urllib.error.URLError) as error:
-            self._install_error = f"network probe failed: {type(error).__name__}"
-            return False
-
-    def _install_ruff(self, extra_args: list[str]) -> bool:
-        """
-        尝试把 Ruff 安装到当前 Python 环境。
-
-        Args:
-            extra_args: 传递给 pip install 的额外参数。
-
-        Returns:
-            安装后当前 Python 能 import ruff 时返回 True。
-        """
-        offline = "--no-index" in extra_args
-        self._install_error = ""
-        try:
-            result = run_bounded_command(
-                [
-                    sys.executable,
-                    "-P",
-                    "-m",
-                    "pip",
-                    "install",
-                    "--disable-pip-version-check",
-                    "--no-input",
-                    *extra_args,
-                    "ruff==0.15.20",
-                ],
-                env=self.subprocess_env,
-                timeout=12 if offline else 15,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            self._install_error = f"pip {'offline' if offline else 'online'}: {error}"
-            return False
-        if result.returncode != 0:
-            self._install_error = (
-                f"pip {'offline' if offline else 'online'} exit={result.returncode}: "
-                f"{(result.stderr or result.stdout)[-1000:]}"
-            )
-            return False
-        try:
-            probe = run_bounded_command(
-                [sys.executable, "-P", "-c", "import ruff"],
-                env=self.subprocess_env,
-                timeout=5,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            self._install_error = f"Ruff import probe: {error}"
-            return False
-        if probe.returncode != 0:
-            self._install_error = (
-                f"Ruff import probe exit={probe.returncode}: {probe.stderr[-1000:]}"
-            )
-        return probe.returncode == 0
 
     def _run_linter(
         self,

@@ -223,18 +223,26 @@ def _apply_focus(report: ScanReport, target: AuditTarget) -> ScanReport:
         原地更新后的报告。
     """
     if target.focus_files or target.focus_roots:
-        report.findings = [
-            item
-            for item in report.findings
-            if (
-                (target.root / item.path).resolve() in target.focus_files
-                if target.focus_files
-                else any(
-                    (target.root / item.path).resolve() == root
-                    or (target.root / item.path).resolve().is_relative_to(root)
-                    for root in target.focus_roots
-                )
-            )
+
+        def in_scope(path: object) -> bool:
+            """Match a repository path against the target's explicit focus.
+
+            Args:
+                path: Relative path from a finding or source observation.
+
+            Returns:
+                True if the target selected this file or an ancestor directory.
+            """
+            resolved = (target.root / str(path)).resolve()
+            if target.focus_files:
+                return resolved in target.focus_files
+            return any(resolved.is_relative_to(root) for root in target.focus_roots)
+
+        report.findings = [item for item in report.findings if in_scope(item.path)]
+        report.test_entrypoints = [
+            evidence
+            for evidence in report.test_entrypoints
+            if in_scope(evidence["path"])
         ]
         report.interface_diff = _filter_interface_diff(report.interface_diff, target)
         report.focus_paths = tuple(
@@ -1596,6 +1604,7 @@ def _scan_target_impl(
     report.scope_notes = tuple(
         dict.fromkeys((*report.scope_notes, *test_report.scope_notes))
     )
+    report.test_entrypoints = test_report.test_entrypoints
     report.test_findings, report.test_files_scanned, report.test_definitions = (
         list(test_report.findings),
         test_report.files_scanned,

@@ -19,11 +19,12 @@ from .case_contract_source_identity import (
     entrypoint_return_bindings,
     outer_definition_expressions,
     stable_reference,
+    straight_line_entrypoint_reference,
 )
 from .config import is_test_source_path
 
 from .model import Finding
-from .topology_facts import RepositoryTopology, UsageKind
+from .topology_facts import RepositoryTopology, SymbolFact, UsageKind
 
 _FRAMEWORK = "rqgtest"
 
@@ -94,6 +95,8 @@ def case_contract_findings(
     repository_root: Path | None = None,
     topology: RepositoryTopology | None = None,
     test_roots: tuple[str, ...] = (),
+    *,
+    entrypoint_evidence: list[dict[str, object]] | None = None,
 ) -> list[Finding]:
     """Check registered test class contracts only with authenticated imports.
 
@@ -106,6 +109,7 @@ def case_contract_findings(
         repository_root: Repository source boundary for authenticated entrypoint origins.
         topology: Shared, already built repository relation graph, when available.
         test_roots: Additional explicitly configured repository-relative test roots.
+        entrypoint_evidence: Optional sink for non-gating callable ownership observations.
 
     Returns:
         Proven TestUnit contract findings for directly bound framework APIs;
@@ -256,6 +260,13 @@ def case_contract_findings(
             if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
         class_context = replace(node_context, declared=declared, base=bases[0])
+        if (
+            entrypoint_evidence is not None
+            and (entry := declared.get("get_enterpoint")) is not None
+        ):
+            entrypoint_evidence.append(
+                _case_entrypoint_evidence(class_context, statement, entry)
+            )
         findings.extend(CaseInterfaceRule().evaluate(class_context))
         findings.extend(EmptyTestUnitRule().evaluate(class_context))
         findings.extend(AlwaysTrueOracleRule().evaluate(class_context))
@@ -856,14 +867,14 @@ class _EntrypointTopology:
         ) = None
 
     @cached_property
-    def _symbols(self) -> tuple[dict[int, set[str]], dict[str, str]]:
+    def _symbols(self) -> tuple[dict[int, set[str]], dict[str, SymbolFact]]:
         callables: dict[int, set[str]] = {}
-        names: dict[str, str] = {}
+        symbols: dict[str, SymbolFact] = {}
         for symbol in self.topology.symbols:
-            names[symbol.symbol_id] = symbol.name
+            symbols[symbol.symbol_id] = symbol
             if symbol.kind in {"method", "function"} and symbol.path == self.path:
                 callables.setdefault(symbol.line, set()).add(symbol.symbol_id)
-        return callables, names
+        return callables, symbols
 
     def callable_id(self, line: int) -> str | None:
         """Resolve a callable only when one identity occupies the line.
@@ -875,6 +886,43 @@ class _EntrypointTopology:
         """
         ids = self._symbols[0].get(line)
         return next(iter(ids)) if ids is not None and len(ids) == 1 else None
+
+    def source_owner(
+        self, declaration_line: int, site: ast.Return
+    ) -> SymbolFact | None:
+        """Resolve one high-confidence return reference to an authored callable.
+
+        Args:
+            declaration_line: Source line of the Case getter.
+            site: Proven direct reference return inside that getter.
+
+        Returns:
+            One authoritative definition, or None for ambiguous source evidence.
+        """
+        caller = self.callable_id(declaration_line)
+        if caller is None:
+            return None
+        symbols = self._symbols[1]
+        value = site.value
+        if value is None:
+            return None
+        targets = {
+            edge.target_id
+            for edge in self.topology.outgoing(caller, (UsageKind.CALLABLE_REFERENCE,))
+            if edge.path == self.path
+            and edge.line == value.lineno
+            and edge.confidence == "high"
+            and (
+                not isinstance(value, ast.Attribute)
+                or symbols[edge.target_id].name == value.attr
+            )
+        }
+        if len(targets) != 1:
+            return None
+        owner = symbols[next(iter(targets))]
+        if owner.kind not in {"function", "method", "class"} or owner.decorators:
+            return None
+        return owner
 
     def reachable(
         self, entry: ast.FunctionDef | ast.AsyncFunctionDef, entry_id: str
@@ -897,7 +945,7 @@ class _EntrypointTopology:
             if isinstance(node, ast.Return)
             and isinstance(node.value, (ast.Name, ast.Attribute))
         }
-        names = self._symbols[1]
+        symbols = self._symbols[1]
         reachable = {
             edge.target_id
             for edge in self.topology.outgoing(
@@ -908,7 +956,7 @@ class _EntrypointTopology:
             and edge.line in returns
             and (
                 isinstance(returns[edge.line], ast.Name)
-                or names[edge.target_id] == returns[edge.line].attr
+                or symbols[edge.target_id].name == returns[edge.line].attr
             )
         }
         frontier = list(reachable)
@@ -920,6 +968,51 @@ class _EntrypointTopology:
                     frontier.append(edge.source_id)
         self._last_proof = (entry, reachable)
         return reachable
+
+
+def _case_entrypoint_evidence(
+    context: TestContractContext,
+    case: ast.ClassDef,
+    entry: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> dict[str, object]:
+    """Project source ownership independently of QG findings or gate severity."""
+    result: dict[str, object] = {
+        "path": context.path.as_posix(),
+        "line": entry.lineno,
+        "case": case.name,
+        "status": "UNKNOWN",
+        "reason": "return_binding_unverified",
+    }
+    if case.decorator_list or [
+        statement
+        for statement in case.body
+        if entry.name in bound_names([statement], skip_nested=True)
+    ] != [entry]:
+        return result
+    site = straight_line_entrypoint_reference(entry, context.tree)
+    if site is None:
+        return result
+    result["reason"] = "source_owner_unverified"
+    if context.entrypoints is None:
+        return result
+    owner = context.entrypoints.source_owner(entry.lineno, site)
+    if owner is None:
+        return result
+    path = owner.path
+    result.update(
+        status=(
+            "TEST_SOURCE"
+            if is_test_source_path(path, context.test_roots)
+            else "OUTSIDE_TEST_SOURCE"
+        ),
+        reason="authored_callable_reference",
+        definition={
+            "path": path.as_posix(),
+            "line": owner.line,
+            "symbol": owner.symbol_id,
+        },
+    )
+    return result
 
 
 def _graph_entrypoint_call_witness(

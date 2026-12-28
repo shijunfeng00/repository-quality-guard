@@ -4,13 +4,20 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from runtime.src.model import Finding, QualityBaseline, ScanReport
-from runtime.src.compact_report import render_compact_report, validate_compact_report
+from runtime.src.compact_report import render_compact_report
 import re
 import subprocess
 
 
-def check_review_obligation(scenario: str):
+def prepare_review_obligations():
     """通过公开报告渲染/验证入口检查证据绑定，不模拟实际机器扫描。"""
+    for scenario in ("correct", "wrong", "stale"):
+        yield from _prepare_review_obligation(scenario)
+
+
+def _prepare_review_obligation(scenario):
+    """Keep the project and report alive through the production validation."""
+    global _review_context
     with TemporaryDirectory(prefix="rqg-review-evidence-") as directory:
         root = Path(directory)
         (root / "sample.py").write_text("value = 1\n", encoding="utf-8")
@@ -73,7 +80,7 @@ def check_review_obligation(scenario: str):
             re.M,
         )
         if not match:
-            return False, False, False
+            raise AssertionError("semantic evidence missing")
         item, token = match.groups()
         answer = f"| {item} | JUSTIFIED | 调用方业务合同 | 保留 | {token} 源码证据 |"
         if scenario == "wrong":
@@ -86,9 +93,10 @@ def check_review_obligation(scenario: str):
             refreshed = render_compact_report(report, "HEAD", filled)
         else:
             refreshed = render_compact_report(report, "HEAD", filled)
-        validated = validate_compact_report(filled, report, "HEAD")
-        return (
-            any(item in issue and "证据绑定" in issue for issue in validated.issues),
-            f"| {item} | PENDING |" in refreshed,
-            "核实实际字段合同" in text and "调用方是否允许省略" in text,
-        )
+        _review_context = (item, refreshed, text)
+        yield ((filled, report, "HEAD"), {})
+
+
+def review_context():
+    """Return the current prepared input metadata for independent comparison."""
+    return _review_context

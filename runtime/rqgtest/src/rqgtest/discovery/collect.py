@@ -5,6 +5,7 @@ import ast
 import hashlib
 import importlib.util
 from pathlib import Path
+import symtable
 import sys
 from ..core.case import TestCase, StatefulTestCase, collect_case_types
 
@@ -173,6 +174,81 @@ def _is_loader_file(path: Path, root: Path) -> bool:
     return path.relative_to(root).parts[0] == "dataloaders"
 
 
+def _helper_import_bindings(tree: ast.Module) -> dict[str, set[str | None]]:
+    """Collect import provenance without certifying imports in dynamic suites.
+
+    Args:
+        tree: Parsed auxiliary Python module.
+
+    Returns:
+        All observed import origins per local name, with None marking ambiguity.
+    """
+    bindings: dict[str, set[str | None]] = {}
+    direct_imports = set(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                origin = (
+                    (alias.name if alias.asname else name)
+                    if node in direct_imports
+                    else None
+                )
+                bindings.setdefault(name, set()).add(origin)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module if node in direct_imports and node.level == 0 else None
+            for alias in node.names:
+                name = alias.asname or alias.name
+                origin = f"{module}.{alias.name}" if module else None
+                bindings.setdefault(name, set()).add(origin)
+    return bindings
+
+
+def _inspect_helper(path: Path) -> None:
+    """Identify direct Case declarations without executing auxiliary source.
+
+    Args:
+        path: Auxiliary Python source under the configured test root.
+
+    Returns:
+        None after checking its statically identifiable declarations.
+
+    Raises:
+        ValueError: A Case using a proven framework base is in an auxiliary file.
+    """
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+    imports = _helper_import_bindings(tree)
+    if not imports or "*" in imports:
+        return
+    symbols = symtable.symtable(source, str(path), "exec")
+    roots = {
+        f"{module}.{case.__name__}"
+        for module in ("rqgtest", "rqgtest.core.case")
+        for case in _ROOTS
+    }
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for base in node.bases:
+            name, dot, attribute = ast.unparse(base).partition(".")
+            origins = imports.get(name, set())
+            if len(origins) != 1:
+                continue
+            origin = next(iter(origins))
+            if origin is None:
+                continue
+            binding = symbols.lookup(name)
+            if (
+                binding.is_imported()
+                and not binding.is_assigned()
+                and origin + dot + attribute in roots
+            ):
+                raise ValueError(
+                    f"Case declaration in non-test module: {path}:{node.lineno}"
+                )
+
+
 def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
     """Validate and import Case modules under a test root.
     Args:
@@ -196,17 +272,14 @@ def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
     # validation for every selected module. Full runs validate the whole root.
     # Full discovery validates all loader modules, even when no Case imports
     # them. Selected discovery retains its existing isolation semantics.
-    if selected_files is None:
-        for path in sorted(root.rglob("*.py")):
-            if _is_loader_file(path, root) and path.name != "__init__.py":
-                _inspect_dataloader_module(path)
     if selected_files is not None:
         if not selected_files:
             raise ValueError("Selected test files may not be empty")
         modules = sorted({path.resolve() for path in selected_files})
+        resolved_root = root.resolve()
         for path in modules:
             if (
-                not path.is_relative_to(root.resolve())
+                not path.is_relative_to(resolved_root)
                 or not path.is_file()
                 or not path.name.startswith("test_")
                 or path.suffix != ".py"
@@ -214,23 +287,26 @@ def discover(root: Path, *, selected_files: tuple[Path, ...] | None = None):
                 or _is_data_file(path, root)
             ):
                 raise ValueError(f"Invalid selected test module: {path}")
-        markers = set()
-        for path in modules:
-            parent = path.parent
-            while parent.is_relative_to(root.resolve()):
-                markers.add(parent / "__init__.py")
-                if parent == root.resolve():
-                    break
-                parent = parent.parent
+        markers = {
+            parent / "__init__.py"
+            for path in modules
+            for parent in path.parents
+            if parent.is_relative_to(resolved_root)
+        }
     else:
-        modules = sorted(
-            x
-            for x in root.rglob("*.py")
-            if x.name != "__init__.py"
-            and not _is_loader_file(x, root)
-            and not _is_data_file(x, root)
-        )
-        markers = {x for x in root.rglob("__init__.py") if not _is_data_file(x, root)}
+        modules = []
+        markers = set()
+        for path in sorted(root.rglob("*.py")):
+            if _is_data_file(path, root):
+                continue
+            if path.name == "__init__.py":
+                markers.add(path)
+            elif _is_loader_file(path, root):
+                _inspect_dataloader_module(path)
+            elif path.name.startswith("test_"):
+                modules.append(path)
+            else:
+                _inspect_helper(path)
     if not modules:
         raise ValueError(f"No Python test cases in {root}")
     for marker in sorted(markers):

@@ -2,7 +2,8 @@
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.field_incremental_inputs import field_incremental_observation
+from runtime.src.scanner import RepositoryScanner
+from tests.utils.field_incremental_inputs import prepare_field_scans, record_field_scan
 
 
 class FieldWriteInvalidationCase(TestCase):
@@ -12,15 +13,20 @@ class FieldWriteInvalidationCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return field_incremental_observation
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        yield ((),)
+        yield from prepare_field_scans()
 
     def get_output_data(self):
-        yield True
+        for label in ("initial", "later_write", "absent_write", "alias_escapes"):
+            yield label, False
+            yield label, True
 
     def equals(self, expected, actual):
+        matches, actual = record_field_scan(expected, actual)
+        if actual is None:
+            return matches
         phases = actual["phases"]
         first = phases["initial"]
         later = phases["later_write"]
@@ -31,7 +37,7 @@ class FieldWriteInvalidationCase(TestCase):
         reported_late = later["qg210"].get(initial_read, {})
         evidence = reported_late.get("evidence", {})
         return (
-            expected
+            matches
             and actual["source_anchors_fixed"]
             and all(actual["cold_equal"].values())
             and first["field_verdicts"][initial_read] == ["MUST_AT_READ", [3]]

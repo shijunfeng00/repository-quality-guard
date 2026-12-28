@@ -1,17 +1,13 @@
 """Public Evidence cases with exact source and independently specified flow anchors."""
 
-import argparse
 import hashlib
 import json
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from runtime.src.evidence_lookup import add_arguments, execute_query
-
-
-_FIXTURES = Path(__file__).resolve().parent / "fixtures"
+_ROOT = Path(__file__).resolve().parents[2]
+_FIXTURES = _ROOT / "test_support" / "fixtures"
 _RAG_PARAMETERS = "core/infra_parse_route.py"
 _RAG_GRAPH = "engine/knowledge_graph_query.py"
 _RAG_SHA = {
@@ -63,40 +59,85 @@ def _fixture(path):
     ).read_bytes()
 
 
-def _query(files, path, symbol, variable, *, direction="callees", depth=4):
-    """Execute the shared public Evidence argument parser and native query."""
+def _query_input(files, path, symbol, variable, *, direction="callees"):
+    """Provide one source-bound invocation of the public Graph CLI."""
     with TemporaryDirectory(prefix="rqg-evidence-variable-") as directory:
         root = Path(directory)
         for name, source in files.items():
             destination = root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(source)
-        parser = argparse.ArgumentParser()
-        add_arguments(parser)
-        parsed = parser.parse_args(
-            [
-                "--repo",
-                directory,
-                "--file",
-                path,
-                "--symbol",
-                symbol,
-                "--variable",
-                variable,
-                "--direction",
-                direction,
-                "--depth",
-                str(depth),
-            ]
+        command = [
+            sys.executable,
+            str(_ROOT / "scripts/quality_guard.py"),
+            "graph",
+            "variable",
+            "--repo",
+            directory,
+            "--file",
+            path,
+            "--symbol",
+            symbol,
+            "--variable",
+            variable,
+            "--direction",
+            direction,
+            "--depth",
+            "4",
+            "--json",
+        ]
+        yield (
+            (command,),
+            {"cwd": _ROOT, "capture_output": True, "text": True, "timeout": 120},
         )
-        stdout = StringIO()
-        stderr = StringIO()
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            returncode = execute_query(parsed)
-        assert returncode == 0, stderr.getvalue()
-        return json.loads(
-            stdout.getvalue().split("\n```json\n", 1)[1].rsplit("\n```", 1)[0]
+
+
+def variable_query_inputs(query):
+    """Supply the original fixture bytes and selectors for each case."""
+    if query == "parameters":
+        yield from _query_input(
+            {_RAG_PARAMETERS: _fixture(_RAG_PARAMETERS)},
+            _RAG_PARAMETERS,
+            "update_task",
+            "status",
+            direction="both",
         )
+    elif query == "local":
+        yield from _query_input(
+            {_RAG_GRAPH: _fixture(_RAG_GRAPH)},
+            _RAG_GRAPH,
+            "fetch_chunks_by_pairs",
+            "by_doc",
+        )
+    elif query == "calls":
+        yield from _query_input(
+            {_RAG_GRAPH: _fixture(_RAG_GRAPH)},
+            _RAG_GRAPH,
+            "graph_candidates",
+            "triples_hits",
+        )
+    elif query == "owners":
+        for symbol in ("owner", "owner.shadow", "owner.capture"):
+            yield from _query_input(
+                {"sample.py": _SHADOW}, "sample.py", symbol, "value"
+            )
+    elif query == "branch":
+        yield from _query_input({"sample.py": _BRANCH}, "sample.py", "branch", "copy")
+    elif query == "call_branches":
+        yield from _query_input(
+            {"sample.py": _CALLS, "decoy.py": b"def produce(flag):\n    return -1\n"},
+            "sample.py",
+            "entry",
+            "token",
+        )
+    else:
+        raise ValueError(f"Unknown variable query fixture: {query}")
+
+
+def variable_document(result):
+    """Read the observed exit status and official JSON from one Graph invocation."""
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 def _source_span(raw, source):
@@ -124,16 +165,9 @@ def _binding(document, raw, name, kind):
     return binding
 
 
-def _rag_parameters():
+def check_rag_parameters(result):
     raw = _fixture(_RAG_PARAMETERS)
     assert hashlib.sha256(raw).hexdigest() == _RAG_SHA[_RAG_PARAMETERS]
-    result = _query(
-        {_RAG_PARAMETERS: raw},
-        _RAG_PARAMETERS,
-        "update_task",
-        "status",
-        direction="both",
-    )
     binding = _binding(result, raw, "status", "parameter")
     assert _line(binding["source"]) == 230
     assert binding["declared_type"] == "Optional[str]"
@@ -174,34 +208,34 @@ def _rag_parameters():
     return True
 
 
-def _shadow_and_capture():
-    result = _query({"sample.py": _SHADOW}, "sample.py", "owner", "value")
-    binding = _binding(result, _SHADOW, "value", "parameter")
-    assert binding["declared_type"] == "int"
-    assert _line(binding["source"]) == 1
-    assert {
-        _line(row) for row in binding["events"] if row["event_class"] == "read"
-    } == {7}
-    assert "parameter_rebinding" in result["open_reasons"]
-    # The same-named parameter in the nested owner has its own declaration and read.
-    nested = _query({"sample.py": _SHADOW}, "sample.py", "owner.shadow", "value")
-    inner = _binding(nested, _SHADOW, "value", "parameter")
-    assert _line(inner["source"]) == 2
-    assert {_line(row) for row in inner["events"] if row["event_class"] == "read"} == {
-        3
-    }
-    assert (
-        nested["target"]["procedure_wire_id"] != result["target"]["procedure_wire_id"]
-    )
-    capture = _query({"sample.py": _SHADOW}, "sample.py", "owner.capture", "value")
-    assert "capture_coverage_open" in capture["open_reasons"]
+def check_owner_isolation(result, symbol, observed):
+    """Compare the independent owner queries while retaining the outer wire ID."""
+    if symbol == "owner":
+        binding = _binding(result, _SHADOW, "value", "parameter")
+        assert binding["declared_type"] == "int"
+        assert _line(binding["source"]) == 1
+        assert {
+            _line(row) for row in binding["events"] if row["event_class"] == "read"
+        } == {7}
+        assert "parameter_rebinding" in result["open_reasons"]
+        observed["owner_wire_id"] = result["target"]["procedure_wire_id"]
+    elif symbol == "owner.shadow":
+        # The same-named parameter in the nested owner has its own declaration and read.
+        inner = _binding(result, _SHADOW, "value", "parameter")
+        assert _line(inner["source"]) == 2
+        assert {
+            _line(row) for row in inner["events"] if row["event_class"] == "read"
+        } == {3}
+        assert result["target"]["procedure_wire_id"] != observed["owner_wire_id"]
+    else:
+        assert symbol == "owner.capture"
+        assert "capture_coverage_open" in result["open_reasons"]
     return True
 
 
-def _rag_local():
+def check_rag_local(result):
     raw = _fixture(_RAG_GRAPH)
     assert hashlib.sha256(raw).hexdigest() == _RAG_SHA[_RAG_GRAPH]
-    result = _query({_RAG_GRAPH: raw}, _RAG_GRAPH, "fetch_chunks_by_pairs", "by_doc")
     binding = _binding(result, raw, "by_doc", "local")
     assert _line(binding["source"]) == 437
     events = {row["event"]: row for row in binding["origin_events"]}
@@ -226,8 +260,7 @@ def _rag_local():
     return True
 
 
-def _branch_alias():
-    result = _query({"sample.py": _BRANCH}, "sample.py", "branch", "copy")
+def check_branch_alias(result):
     binding = _binding(result, _BRANCH, "copy", "local")
     events = {row["event"]: row for row in binding["origin_events"]}
     direct_inputs = [
@@ -256,10 +289,9 @@ def _branch_alias():
     return True
 
 
-def _rag_calls():
+def check_rag_calls(result):
     raw = _fixture(_RAG_GRAPH)
     assert hashlib.sha256(raw).hexdigest() == _RAG_SHA[_RAG_GRAPH]
-    result = _query({_RAG_GRAPH: raw}, _RAG_GRAPH, "graph_candidates", "triples_hits")
     binding = _binding(result, raw, "triples_hits", "local")
     assert {
         _line(row) for row in binding["events"] if row["event_class"] == "read"
@@ -295,13 +327,7 @@ def _rag_calls():
     return True
 
 
-def _call_branches():
-    result = _query(
-        {"sample.py": _CALLS, "decoy.py": b"def produce(flag):\n    return -1\n"},
-        "sample.py",
-        "entry",
-        "token",
-    )
+def check_call_branches(result):
     binding = _binding(result, _CALLS, "token", "local")
     calls = {_line(row["source"]): row for row in result["native_calls"]}
     producer = calls[10]

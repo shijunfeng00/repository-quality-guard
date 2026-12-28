@@ -69,7 +69,8 @@ class IdentityCase(TestCase):
         self.assertEqual(selected_case.returncode, 0, selected_case.stderr)
         full = self.cli()
         self.assertEqual(full.returncode, 2, full.stderr)
-        self.assertIn("Non-test Python module", full.stderr)
+        self.assertIn("SyntaxError", full.stderr)
+        self.assertIn("test_bad.py", full.stderr)
 
     def test_bad_selected_module_fails_instead_of_zero_pass(self):
         (self.project / "tests/test_invalid.py").write_text(

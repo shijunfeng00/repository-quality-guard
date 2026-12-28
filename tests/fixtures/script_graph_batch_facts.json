@@ -1,0 +1,432 @@
+{
+  "growth": [
+    {
+      "code": "QG196",
+      "column": 1,
+      "confidence": "high",
+      "evidence": {
+        "lines": [
+          504,
+          529
+        ],
+        "nested_defs": [
+          0,
+          0
+        ]
+      },
+      "line": 9,
+      "message": "既有 giant owner `giant` 仍保持超大规模且本轮继续恶化。",
+      "path": "alpha/a.ts",
+      "severity": "info",
+      "source": "quality-guard-multilang",
+      "suggestion": "不得只用 child helper 指标下降宣称质量清零；解释 owner 增长是否必要，或继续按真实职责缩减。",
+      "symbol": "giant"
+    }
+  ],
+  "initial": [
+    {
+      "bags": [],
+      "bytes": 4628,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "sample",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 4,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "sample",
+          "nested_defs": 0,
+          "node_count": 14,
+          "parameter_count": 1,
+          "qualname": "sample",
+          "scope_key": "source-file",
+          "shape": "Block FirstStatement VariableDeclarationList VariableDeclaration Identifier Binary:PlusToken Identifier PlusToken NumericLiteral ReturnStatement Binary:AsteriskToken Identifier AsteriskToken NumericLiteral",
+          "wrapper_target": ""
+        },
+        {
+          "binding": {
+            "name": "giant",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 508,
+          "has_body": true,
+          "kind": "function",
+          "line": 5,
+          "max_nesting": 0,
+          "name": "giant",
+          "nested_defs": 0,
+          "node_count": 2508,
+          "parameter_count": 1,
+          "qualname": "giant",
+          "scope_key": "source-file",
+          "shape": [
+            "Block ",
+            "ExpressionStatement Binary:FirstCompoundAssignment Identifier FirstCompoundAssignment NumericLiteral ",
+            501,
+            "ReturnStatement Identifier"
+          ],
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "giant": 1,
+        "sample": 1,
+        "x": 505,
+        "y": 2
+      },
+      "imports": [],
+      "invocation_digest": "62862228b196aa43d3fd93cb5ad6b150af3069c6336ddcc9c44932c5f9c14dc1",
+      "language": "typescript",
+      "lines": 509,
+      "path": "alpha/a.ts",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "2e463b0e9e8aa70f73337613181328f44e54b6984b4a223816dfd15dc98e17e4",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    },
+    {
+      "bags": [],
+      "bytes": 71,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "sample",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 4,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "sample",
+          "nested_defs": 0,
+          "node_count": 14,
+          "parameter_count": 1,
+          "qualname": "sample",
+          "scope_key": "source-file",
+          "shape": "Block FirstStatement VariableDeclarationList VariableDeclaration Identifier Binary:PlusToken Identifier PlusToken NumericLiteral ReturnStatement Binary:AsteriskToken Identifier AsteriskToken NumericLiteral",
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "sample": 1,
+        "x": 2,
+        "y": 2
+      },
+      "imports": [],
+      "invocation_digest": "5d0e51fb4b08badde8bbba2ed229226627768dc2d31a72be85852a238bc0197b",
+      "language": "typescript",
+      "lines": 5,
+      "path": "alpha/b.ts",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "f8f886053c10e39bdbcd98c39569b56b0905a5005cf904b382075da21685a610",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    },
+    {
+      "bags": [],
+      "bytes": 37,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "other",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 1,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "other",
+          "nested_defs": 0,
+          "node_count": 3,
+          "parameter_count": 0,
+          "qualname": "other",
+          "scope_key": "source-file",
+          "shape": "Block ReturnStatement NumericLiteral",
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "other": 1
+      },
+      "imports": [],
+      "invocation_digest": "a41d5947a19bfdd712797fb2595d44195f2a67422215553b96798d450f5d862e",
+      "language": "typescript",
+      "lines": 1,
+      "path": "beta/b.ts",
+      "project_config_path": "beta/tsconfig.json",
+      "project_config_sha256": "6784af7efffdcfbf80d2f874b376a3984d956e5dfa775a1e9d293c55397e491d",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "3adf3577dfcf6f79394a28f5b468385d8fc1053260a0e5622b37e8c0976007b8",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    }
+  ],
+  "target": [
+    {
+      "bags": [],
+      "bytes": 4924,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "sample",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 4,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "sample",
+          "nested_defs": 0,
+          "node_count": 14,
+          "parameter_count": 1,
+          "qualname": "sample",
+          "scope_key": "source-file",
+          "shape": "Block FirstStatement VariableDeclarationList VariableDeclaration Identifier Binary:PlusToken Identifier PlusToken NumericLiteral ReturnStatement Binary:AsteriskToken Identifier AsteriskToken NumericLiteral",
+          "wrapper_target": ""
+        },
+        {
+          "binding": {
+            "name": "sample",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 8,
+          "has_body": true,
+          "kind": "function",
+          "line": 5,
+          "max_nesting": 0,
+          "name": "sample",
+          "nested_defs": 0,
+          "node_count": 14,
+          "parameter_count": 1,
+          "qualname": "sample",
+          "scope_key": "source-file",
+          "shape": "Block FirstStatement VariableDeclarationList VariableDeclaration Identifier Binary:PlusToken Identifier PlusToken NumericLiteral ReturnStatement Binary:AsteriskToken Identifier AsteriskToken NumericLiteral",
+          "wrapper_target": ""
+        },
+        {
+          "binding": {
+            "name": "giant",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 537,
+          "has_body": true,
+          "kind": "function",
+          "line": 9,
+          "max_nesting": 0,
+          "name": "giant",
+          "nested_defs": 0,
+          "node_count": 2633,
+          "parameter_count": 1,
+          "qualname": "giant",
+          "scope_key": "source-file",
+          "shape": [
+            "Block ",
+            "ExpressionStatement Binary:FirstCompoundAssignment Identifier FirstCompoundAssignment NumericLiteral ",
+            526,
+            "ReturnStatement Identifier"
+          ],
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "giant": 1,
+        "sample": 2,
+        "x": 532,
+        "y": 4
+      },
+      "imports": [],
+      "invocation_digest": "93e8dd4b4aab6ce6335ed02ef97b4136c96e899a53ac0e0b8841dd72de3eba41",
+      "language": "typescript",
+      "lines": 538,
+      "path": "alpha/a.ts",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "46295d4463557becb9617c9049dc84991bdbd6e928456a2ffeec06eefd4653b9",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    },
+    {
+      "bags": [],
+      "bytes": 43,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "newFunction",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 1,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "newFunction",
+          "nested_defs": 0,
+          "node_count": 3,
+          "parameter_count": 0,
+          "qualname": "newFunction",
+          "scope_key": "source-file",
+          "shape": "Block ReturnStatement NumericLiteral",
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "newFunction": 1
+      },
+      "imports": [],
+      "invocation_digest": "7cc05e39ffdd46c992c067992eec669bf3456dc56e658bcd24bdfde07b77c7d6",
+      "language": "typescript",
+      "lines": 1,
+      "path": "alpha/c.ts",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "738e4355e940763d4c28aacfd775054f7f09ec5e7526842c00fb8e5944bae59e",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    },
+    {
+      "bags": [],
+      "bytes": 37,
+      "check_js": false,
+      "classes": [],
+      "compositions": [],
+      "definitions": [
+        {
+          "binding": {
+            "name": "other",
+            "scope": "source-file"
+          },
+          "branches": 0,
+          "callback_references": [],
+          "calls": [],
+          "callsites": [],
+          "column": 1,
+          "contains_jsx": false,
+          "declaration_kind": "FunctionDeclaration",
+          "end_line": 1,
+          "has_body": true,
+          "kind": "function",
+          "line": 1,
+          "max_nesting": 0,
+          "name": "other",
+          "nested_defs": 0,
+          "node_count": 3,
+          "parameter_count": 0,
+          "qualname": "other",
+          "scope_key": "source-file",
+          "shape": "Block ReturnStatement NumericLiteral",
+          "wrapper_target": ""
+        }
+      ],
+      "diagnostics": [],
+      "identifier_refs": {
+        "other": 1
+      },
+      "imports": [],
+      "invocation_digest": "a41d5947a19bfdd712797fb2595d44195f2a67422215553b96798d450f5d862e",
+      "language": "typescript",
+      "lines": 1,
+      "path": "beta/b.ts",
+      "project_config_path": "beta/tsconfig.json",
+      "project_config_sha256": "6784af7efffdcfbf80d2f874b376a3984d956e5dfa775a1e9d293c55397e491d",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "source_sha256": "3adf3577dfcf6f79394a28f5b468385d8fc1053260a0e5622b37e8c0976007b8",
+      "symbol_refs": {},
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "type_escapes": 0
+    }
+  ]
+}

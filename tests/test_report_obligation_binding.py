@@ -1,7 +1,8 @@
 """完整报告当前机器证据与裁决绑定；不把人工文本伪装为业务证明。"""
 
 from rqgtest import CaseConfig, TestCase
-from test_support.report_obligation_inputs import check_review_obligation
+from runtime.src.compact_report import validate_compact_report
+from tests.utils.report_obligation_inputs import prepare_review_obligations, review_context
 
 
 class ReviewObligationBindingCase(TestCase):
@@ -11,16 +12,20 @@ class ReviewObligationBindingCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return check_review_obligation
+        return validate_compact_report
 
     def get_input_data(self):
-        for scenario in ("correct", "wrong", "stale"):
-            yield ((scenario,), {})
+        yield from prepare_review_obligations()
 
     def get_output_data(self):
-        yield False, False, True
-        yield True, False, True
-        yield True, True, True
+        for expected in ((False, False, True), (True, False, True), (True, True, True)):
+            yield expected, review_context()
 
     def equals(self, expected, actual):
-        return expected == actual
+        oracle, (item, refreshed, text) = expected
+        observed = (
+            any(item in issue and "证据绑定" in issue for issue in actual.issues),
+            f"| {item} | PENDING |" in refreshed,
+            "核实实际字段合同" in text and "调用方是否允许省略" in text,
+        )
+        return oracle == observed

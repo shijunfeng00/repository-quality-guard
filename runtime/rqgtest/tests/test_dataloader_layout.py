@@ -109,11 +109,13 @@ class LocalCase(TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("must directly extend", result.stderr)
 
-    def test_unknown_helpers_under_tests_still_fail(self):
+    def test_plain_helpers_are_allowed_and_remain_outside_case_selection(self):
         (self.root / "tests/helper.py").write_text("helper = 123\n")
-        result = self.run_cli()
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("Non-test Python module", result.stderr)
+        full = self.run_cli()
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertIn("2/2 PASS", full.stdout)
+        selected = self.run_cli("--file", "tests/helper.py")
+        self.assertEqual(selected.returncode, 2)
 
 
 if __name__ == "__main__":

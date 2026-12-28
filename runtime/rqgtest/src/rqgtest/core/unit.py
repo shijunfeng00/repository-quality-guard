@@ -7,6 +7,7 @@ import asyncio
 import inspect
 from itertools import chain
 from .case import ITestCase, TestCase, StatefulTestCase, Outcome
+from .entrypoint import validate_production_entry
 from .result import SampleResult, BatchResult, TestRunFailure
 from ..data.loader import DataLoader
 
@@ -166,6 +167,7 @@ class TestUnit:
         entry = case.get_enterpoint()
         if not callable(entry):
             raise TypeError("get_enterpoint() must return a callable")
+        validate_production_entry(entry)
         if isinstance(case, StatefulTestCase):
             return TestUnit._stateful(case, entry, name, max_samples)
         inputs = case.get_input_data()

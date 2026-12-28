@@ -307,6 +307,8 @@ class RepositoryScanner:
         findings = [finding for item in facts for finding in item.findings]
         from .case_contract_rules import case_contract_findings
 
+        entrypoint_evidence: list[dict[str, object]] = []
+
         # Case entrypoint authentication needs the same cross-module graph as
         # all other source-bound semantic rules. Run after topology construction, reusing
         # the already parsed AST and never constructing a second graph.
@@ -321,6 +323,7 @@ class RepositoryScanner:
                         self.root,
                         topology=self.topology,
                         test_roots=self.config.test_roots,
+                        entrypoint_evidence=entrypoint_evidence,
                     )
                 )
         if self.analysis_snapshot is not None and self.topology is not None:
@@ -503,6 +506,7 @@ class RepositoryScanner:
             profile_source=self.config.profile_source,
             profile_capabilities=tuple(self.config.profile_capabilities),
             commit_policy=dict(self.config.profile_commit_policy),
+            test_entrypoints=entrypoint_evidence,
             source_manifest=(
                 self.analysis_snapshot.input_manifest()
                 if self.analysis_snapshot is not None

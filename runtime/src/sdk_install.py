@@ -14,19 +14,30 @@ import tomllib
 from runtime.install_tools import python_package_installer
 
 
-def sdk_ready(version):
-    """确认已安装的 rqgtest 版本及其结果协议可用。
+def sdk_ready(wheel_lock: dict) -> bool:
+    """Verify the installed SDK matches the locked runtime source and protocol.
+
     Args:
-        version: 依赖锁中要求的 rqgtest 版本。
+        wheel_lock: Bundled rqgtest version and source file digests.
 
     Returns:
-        版本一致且结果协议验证器可调用时返回 True。
+        True when the resolved Python package provides the locked code and protocol.
     """
     try:
-        if importlib.metadata.version("rqgtest") != version:
+        if importlib.metadata.version("rqgtest") != wheel_lock["version"]:
             return False
+        spec = importlib.util.find_spec("rqgtest")
+        if spec is None or spec.origin is None:
+            return False
+        package = Path(spec.origin).parent
+        source = "src/rqgtest/"
+        for name, expected in wheel_lock["files"].items():
+            if name.startswith(source):
+                installed = package / name.removeprefix(source)
+                if hashlib.sha256(installed.read_bytes()).hexdigest() != expected:
+                    return False
         from rqgtest.protocol import validate_result_v1
-    except (ImportError, importlib.metadata.PackageNotFoundError):
+    except (ImportError, OSError):
         return False
     return callable(validate_result_v1)
 
@@ -48,8 +59,9 @@ def ensure_sdk(root, source_override=None, no_build_isolation=False):
     lock = json.loads(
         (root / "runtime/dependencies.lock.json").read_text(encoding="utf8")
     )
-    version = lock["python_wheels"]["rqgtest"]["version"]
-    if not source_override and sdk_ready(version):
+    wheel = lock["python_wheels"]["rqgtest"]
+    version = wheel["version"]
+    if not source_override and sdk_ready(wheel):
         print(f"复用 rqgtest {version}", flush=True)
         return
     with tempfile.TemporaryDirectory() as temporary:
@@ -70,13 +82,13 @@ def ensure_sdk(root, source_override=None, no_build_isolation=False):
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
         if not source_override:
-            for name, expected in lock["python_wheels"]["rqgtest"]["files"].items():
+            for name, expected in wheel["files"].items():
                 if hashlib.sha256((work / name).read_bytes()).hexdigest() != expected:
                     raise ValueError(f"rqgtest 源码摘要不匹配: {name}")
             actual = {
                 p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()
             }
-            if actual != set(lock["python_wheels"]["rqgtest"]["files"]):
+            if actual != set(wheel["files"]):
                 raise ValueError("rqgtest 源码清单不匹配")
         ready = all(
             importlib.util.find_spec(module) for module in ("setuptools", "wheel")

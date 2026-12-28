@@ -1,10 +1,11 @@
 """验证注册来源、模式和未知包装器保留明确边界。"""
 
 from rqgtest import CaseConfig, TestCase
-from test_support.framework_registration_inputs import (
-    MODEL_SOURCE,
-    SQL_SOURCE,
-    observe_framework_registration,
+from runtime.src.scanner import RepositoryScanner
+from test_support.framework_registration_inputs import MODEL_SOURCE, SQL_SOURCE
+from tests.utils.framework_registration_inputs import (
+    prepare_framework_registration,
+    registration_observation,
 )
 
 
@@ -15,68 +16,73 @@ class FrameworkRegistrationBoundaryCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return observe_framework_registration
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        model = MODEL_SOURCE.replace(
-            "field_validator as validate", "model_validator as validate"
-        )
-        yield (
-            (
-                model.replace("@validate('value')", "@validate(mode='before')"),
-                True,
-                False,
-            ),
-        )
-        yield (
-            (
-                model.replace("@validate('value')", "@validate(mode='unknown')"),
-                True,
-                False,
-            ),
-        )
-        yield (
-            (
-                MODEL_SOURCE.replace(
-                    "@validate('value')", "@validate('value', mode='wrap')"
+        def inputs():
+            model = MODEL_SOURCE.replace(
+                "field_validator as validate", "model_validator as validate"
+            )
+            yield (
+                (
+                    model.replace("@validate('value')", "@validate(mode='before')"),
+                    True,
+                    False,
                 ),
-                True,
-                False,
-            ),
-        )
-        yield (
-            (
-                MODEL_SOURCE.replace(
-                    "@validate('value')", "@validate('value', mode='unknown')"
+            )
+            yield (
+                (
+                    model.replace("@validate('value')", "@validate(mode='unknown')"),
+                    True,
+                    False,
                 ),
-                True,
-                False,
-            ),
-        )
-        yield (
-            (
-                MODEL_SOURCE.replace(
-                    "    @classmethod", "    @unknown\n    @classmethod"
+            )
+            yield (
+                (
+                    MODEL_SOURCE.replace(
+                        "@validate('value')", "@validate('value', mode='wrap')"
+                    ),
+                    True,
+                    False,
                 ),
-                True,
-                False,
-            ),
-        )
-        yield ((SQL_SOURCE, False, False),)
-        yield (
-            (
-                SQL_SOURCE.replace("def setup(url):", "events = None\ndef setup(url):"),
-                True,
-                False,
-            ),
-        )
-        yield (
-            (
-                SQL_SOURCE.replace("    def _hook", "    @unknown\n    def _hook"),
-                True,
-                False,
-            ),
-        )
+            )
+            yield (
+                (
+                    MODEL_SOURCE.replace(
+                        "@validate('value')", "@validate('value', mode='unknown')"
+                    ),
+                    True,
+                    False,
+                ),
+            )
+            yield (
+                (
+                    MODEL_SOURCE.replace(
+                        "    @classmethod", "    @unknown\n    @classmethod"
+                    ),
+                    True,
+                    False,
+                ),
+            )
+            yield ((SQL_SOURCE, False, False),)
+            yield (
+                (
+                    SQL_SOURCE.replace("def setup(url):", "events = None\ndef setup(url):"),
+                    True,
+                    False,
+                ),
+            )
+            yield (
+                (
+                    SQL_SOURCE.replace("    def _hook", "    @unknown\n    def _hook"),
+                    True,
+                    False,
+                ),
+            )
+
+        for args, in inputs():
+            with prepare_framework_registration(*args) as scanner:
+                yield ((scanner,),)
 
     def get_output_data(self):
         yield False, ["external:pydantic.functional_validators.model_validator"]
@@ -86,4 +92,4 @@ class FrameworkRegistrationBoundaryCase(TestCase):
             yield found, []
 
     def equals(self, expected, actual):
-        return expected == actual
+        return expected == registration_observation(actual)

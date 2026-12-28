@@ -2,7 +2,18 @@
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.worktree_content_inputs import _CHANGED, _COUNT, worktree_observation
+from runtime.src.analysis_snapshot import worktree_analysis_snapshot
+from runtime.src.scan_snapshot import scan_target_cached
+from test_support.worktree_content_inputs import (
+    fallback_inputs,
+    fallback_measurement,
+    readset_inputs,
+    readset_matches,
+    removal_audit_inputs,
+    removal_audit_matches,
+    removal_snapshot_inputs,
+    removal_snapshot_matches,
+)
 
 
 class WorktreeContentReadsetCase(TestCase):
@@ -12,83 +23,70 @@ class WorktreeContentReadsetCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return worktree_observation
+        return worktree_analysis_snapshot
 
     def get_input_data(self):
-        yield (("read-counts",),)
+        yield from readset_inputs()
 
     def get_output_data(self):
-        yield True
+        yield from ("cold_start", "unchanged", "two_changes", "cold_final")
 
     def equals(self, expected, actual):
-        if not expected or not actual["same_files_and_ast"]:
-            return False
-        for label, count in (
-            ("cold_start", _COUNT),
-            ("unchanged", 0),
-            ("two_changes", 2),
-            ("cold_final", _COUNT),
-        ):
-            row = actual[label]
-            if (
-                row["source_opens"] != count
-                or row["ast_parses"] != count
-                or row["metadata_paths"] != _COUNT
-                or row["fallback_files"]
-                or [item["command"][1] for item in row["git"]]
-                != ["--stage", "--others"]
-            ):
-                return False
-        changed = actual["two_changes"]
-        return (
-            changed["opened"] == changed["parsed"] == list(_CHANGED)
-            and changed["removed_or_modified"] == {"deleted": (), "modified": _CHANGED}
-            and all(
-                row["inode_before"] == row["inode_after"]
-                and row["mtime_before"] == row["mtime_after"]
-                and row["size_before"] == row["size_after"]
-                and row["ctime_before"] < row["ctime_after"]
-                for row in actual["identity_checks"].values()
-            )
-        )
+        return readset_matches(expected, actual)
 
 
 class WorktreePathRemovalCase(TestCase):
-    """Deleted and renamed files retire old paths, bindings and findings."""
+    """Deleted and renamed files retire findings across warm and cold audits."""
 
     def __init__(self):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return worktree_observation
+        return scan_target_cached
 
     def get_input_data(self):
-        yield (("removal",),)
+        yield from removal_audit_inputs()
 
     def get_output_data(self):
-        yield True
+        yield from (
+            "initial",
+            "normal",
+            "warm_normal",
+            "staged",
+            "cold_staged",
+            "cold_normal",
+        )
 
     def equals(self, expected, actual):
-        return (
-            expected
-            and actual["initial_deleted_file_findings"] > 0
-            and actual["present_after"] == ("client.py", "exported.py", "new.py")
-            and actual["recorded_changes"]
-            == {
-                "added": ("new.py",),
-                "modified": ("exported.py",),
-                "deleted": ("disappears.py", "old.py"),
-            }
-            and actual["worktree_reads"]["parsed"] == ["exported.py"]
-            and actual["new_module_sources"] == ["new.py"]
-            and actual["exported_imports"] == ("module:new.py",)
-            and actual["client_imports"] == ("module:exported.py",)
-            and not actual["normal_removed_findings"]
-            and not actual["staged_removed_findings"]
-            and actual["new_source_identity"] == actual["expected_new_source_identity"]
-            and actual["normal_cold_full_equal"]
-            and actual["staged_cold_full_equal"]
-        )
+        _, report, _, _, _ = actual
+        return removal_audit_matches(expected, report)
+
+
+class WorktreeRemovalSourceCase(TestCase):
+    """Removal and rename update the source graph without reparsing the moved body."""
+
+    def __init__(self):
+        super().__init__(config=CaseConfig(process="main"))
+
+    def get_enterpoint(self):
+        return worktree_analysis_snapshot
+
+    def get_input_data(self):
+        yield from removal_snapshot_inputs()
+
+    def get_output_data(self):
+        yield "initial"
+        yield "edited"
+
+    def equals(self, expected, actual):
+        if expected == "initial":
+            return actual.paths == (
+                "client.py",
+                "disappears.py",
+                "exported.py",
+                "old.py",
+            )
+        return expected == "edited" and removal_snapshot_matches(actual)
 
 
 class WorktreeSymlinkFallbackCase(TestCase):
@@ -98,25 +96,25 @@ class WorktreeSymlinkFallbackCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return worktree_observation
+        return worktree_analysis_snapshot
 
     def get_input_data(self):
-        yield (("fallback",),)
+        yield from fallback_inputs()
 
     def get_output_data(self):
-        yield True
+        yield "first"
+        yield "changed"
 
     def equals(self, expected, actual):
+        if expected == "first":
+            return dict(actual.worktree_reads.fallback_files) == {"symlink": 1}
+        opened, parsed = fallback_measurement()
         return (
-            expected
-            and actual["first"]["fallback_files"] == {"symlink": 1}
-            and actual["changed"]["fallback_files"]
-            == {
-                "symlink": 1,
-                "symlink_ancestor": 1,
-            }
-            and actual["changed"]["opened"] == ["link.py", "nested/item.py"]
-            and actual["changed"]["ast_parses"] == 0
-            and actual["nested_source"] == "value = 2\n"
-            and actual["link_source"] == "value = 1\n"
+            expected == "changed"
+            and dict(actual.worktree_reads.fallback_files)
+            == {"symlink": 1, "symlink_ancestor": 1}
+            and opened == ["link.py", "nested/item.py"]
+            and not parsed
+            and actual.units["nested/item.py"].source == "value = 2\n"
+            and actual.units["link.py"].source == "value = 1\n"
         )

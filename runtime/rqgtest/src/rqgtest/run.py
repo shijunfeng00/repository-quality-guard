@@ -17,6 +17,7 @@ import shutil
 import sys
 
 from .core.unit import TestUnit, PartialCaseError
+from .core.entrypoint import check_production_entries
 from .discovery.collect import discover
 from .core.result import SampleResult, BatchResult
 from .protocol import to_result_v1
@@ -67,19 +68,21 @@ def _worker_init(
 
 
 def _execute(
-    index: int, max_samples: int
+    index: int, max_samples: int, entry_test_root: Path
 ) -> tuple[int, list[SampleResult], str | None]:
     """Execute one discovered Case and retain any partial observations.
     Args:
         index: Position of the Case in the worker's immutable case table.
         max_samples: Maximum number of input/oracle pairs accepted for the Case.
+        entry_test_root: Resolved test root for production entry validation.
 
     Returns:
         The Case index, its observations, and an optional invalidity detail.
     """
     name, case = _CASES[index]
     try:
-        return index, TestUnit.run(case, name, max_samples), None
+        with check_production_entries(entry_test_root):
+            return index, TestUnit.run(case, name, max_samples), None
     except PartialCaseError as exc:
         # Preserve preceding observations as well as a visible INVALID marker.
         return index, [*exc.samples, SampleResult(name, "INVALID", str(exc))], str(exc)
@@ -306,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         # Explicit coordinator cases finish before parallel work, so they never
         # race against pool cases over process-local fixtures or native state.
-        completed = [_execute(index, args.max_samples) for index in main_indices]
+        completed = [_execute(index, args.max_samples, root) for index in main_indices]
         if pool_indices:
             context = multiprocessing.get_context(
                 "fork" if sys.platform.startswith("linux") else "spawn"
@@ -330,7 +333,10 @@ def main(argv: list[str] | None = None) -> int:
                 for position, index in enumerate(pool_indices):
                     try:
                         futures.append(
-                            (index, pool.submit(_execute, index, args.max_samples))
+                            (
+                                index,
+                                pool.submit(_execute, index, args.max_samples, root),
+                            )
                         )
                     except BrokenProcessPool as exc:
                         pool_error = f"{type(exc).__name__}: {exc}"

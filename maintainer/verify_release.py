@@ -761,7 +761,9 @@ root=Path(sys.argv[1])
 args=build_parser().parse_args([str(root),'--diff-base','HEAD'])
 first=scan_target_cached(args)
 second=scan_target_cached(args)
-if not first[4].startswith('MISS:') or first[4] != second[4]:
+first_status, _, first_key = first[4].partition(':')
+second_status, _, second_key = second[4].partition(':')
+if first_status != 'MISS' or second_status != 'HIT' or not first_key or first_key != second_key:
     raise RuntimeError(f'Repeated scan identity mismatch: {first[4]!r}, {second[4]!r}')
 if [(x.code,x.path,x.line) for x in first[1].findings] != [(x.code,x.path,x.line) for x in second[1].findings]:
     raise RuntimeError('Repeated scan returned different Findings')

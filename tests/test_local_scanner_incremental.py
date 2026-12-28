@@ -1,10 +1,13 @@
 """Incremental Python fact material, source-rule work and semantic invalidation."""
 
 from rqgtest import CaseConfig, TestCase
+from runtime.src.scanner import RepositoryScanner
 
-from test_support.local_scanner_incremental_inputs import (
-    local_dependency_observation,
-    local_scanner_observation,
+from tests.utils.local_scanner_incremental_inputs import (
+    compare_local_dependency,
+    prepare_local_dependency,
+    prepare_local_scans,
+    record_local_scan,
 )
 
 
@@ -15,20 +18,23 @@ class IncrementalLocalScannerCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return local_scanner_observation
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        yield ((),)
+        yield from prepare_local_scans()
 
     def get_output_data(self):
-        yield True
+        yield from ("initial", "warm", "edited", "configured", "cold", "cold_config")
 
     def equals(self, expected, actual):
+        matches, actual = record_local_scan(expected, actual)
+        if actual is None:
+            return matches
         all_paths = ["alpha.py", "beta.py", "stable.py"]
         edited = ["alpha.py", "beta.py"]
         all_rules = ("partial_commit", "constructor", "handlers")
         return (
-            expected
+            matches
             and actual["visits"] == [all_paths, [], edited, all_paths, all_paths]
             and actual["local_rules"]
             == [
@@ -57,29 +63,25 @@ class IncrementalLocalSemanticReadCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return local_dependency_observation
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        yield ((),)
+        yield from prepare_local_dependency()
 
     def get_output_data(self):
-        yield True
+        before = [("unknown", ["external_base_candidate:third_party.Base"])]
+        after = [
+            (
+                "external_optional",
+                [
+                    "external_base_candidate:third_party.Base",
+                    "resolved_external_base:third_party.Base",
+                ],
+            ),
+        ]
+        yield ["adapter.py"], before, False
+        yield ["adapter.py"], after, False
+        yield [], after, True
 
     def equals(self, expected, actual):
-        return (
-            expected
-            and actual["visits"] == [["adapter.py"], ["adapter.py"], []]
-            and actual["before"]
-            == [("unknown", ["external_base_candidate:third_party.Base"])]
-            and actual["after"]
-            == [
-                (
-                    "external_optional",
-                    [
-                        "external_base_candidate:third_party.Base",
-                        "resolved_external_base:third_party.Base",
-                    ],
-                ),
-            ]
-            and actual["equal_warm"]
-        )
+        return compare_local_dependency(expected, actual)

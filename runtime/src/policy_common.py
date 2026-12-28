@@ -3,10 +3,10 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 from dataclasses import dataclass, field
-from functools import cache
 from pathlib import Path
 
 from .ast_utils import decorator_names, dotted_name
+from .ast_utils import direct_body_nodes as direct_body_nodes
 from .facts import ModuleFacts
 
 BOOL_TEXT_VALUES = {"0", "1", "false", "true", "False", "True", "FALSE", "TRUE"}
@@ -323,45 +323,6 @@ def literal_value(node: ast.expr | None) -> object:
         常量值；无法静态求值时返回专用哨兵字符串。
     """
     return node.value if isinstance(node, ast.Constant) else "<dynamic>"
-
-
-@cache
-def _cached_direct_body_nodes(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[ast.AST, ...]:
-    """
-    缓存函数直接控制的 AST 节点遍历结果。
-
-    Args:
-        node: 待遍历的函数定义。
-
-    Returns:
-        当前函数直接控制的 AST 节点元组。
-    """
-    result: list[ast.AST] = []
-    pending = list(reversed(node.body))
-    while pending:
-        child = pending.pop()
-        result.append(child)
-        if isinstance(
-            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
-            continue
-        pending.extend(reversed(list(ast.iter_child_nodes(child))))
-    return tuple(result)
-
-
-def direct_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
-    """
-    枚举函数体节点但跳过嵌套定义。
-
-    Args:
-        node: 待遍历的函数定义。
-
-    Returns:
-        当前函数直接控制的 AST 节点列表。
-    """
-    return list(_cached_direct_body_nodes(node))
 
 
 def function_returns(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Return]:

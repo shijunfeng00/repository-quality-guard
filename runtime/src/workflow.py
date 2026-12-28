@@ -395,7 +395,7 @@ def _run_doc_search(options: argparse.Namespace) -> int:
 
 
 def _scan_for_workflow(
-    options: argparse.Namespace,
+    options: argparse.Namespace, *, reuse: bool = True
 ) -> tuple[
     legacy_cli.AuditTarget,
     legacy_cli.ScanReport,
@@ -404,7 +404,7 @@ def _scan_for_workflow(
 ]:
     """使用强指纹扫描快照；失效时完整重扫且不减少任何规则。"""
     target, report, interface, revision, cache_status = scan_target_cached(
-        _legacy_args(options)
+        _legacy_args(options), reuse=reuse
     )
     _write_cli_line(f"scan-snapshot {cache_status}")
     return target, report, interface, revision
@@ -772,7 +772,7 @@ def _run_audit(options: argparse.Namespace) -> int:
 def _run_verify(options: argparse.Namespace) -> int:
     """只读重扫源码并验证最新报告、语义账本与 Reduction Pass。"""
     options = _resolve_audit_mode(options)
-    target, report, _interface_diff, revision = _scan_for_workflow(options)
+    target, report, _interface_diff, revision = _scan_for_workflow(options, reuse=False)
     report_path = _resolve_report(target.root, options.report_output)
     if not report_path.is_file():
         _write_cli_line(f"verify REJECT：缺少报告 {report_path}", error=True)

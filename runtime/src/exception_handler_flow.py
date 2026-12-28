@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
-from .ast_utils import dotted_name
+from .ast_utils import direct_body_nodes, dotted_name, parent_nodes
+from .lexical_scope_facts import resolve_lexical_expression_identity
 from .topology_facts import ExceptionHandlerReadFact, RepositoryTopology
 
 
@@ -334,8 +335,24 @@ class HandlerPathOutcome:
     statement: ast.stmt | None
 
 
+def _known_boolean(test: ast.expr, names: dict[str, bool]) -> bool | None:
+    """Read a definite branch condition from constants and known boolean bindings."""
+    if isinstance(test, ast.Constant):
+        return bool(test.value)
+    if isinstance(test, ast.Name):
+        return names.get(test.id)
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        value = _known_boolean(test.operand, names)
+        return None if value is None else not value
+    return None
+
+
 def _handler_sequence(
-    statements: list[ast.stmt], incoming: set[int | None], *, normal_with: bool = False
+    statements: list[ast.stmt],
+    incoming: set[int | None],
+    *,
+    normal_with: bool = False,
+    known_booleans: dict[str, bool] | None = None,
 ) -> set[HandlerPathOutcome]:
     """沿顺序和有限分支传播日志状态；终止路径不再进入后续语句。"""
     active = set(incoming)
@@ -345,11 +362,21 @@ def _handler_sequence(
             break
         if isinstance(statement, ast.If):
             branches = (statement.body, statement.orelse)
+            decision = None
             if isinstance(statement.test, ast.Constant):
-                branches = (branches[0 if statement.test.value else 1],)
+                decision = bool(statement.test.value)
+            elif known_booleans is not None:
+                decision = _known_boolean(statement.test, known_booleans)
+            if decision is not None:
+                branches = (branches[0 if decision else 1],)
             paths = set().union(
                 *(
-                    _handler_sequence(branch, active, normal_with=normal_with)
+                    _handler_sequence(
+                        branch,
+                        active,
+                        normal_with=normal_with,
+                        known_booleans=known_booleans,
+                    )
                     for branch in branches
                 )
             )
@@ -371,7 +398,9 @@ def _handler_sequence(
             continue
         if normal_with and isinstance(statement, (ast.With, ast.AsyncWith)):
             # 只投影上下文正常退出的源码路径；__exit__ 的运行时效果保持开放。
-            paths = _handler_sequence(statement.body, active, normal_with=True)
+            paths = _handler_sequence(
+                statement.body, active, normal_with=True, known_booleans=known_booleans
+            )
             outcomes.add(HandlerPathOutcome("open", None, statement))
             outcomes.update(path for path in paths if path.kind != "fallthrough")
             active = {path.log_line for path in paths if path.kind == "fallthrough"}
@@ -403,6 +432,224 @@ def _handler_sequence(
         active.clear()
     outcomes.update(HandlerPathOutcome("fallthrough", line, None) for line in active)
     return outcomes
+
+
+def _retry_sequences(
+    attempt: ast.Try, parents: dict[ast.AST, ast.AST]
+) -> tuple[ast.While, list[ast.stmt], list[ast.stmt]] | None:
+    """Collect the straight-line suites before and after the protected attempt."""
+    before: list[ast.stmt] = []
+    after: list[ast.stmt] = []
+    child: ast.stmt = attempt
+    while isinstance(owner := parents.get(child), (ast.With, ast.AsyncWith, ast.While)):
+        if child not in owner.body or (
+            isinstance(owner, (ast.With, ast.AsyncWith))
+            and any(item.optional_vars is not None for item in owner.items)
+        ):
+            return None
+        index = owner.body.index(child)
+        before = [*owner.body[:index], *before]
+        after.extend(owner.body[index + 1 :])
+        if isinstance(owner, ast.While):
+            return owner, before, after
+        child = owner
+    return None
+
+
+def _stable_read(expression: ast.expr) -> bool:
+    """Accept operands made of existing names, attributes and literal values."""
+    return isinstance(expression, (ast.Name, ast.Constant)) or (
+        isinstance(expression, ast.Attribute) and _stable_read(expression.value)
+    )
+
+
+def _stable_selection(expression: ast.expr) -> bool:
+    """Recognize a queue selection over unchanged operands, without invoking code."""
+    if _stable_read(expression):
+        return True
+    return (
+        isinstance(expression, ast.IfExp)
+        and isinstance(expression.test, ast.Compare)
+        and all(
+            isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot))
+            for op in expression.test.ops
+        )
+        and all(
+            _stable_read(row)
+            for row in (
+                expression.test.left,
+                *expression.test.comparators,
+                expression.body,
+                expression.orelse,
+            )
+        )
+    )
+
+
+def _retry_operands(call: ast.Call, loop: ast.While, before: list[ast.stmt]) -> bool:
+    """Require the same existing values on consecutive visits to the attempt."""
+    if not call.args and not call.keywords:
+        return False
+    if any(item.arg is None for item in call.keywords):
+        return False
+    expressions = (call.func, *call.args, *(keyword.value for keyword in call.keywords))
+    if not _stable_read(call.func) or not all(
+        isinstance(item, (ast.Name, ast.Constant)) for item in expressions[1:]
+    ):
+        return False
+    # A receiver can be a freshly selected alias to one of the same queues.
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    selector = None
+    reads = {
+        node.id
+        for item in expressions
+        for node in ast.walk(item)
+        if isinstance(node, ast.Name)
+    }
+    if isinstance(receiver, ast.Name):
+        matches = [
+            stmt
+            for stmt in before
+            if isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == receiver.id
+        ]
+        if len(matches) == 1 and _stable_selection(matches[0].value):
+            dependencies = {
+                node.id
+                for node in ast.walk(matches[0].value)
+                if isinstance(node, ast.Name)
+            }
+            if receiver.id not in dependencies:
+                selector = matches[0].targets[0]
+                reads.update(dependencies)
+    for node in ast.walk(loop):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if node.id in reads and node is not selector:
+                return False
+        elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
+            node.ctx, (ast.Store, ast.Del)
+        ):
+            if any(
+                isinstance(part, ast.Name) and part.id in reads
+                for part in ast.walk(node.value)
+            ):
+                return False
+        elif isinstance(
+            node,
+            (
+                ast.Import,
+                ast.ImportFrom,
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+                ast.ClassDef,
+                ast.ExceptHandler,
+            ),
+        ):
+            # Any binding that can shadow a retry operand remains open.
+            names = (
+                {alias.asname or alias.name.split(".")[0] for alias in node.names}
+                if isinstance(node, (ast.Import, ast.ImportFrom))
+                else {node.name}
+            )
+            if names & reads:
+                return False
+    # An alias used as an argument cannot be replaced under the receiver exception.
+    return selector is None or all(
+        not any(
+            isinstance(node, ast.Name) and node.id == selector.id
+            for node in ast.walk(item)
+        )
+        for item in expressions[1:]
+    )
+
+
+def _retry_flags(
+    loop: ast.While, before: list[ast.stmt], after: list[ast.stmt]
+) -> dict[str, bool]:
+    """Take literal flag bindings from the normal prefix and the loop guard."""
+    incoming: dict[str, bool] = {}
+    if (
+        isinstance(loop.test, ast.UnaryOp)
+        and isinstance(loop.test.op, ast.Not)
+        and isinstance(loop.test.operand, ast.Name)
+    ):
+        incoming[loop.test.operand.id] = False
+    current = dict(incoming)
+    for statement in before:
+        for name in _assigned(statement):
+            current.pop(name, None)
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+            and isinstance(statement.value, ast.Constant)
+            and type(statement.value.value) is bool
+        ):
+            current[statement.targets[0].id] = statement.value.value
+    changed = set().union(*(_assigned(stmt) for stmt in after))
+    return {key: value for key, value in current.items() if key not in changed}
+
+
+def queue_full_retries_attempt(handler: ast.ExceptHandler, tree: ast.Module) -> bool:
+    """Prove that a swallowed full-queue exception returns to the same attempt.
+
+    Only a single directly protected call with unchanged operands qualifies.
+    Explicit exceptions remain observable, and an unknown or silent exit keeps
+    the finding. Waiting is immaterial to the control-flow proof.
+
+    Args:
+        handler: The exception handler enclosing the silent branch.
+        tree: The parsed module that owns the handler and its bindings.
+
+    Returns:
+        True when the full-queue branch reaches the same call with unchanged operands.
+    """
+    parents = parent_nodes(tree)
+    attempt = parents.get(handler)
+    if (
+        handler.type is None
+        or not isinstance(attempt, ast.Try)
+        or len(attempt.handlers) != 1
+        or attempt.finalbody
+        or len(attempt.body) != 1
+        or not isinstance(attempt.body[0], ast.Expr)
+        or not isinstance(call := attempt.body[0].value, ast.Call)
+    ):
+        return False
+    suites = _retry_sequences(attempt, parents)
+    if (
+        suites is None
+        or resolve_lexical_expression_identity(
+            handler.type, handler.type, tree, parents, frozenset()
+        )
+        != "queue.Full"
+    ):
+        return False
+    loop, before, after = suites
+    if not _retry_operands(call, loop, before):
+        return False
+    current = _retry_flags(loop, before, after)
+    prefix = {row.kind for row in _handler_sequence(before, {None})}
+    suffix = {
+        row.kind for row in _handler_sequence(after, {None}, known_booleans=current)
+    }
+    if (
+        "fallthrough" not in prefix
+        or prefix - {"fallthrough", "propagate"}
+        or not suffix & {"continue", "fallthrough"}
+        or suffix - {"continue", "fallthrough", "propagate"}
+    ):
+        return False
+    if _known_boolean(loop.test, current) is True:
+        return True
+    owner = parents.get(loop)
+    statements = getattr(owner, "body", ())
+    if loop.orelse or loop not in statements:
+        return False
+    following = statements[statements.index(loop) + 1 :]
+    return bool(following) and isinstance(following[0], ast.Raise)
 
 
 def function_path_outcomes(declaration: ast.FunctionDef) -> set[HandlerPathOutcome]:
@@ -509,8 +756,6 @@ def try_return_contract(
         or isinstance(block, ast.TryStar)
     ):
         return {"status": "UNKNOWN", "reason": "unsupported_try_boundary"}
-    from .policy_common import direct_body_nodes
-
     if any(
         isinstance(node, (ast.Yield, ast.YieldFrom))
         for node in direct_body_nodes(declaration)

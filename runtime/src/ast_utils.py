@@ -528,3 +528,42 @@ class ComplexityVisitor(ast.NodeVisitor):
         """
         self.branches += max(0, len(node.values) - 1)
         self.generic_visit(node)
+
+
+@cache
+def _cached_direct_body_nodes(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[ast.AST, ...]:
+    """
+    缓存函数直接控制的 AST 节点遍历结果。
+
+    Args:
+        node: 待遍历的函数定义。
+
+    Returns:
+        当前函数直接控制的 AST 节点元组。
+    """
+    result: list[ast.AST] = []
+    pending = list(reversed(node.body))
+    while pending:
+        child = pending.pop()
+        result.append(child)
+        if isinstance(
+            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        pending.extend(reversed(list(ast.iter_child_nodes(child))))
+    return tuple(result)
+
+
+def direct_body_nodes(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """
+    枚举函数体节点但跳过嵌套定义。
+
+    Args:
+        node: 待遍历的函数定义。
+
+    Returns:
+        当前函数直接控制的 AST 节点列表。
+    """
+    return list(_cached_direct_body_nodes(node))

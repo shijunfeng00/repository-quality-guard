@@ -1,4 +1,4 @@
-"""每次启动独立扫描，使用强指纹识别扫描期间的输入变化。"""
+"""使用强指纹复用同输入的 Audit 机器事实，或启动独立扫描。"""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from .git_utils import run_readonly_git_bytes
 from .model import ScanReport
 from .process_lifecycle import process_alive, process_identity, terminate_process_tree
 from .release_identity_rules import git_release_tags, release_identity_policy_codes
+from .scan_result_cache import read_scan_result, scan_cache_slot, write_scan_result
 from .source_inputs import (
     audit_project_config,
     gitlink_source_inputs,
@@ -208,6 +209,28 @@ def _worktree_fingerprint(
 ) -> str:
     """计算 release、Git、Profile 和工作树输入的强 SHA-256。"""
     hasher = hashlib.sha256()
+    # Provider configuration can change independently of source and the executable.
+    provider_environment = sorted(
+        (name, value)
+        for name, value in os.environ.items()
+        if name.startswith(("RQG_", "BIFROST_", "NODE_", "CMAKE_"))
+        or name
+        in {
+            "PATH",
+            "HOME",
+            "JAVA_HOME",
+            "PYTHONPATH",
+            "CC",
+            "CXX",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+        }
+    )
+    hasher.update(
+        json.dumps(provider_environment).encode("utf-8", errors="surrogateescape")
+    )
+    hasher.update(b"\0")
     metadata = (
         str(root.resolve()),
         _git_commit(root, "HEAD"),
@@ -215,6 +238,7 @@ def _worktree_fingerprint(
         profile,
         "staged" if staged else "worktree",
         release_seal,
+        sys.version,
         graph_runtime_identity(),
         _native_model_fingerprint(root),
         *focus_paths,
@@ -536,13 +560,14 @@ def _run_worker_in_dir(
 
 
 def scan_target_cached(
-    args: Any,
+    args: Any, *, reuse: bool = True
 ) -> tuple[cli.AuditTarget, ScanReport, cli.InterfaceDiffReport, str, str]:
     """
-    执行独立的完整扫描，结束前核验本轮源码与模型身份没有变化。
+    读取同输入的机器事实，或执行独立扫描并复核输入。
 
     Args:
         args: 已由保留扫描内核 parser 解析的参数命名空间。
+        reuse: Audit 允许复用机器扫描，Verify 保持重新扫描。
 
     Returns:
         审计目标、完整 ScanReport、InterfaceDiffReport、实际 baseline revision 和本轮执行状态。
@@ -581,8 +606,36 @@ def scan_target_cached(
         source_config,
         selected_profile.source if selected_profile is not None else None,
     )
-    # 建立输入身份后，在把执行权交给隔离进程之前确认源码与模型仍相同。
+    slot = (
+        scan_cache_slot(
+            target.root,
+            (
+                profile,
+                scan_args.diff_base,
+                scan_args.staged,
+                focus_paths,
+                selection.source,
+            ),
+        )
+        if reuse
+        else None
+    )
     fingerprint = _worktree_fingerprint(*fingerprint_inputs)
+    if slot is not None:
+        cached = read_scan_result(slot, fingerprint, target.root)
+        if cached is not None:
+            current = _worktree_fingerprint(*fingerprint_inputs)
+            if current == fingerprint:
+                report, revision = cached
+                return (
+                    target,
+                    report,
+                    report.interface_diff,
+                    revision,
+                    f"HIT:{fingerprint[:12]}",
+                )
+            fingerprint = current
+
     if _worktree_fingerprint(*fingerprint_inputs) != fingerprint:
         raise RuntimeError("扫描开始前源码快照变化，请重新执行审计。")
     report, revision = _run_worker(scan_args, target)
@@ -590,5 +643,6 @@ def scan_target_cached(
         raise RuntimeError("扫描期间源码快照变化，拒绝发布过期结果，请重新执行审计。")
     if report.interface_diff is None:
         raise RuntimeError("完整扫描缺少 interface diff。")
-    # 保留公开冷扫描回执。每个请求都执行扫描，不复用上次报告。
+    if slot is not None:
+        write_scan_result(slot, fingerprint, report, revision)
     return target, report, report.interface_diff, revision, f"MISS:{fingerprint[:12]}"

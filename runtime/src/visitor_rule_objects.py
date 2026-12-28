@@ -760,63 +760,6 @@ def _unconsumed_exception_local(
     return name
 
 
-def _is_queue_full_backpressure_retry(
-    handler: ast.ExceptHandler, tree: ast.AST
-) -> bool:
-    """Recognize a queue.Full put retry that resumes its enclosing wait loop."""
-    if ast.unparse(handler.type) not in {"queue.Full", "Full"}:
-        return False
-
-    def find_path(node: ast.AST, ancestors: tuple[ast.AST, ...] = ()):
-        if node is handler:
-            return ancestors
-        for child in ast.iter_child_nodes(node):
-            result = find_path(child, (*ancestors, node))
-            if result is not None:
-                return result
-        return None
-
-    ancestors = find_path(tree)
-    if ancestors is None:
-        return False
-    try_node = next(
-        (node for node in reversed(ancestors) if isinstance(node, ast.Try)), None
-    )
-    loop_node = next(
-        (
-            node
-            for node in reversed(ancestors)
-            if isinstance(node, (ast.For, ast.AsyncFor, ast.While))
-        ),
-        None,
-    )
-    if try_node is None or loop_node is None:
-        return False
-
-    def calls(statements: list[ast.stmt]):
-        stack = list(statements)
-        while stack:
-            node = stack.pop()
-            if isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-            ):
-                continue
-            if isinstance(node, ast.Call):
-                yield node
-            stack.extend(ast.iter_child_nodes(node))
-
-    retries_put = any(
-        isinstance(call.func, ast.Attribute) and call.func.attr in {"put", "put_nowait"}
-        for statement in try_node.body
-        for call in calls([statement])
-    )
-    waits_before_retry = any(
-        isinstance(call.func, ast.Attribute) and call.func.attr in {"sleep", "wait"}
-        for call in calls(loop_node.body)
-    )
-    return retries_put and waits_before_retry
-
-
 class BroadExceptionRule(CoreQualityRule[ExceptionRuleContext]):
     """QG007: require observable exception handling rather than silent catches.
 
@@ -843,10 +786,12 @@ class BroadExceptionRule(CoreQualityRule[ExceptionRuleContext]):
             pass_only = bool(handler.body) and all(
                 isinstance(item, ast.Pass) for item in handler.body
             )
-            if pass_only and _is_queue_full_backpressure_retry(
-                handler, context.facts.tree
-            ):
-                return []
+            if pass_only and handler.type is not None:
+                from .exception_handler_flow import queue_full_retries_attempt
+
+                tree = context.facts.tree
+                if tree is not None and queue_full_retries_attempt(handler, tree):
+                    return []
             unused = (
                 None
                 if pass_only

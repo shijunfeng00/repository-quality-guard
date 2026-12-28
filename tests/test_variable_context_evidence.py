@@ -1,13 +1,17 @@
 """Public native variable Evidence cases."""
 
+import subprocess
+
 from rqgtest import CaseConfig, TestCase
-from test_support.variable_context_probe import (
-    _rag_parameters,
-    _rag_local,
-    _rag_calls,
-    _shadow_and_capture,
-    _branch_alias,
-    _call_branches,
+from tests.utils.variable_context_probe import (
+    check_branch_alias,
+    check_call_branches,
+    check_owner_isolation,
+    check_rag_calls,
+    check_rag_local,
+    check_rag_parameters,
+    variable_document,
+    variable_query_inputs,
 )
 
 
@@ -16,16 +20,16 @@ class ContextParameterReadsCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _rag_parameters
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("parameters")
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return actual is expected
+        return check_rag_parameters(variable_document(actual)) is expected
 
 
 class ContextLocalOriginsCase(TestCase):
@@ -33,16 +37,16 @@ class ContextLocalOriginsCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _rag_local
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("local")
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return actual is expected
+        return check_rag_local(variable_document(actual)) is expected
 
 
 class ContextCallProducersCase(TestCase):
@@ -50,16 +54,16 @@ class ContextCallProducersCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _rag_calls
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("calls")
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return actual is expected
+        return check_rag_calls(variable_document(actual)) is expected
 
 
 class ContextOwnerIsolationCase(TestCase):
@@ -67,16 +71,22 @@ class ContextOwnerIsolationCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _shadow_and_capture
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("owners")
 
     def get_output_data(self):
-        yield True
+        observed = {}
+        for symbol in ("owner", "owner.shadow", "owner.capture"):
+            yield True, symbol, observed
 
     def equals(self, expected, actual):
-        return actual is expected
+        accepted, symbol, observed = expected
+        return (
+            check_owner_isolation(variable_document(actual), symbol, observed)
+            is accepted
+        )
 
 
 class ContextBranchAliasCase(TestCase):
@@ -84,16 +94,16 @@ class ContextBranchAliasCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _branch_alias
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("branch")
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return actual is expected
+        return check_branch_alias(variable_document(actual)) is expected
 
 
 class ContextDynamicCallAndReturnBranchesCase(TestCase):
@@ -101,13 +111,13 @@ class ContextDynamicCallAndReturnBranchesCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return _call_branches
+        return subprocess.run
 
     def get_input_data(self):
-        yield ((), {})
+        yield from variable_query_inputs("call_branches")
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return actual is expected
+        return check_call_branches(variable_document(actual)) is expected

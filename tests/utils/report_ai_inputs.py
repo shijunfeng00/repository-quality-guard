@@ -125,9 +125,20 @@ def _answer_fixture(text: str) -> tuple[str, str, str]:
     return text, row, token
 
 
-def check_report_ai_case(scenario: str) -> tuple[int, int, bool, bool, bool]:
-    """对固定独立账单需求执行公开 Audit、真实业务验证、完整答卷和 Verify。"""
-    runtime = Path(__file__).resolve().parents[1]
+def prepare_report_ai_cases():
+    """Prepare each original scenario while retaining its temporary project."""
+    for scenario in (
+        "valid", "missing", "duplicate", "wrong-symbol", "wrong-binding",
+        "blocking", "stale", "duplicate-auto", "wrong-static", "compatibility",
+        "profile-review", "profile-blocker",
+    ):
+        yield from _prepare_report_ai_case(scenario)
+
+
+def _prepare_report_ai_case(scenario):
+    """Prepare the real Audit and the input for the production Verify CLI."""
+    global _report_context, _verify_observation
+    runtime = Path(__file__).resolve().parents[2]
     with TemporaryDirectory(prefix="rqg-report-ai-") as directory:
         root = Path(directory)
         project = root / "project"
@@ -262,22 +273,24 @@ def check_report_ai_case(scenario: str) -> tuple[int, int, bool, bool, bool]:
                 "tool_status: REVIEW_REQUIRED", "tool_status: ACCEPT"
             )
         path.write_text(filled, encoding="utf-8")
-        verify = subprocess.run(
-            [
-                sys.executable,
-                str(runtime / "scripts/quality_guard.py"),
-                "verify",
-                *common,
-            ],
-            cwd=runtime,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
+        _report_context = (audit.returncode, business_ok, impact_ok, path, filled)
+        _verify_observation = None
+        yield (
+            (
+                [sys.executable, str(runtime / "scripts/quality_guard.py"), "verify", *common],
+            ),
+            {
+                "cwd": runtime,
+                "env": environment,
+                "capture_output": True,
+                "text": True,
+                "timeout": 30,
+                "check": False,
+            },
         )
+        verify = _verify_observation
         evidence_dir = os.environ.get("RQG_REPORT_AI_EVIDENCE_DIR")
-        if evidence_dir:
+        if evidence_dir and verify is not None:
             output = Path(evidence_dir) / scenario
             output.mkdir(parents=True, exist_ok=True)
             for name, value in {
@@ -291,10 +304,14 @@ def check_report_ai_case(scenario: str) -> tuple[int, int, bool, bool, bool]:
                 "sample.py": source.read_text(encoding="utf-8"),
             }.items():
                 (output / name).write_text(value, encoding="utf-8")
-        return (
-            audit.returncode,
-            verify.returncode,
-            business_ok,
-            impact_ok,
-            path.read_text(encoding="utf-8") == filled,
-        )
+
+
+def report_context():
+    """Return the current scenario's evidence for comparison."""
+    return _report_context
+
+
+def record_verify_observation(result):
+    """Retain the Verify output for the optional external evidence bundle."""
+    global _verify_observation
+    _verify_observation = result

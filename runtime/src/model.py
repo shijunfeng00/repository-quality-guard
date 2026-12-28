@@ -590,6 +590,7 @@ class ScanReport:
     test_files_scanned: int = 0
     test_definitions: int = 0
     test_baseline: QualityBaseline | None = None
+    test_entrypoints: list[dict[str, object]] = field(default_factory=list)
     relation_graph: dict[str, Any] = field(default_factory=dict)
     multilang_summary: dict[str, Any] = field(default_factory=dict)
     source_manifest: dict[str, Any] = field(default_factory=dict)
@@ -715,6 +716,7 @@ class ScanReport:
             "multilang_summary": dict(self.multilang_summary),
             "source_manifest": dict(self.source_manifest),
             "test_summary": {
+                "entrypoints": self.test_entrypoints,
                 "files_scanned": self.test_files_scanned,
                 "definitions": self.test_definitions,
                 "findings": {

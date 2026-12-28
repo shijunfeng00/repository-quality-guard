@@ -22,20 +22,21 @@
     "rqgtest": {
       "version": "0.3.2",
       "files": {
-        "README.md": "23beb4e7e8a2e5c19bc0653ecb69a6ab5095bebb350c442f4e10d30e22c3d376",
+        "README.md": "bc0c668d2eed15bcf164df474e2f1540aa3ee9f7850577bc6b3cea1f4e3f252a",
         "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "pyproject.toml": "1a781226c25b27f1508960e62f01a0fdc925a3d40dd8461a1f6d9a2b968d1c8d",
         "src/rqgtest/__init__.py": "6a5cabd1035620c8bcc4aa09df8b31ece9bc5e3b322b0df0073d4889a6c46292",
         "src/rqgtest/core/__init__.py": "9ecd830f07b118d06b72aff1965dd74d1c618922984605e3e1c2934caca1c6e9",
         "src/rqgtest/core/case.py": "b9d47ab1d1ab86b5ee7d9615c86f20dc81392342c579cf35f83e80d1177040db",
         "src/rqgtest/core/result.py": "6356b5612f1f35a7b13747336ae7c22a3734c8d8d0dcdc973bbfe341934dc97e",
-        "src/rqgtest/core/unit.py": "169dff4dff35e2d27424f6a14170671c2efe3342bfd7719a98bf159c1b619144",
+        "src/rqgtest/core/unit.py": "ea37735c641a41be1557ee56cf392d4221d48e5a89c1c87f3e149652fcdd4cf5",
         "src/rqgtest/data/__init__.py": "65e0ce75f778180b86df1d0beadb08673b1b892967e5c23734eb24b509bd2e3d",
         "src/rqgtest/data/loader.py": "713cd428fe96faeafa7511193b2549c31d3c2950a281dc33205d835e3ad7196f",
         "src/rqgtest/discovery/__init__.py": "d4fe5a5fe897856f12600cdf0369c14e6625d6d965e0d726b77d6f4a9e95fd85",
-        "src/rqgtest/discovery/collect.py": "9ebea2d138a17b49319e97d0ad6479345c19390b9ef68ecd31ea3328e9ffa9dc",
+        "src/rqgtest/discovery/collect.py": "4b49e0e18a594081eedacf9b0d5ad8550f31241d00f4d786bb8eb9be9d66b3ba",
         "src/rqgtest/protocol.py": "a3603c874e8b6c65b6e552f61e32d5dbee5f5d972d0fb7bc461f9cf35875e70e",
-        "src/rqgtest/run.py": "413001db3b889d992fe1226e898a14c6667d6d82cece88299e34b272a57483d5"
+        "src/rqgtest/run.py": "49918788dfd9274c032207e95a77d7fe9ba0e0185314492373475ef8a48b10ee",
+        "src/rqgtest/core/entrypoint.py": "eac5e5e9193688f2b15fb0c7728dbb372f817532ff9bf5ccccdbacf8b129fc9d"
       }
     }
   }

@@ -1,0 +1,343 @@
+{
+  "independent": [
+    {
+      "path": "alpha/a.ts",
+      "language": "typescript",
+      "bytes": 37,
+      "source_sha256": "de9579fb74b1ad8334088347df66a68750315d4175727a1fa4b621294b6cb260",
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "check_js": false,
+      "invocation_digest": "d5f55995edcc40a7bf93082a20ef7a31bff8325093df45a723c4e44604379ab8",
+      "lines": 1,
+      "diagnostics": [],
+      "definitions": [
+        {
+          "name": "alpha",
+          "qualname": "alpha",
+          "kind": "function",
+          "declaration_kind": "FunctionDeclaration",
+          "binding": {
+            "scope": "source-file",
+            "name": "alpha"
+          },
+          "scope_key": "source-file",
+          "line": 1,
+          "column": 1,
+          "end_line": 1,
+          "parameter_count": 0,
+          "branches": 0,
+          "max_nesting": 0,
+          "node_count": 3,
+          "nested_defs": 0,
+          "calls": [],
+          "contains_jsx": false,
+          "wrapper_target": "",
+          "shape": "Block ReturnStatement NumericLiteral",
+          "has_body": true,
+          "callsites": [],
+          "callback_references": [],
+          "parameter_names": [],
+          "exported_names": [
+            "alpha"
+          ],
+          "module_directives": [],
+          "function_directives": [],
+          "next_route_candidate": false,
+          "async_declared": false,
+          "parameter_types": [],
+          "return_type": "number",
+          "api_signature": "(): number",
+          "type_capability": "SOURCE_BOUND_MAY",
+          "type_unknown_reason": "",
+          "api_docstring": "",
+          "flow": {
+            "has_body": true,
+            "points": [
+              {
+                "ordinal": 0,
+                "kind": "FunctionEntry",
+                "line": 1,
+                "column": 1
+              },
+              {
+                "ordinal": 1,
+                "kind": "ReturnStatement",
+                "line": 1,
+                "column": 27
+              }
+            ],
+            "definitions": [],
+            "uses": [],
+            "calls": [],
+            "edges": [
+              {
+                "source_ordinal": 0,
+                "target_ordinal": 1,
+                "kind": "normal"
+              }
+            ],
+            "gaps": []
+          }
+        }
+      ],
+      "identifier_refs": {
+        "alpha": 1
+      },
+      "symbol_refs": {},
+      "imports": [],
+      "bags": [],
+      "classes": [],
+      "compositions": [],
+      "type_escapes": 0
+    },
+    {
+      "path": "beta/b.ts",
+      "language": "typescript",
+      "bytes": 36,
+      "source_sha256": "389518a4a385d68e0a0501e8ee147c5f912da164f168ab82f06dc61dd53b78fc",
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "project_config_path": "beta/tsconfig.json",
+      "project_config_sha256": "6784af7efffdcfbf80d2f874b376a3984d956e5dfa775a1e9d293c55397e491d",
+      "check_js": false,
+      "invocation_digest": "564be3ff5e1be876792f138fc3bdda2115ab7d8970994b2b22b06626181c2cc5",
+      "lines": 1,
+      "diagnostics": [],
+      "definitions": [
+        {
+          "name": "beta",
+          "qualname": "beta",
+          "kind": "function",
+          "declaration_kind": "FunctionDeclaration",
+          "binding": {
+            "scope": "source-file",
+            "name": "beta"
+          },
+          "scope_key": "source-file",
+          "line": 1,
+          "column": 1,
+          "end_line": 1,
+          "parameter_count": 0,
+          "branches": 0,
+          "max_nesting": 0,
+          "node_count": 3,
+          "nested_defs": 0,
+          "calls": [],
+          "contains_jsx": false,
+          "wrapper_target": "",
+          "shape": "Block ReturnStatement NumericLiteral",
+          "has_body": true,
+          "callsites": [],
+          "callback_references": [],
+          "parameter_names": [],
+          "exported_names": [
+            "beta"
+          ],
+          "module_directives": [],
+          "function_directives": [],
+          "next_route_candidate": false,
+          "async_declared": false,
+          "parameter_types": [],
+          "return_type": "number",
+          "api_signature": "(): number",
+          "type_capability": "SOURCE_BOUND_MAY",
+          "type_unknown_reason": "",
+          "api_docstring": "",
+          "flow": {
+            "has_body": true,
+            "points": [
+              {
+                "ordinal": 0,
+                "kind": "FunctionEntry",
+                "line": 1,
+                "column": 1
+              },
+              {
+                "ordinal": 1,
+                "kind": "ReturnStatement",
+                "line": 1,
+                "column": 26
+              }
+            ],
+            "definitions": [],
+            "uses": [],
+            "calls": [],
+            "edges": [
+              {
+                "source_ordinal": 0,
+                "target_ordinal": 1,
+                "kind": "normal"
+              }
+            ],
+            "gaps": []
+          }
+        }
+      ],
+      "identifier_refs": {
+        "beta": 1
+      },
+      "symbol_refs": {},
+      "imports": [],
+      "bags": [],
+      "classes": [],
+      "compositions": [],
+      "type_escapes": 0
+    }
+  ],
+  "linked": [
+    {
+      "path": "alpha/a.ts",
+      "language": "typescript",
+      "bytes": 23,
+      "source_sha256": "997c37bd0c60dfa955c1b4dee28d4fb15323576eb89e9caab1aad55c4f0f74f0",
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "project_config_path": "alpha/tsconfig.json",
+      "project_config_sha256": "f30d8a67edb2ba0d1ef480fa7c1b45f63f1fe37d133baea2a178ae32df8c45cb",
+      "check_js": false,
+      "invocation_digest": "6cfd6d30247335ff46b812fe1b498e05c8e61a347140e3b58941c150c6b90b54",
+      "lines": 1,
+      "diagnostics": [],
+      "definitions": [],
+      "identifier_refs": {
+        "alpha": 1
+      },
+      "symbol_refs": {},
+      "imports": [],
+      "bags": [],
+      "classes": [],
+      "compositions": [],
+      "type_escapes": 0
+    },
+    {
+      "path": "beta/b.ts",
+      "language": "typescript",
+      "bytes": 76,
+      "source_sha256": "169043fe8ae87344306936c7c6ee16ea9c9c8e0be0523cd159c5cf9295619055",
+      "toolchain_id": "node-v24.22.3-sha256-a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "provider_version": "5.8.3+sha256-dd17428736a07e1db1a138d8a14295ddb2699ba780ee15038acdd2c6da5373a0",
+      "project_config_path": "beta/tsconfig.json",
+      "project_config_sha256": "6784af7efffdcfbf80d2f874b376a3984d956e5dfa775a1e9d293c55397e491d",
+      "check_js": false,
+      "invocation_digest": "e38660f17f0fd1d23c80364945c62a1f774b22c665b4a0c64e648e645099cbbc",
+      "lines": 1,
+      "diagnostics": [],
+      "definitions": [
+        {
+          "name": "beta",
+          "qualname": "beta",
+          "kind": "function",
+          "declaration_kind": "FunctionDeclaration",
+          "binding": {
+            "scope": "source-file",
+            "name": "beta"
+          },
+          "scope_key": "source-file",
+          "line": 1,
+          "column": 35,
+          "end_line": 1,
+          "parameter_count": 0,
+          "branches": 0,
+          "max_nesting": 0,
+          "node_count": 4,
+          "nested_defs": 0,
+          "calls": [
+            "alpha"
+          ],
+          "contains_jsx": false,
+          "wrapper_target": "alpha",
+          "shape": "Block ReturnStatement CallExpression Identifier",
+          "has_body": true,
+          "callsites": [
+            {
+              "line": 1,
+              "column": 66,
+              "callee": "alpha",
+              "target": null
+            }
+          ],
+          "callback_references": [],
+          "parameter_names": [],
+          "exported_names": [
+            "beta"
+          ],
+          "module_directives": [],
+          "function_directives": [],
+          "next_route_candidate": false,
+          "async_declared": false,
+          "parameter_types": [],
+          "return_type": "any",
+          "api_signature": "(): any",
+          "type_capability": "UNKNOWN",
+          "type_unknown_reason": "TypeChecker signature contains unresolved nested types",
+          "api_docstring": "",
+          "flow": {
+            "has_body": true,
+            "points": [
+              {
+                "ordinal": 0,
+                "kind": "FunctionEntry",
+                "line": 1,
+                "column": 35
+              },
+              {
+                "ordinal": 1,
+                "kind": "ReturnStatement",
+                "line": 1,
+                "column": 60
+              }
+            ],
+            "definitions": [],
+            "uses": [
+              {
+                "name": "alpha",
+                "binding": {
+                  "path": "beta/b.ts",
+                  "line": 1,
+                  "column": 9,
+                  "name": "alpha"
+                },
+                "point_ordinal": 1,
+                "line": 1,
+                "column": 67
+              }
+            ],
+            "calls": [
+              {
+                "point_ordinal": 1,
+                "line": 1,
+                "column": 67,
+                "callee": "alpha",
+                "target": null,
+                "actuals": []
+              }
+            ],
+            "edges": [
+              {
+                "source_ordinal": 0,
+                "target_ordinal": 1,
+                "kind": "normal"
+              }
+            ],
+            "gaps": []
+          }
+        }
+      ],
+      "identifier_refs": {
+        "alpha": 2,
+        "beta": 1
+      },
+      "symbol_refs": {},
+      "imports": [
+        "../alpha/a"
+      ],
+      "bags": [],
+      "classes": [],
+      "compositions": [],
+      "type_escapes": 0
+    }
+  ]
+}

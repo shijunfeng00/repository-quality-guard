@@ -1,10 +1,14 @@
 """无编译数据库的简单链，以及引用逃逸、重载、条件编译反例。"""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from rqgtest import CaseConfig, TestCase
 
-from rqgtest import TestCase, CaseConfig
-from test_support.cpp_native_proof_support import inspect_project
+from runtime.src.call_chain_rules import single_use_chain_findings
+from runtime.src.cpp_topology import native_certified_cpp_calls
+from tests.utils.cpp_native_proof_support import (
+    cpp_rule_inputs,
+    cpp_snapshot_inputs,
+    source_consumption_projects,
+)
 
 
 class SourceConsumptionCase(TestCase):
@@ -12,31 +16,39 @@ class SourceConsumptionCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return inspect_project
+        return native_certified_cpp_calls
 
     def get_input_data(self):
-        body = (
-            "static int bottom(int x) { return x + 1; }\n"
-            "static int middle(int x) { return bottom(x); }\n"
-            "static int top(int x) { return middle(x); }\n"
-            "int run(int x) { return top(x); }\n"
-        )
-        for source in (
-            body,
-            body + "auto ptr = &middle;\n",
-            body + "static int middle(double x) { return 0; }\n",
-            "#ifdef ENABLE\n" + body + "#endif\n",
-            body.replace("return top(x);", "auto ptr = &middle; return top(x);"),
-        ):
-            with TemporaryDirectory() as directory:
-                root = Path(directory)
-                (root / "entry.cpp").write_text(source)
-                yield ((root,), {})
+        yield from cpp_snapshot_inputs(source_consumption_projects())
 
     def get_output_data(self):
-        yield (3, 1)
+        yield 3
         for _ in range(4):
             yield None
 
     def equals(self, expected, actual):
-        return expected == actual
+        if actual is None:
+            return expected is None
+        _, receipt = actual
+        return len(receipt["calls"]) == expected
+
+
+class SourceConsumptionRuleCase(TestCase):
+    """A single certified chain produces one QG168 finding."""
+
+    def __init__(self):
+        super().__init__(config=CaseConfig(process="main"))
+
+    def get_enterpoint(self):
+        return single_use_chain_findings
+
+    def get_input_data(self):
+        yield from cpp_rule_inputs(
+            source_consumption_projects(include_unverified=False)
+        )
+
+    def get_output_data(self):
+        yield 1
+
+    def equals(self, expected, actual):
+        return len(actual) == expected

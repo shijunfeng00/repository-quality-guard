@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 
 
-from test_support.scoped_imports_support import inspect_scoped_imports
+from tests.utils.scoped_imports_support import (
+    check_scoped_imports,
+    scoped_import_session_input,
+)
 
 
 class NativeScopedImportsCase(TestCase):
@@ -18,7 +22,7 @@ class NativeScopedImportsCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return inspect_scoped_imports
+        return subprocess.run
 
     def get_input_data(self):
         with TemporaryDirectory(prefix="rqg-scoped-imports-") as directory:
@@ -32,10 +36,10 @@ class NativeScopedImportsCase(TestCase):
             (root / "other.ts").write_text(
                 "export function other(x: number): number { return x + 1; }\n"
             )
-            yield ((root,), {})
+            yield scoped_import_session_input(root)
 
     def get_output_data(self):
         yield True
 
     def equals(self, expected, actual):
-        return expected == actual
+        return check_scoped_imports(actual) is expected

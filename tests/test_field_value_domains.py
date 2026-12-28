@@ -1,7 +1,11 @@
 """字段流的独立公开行为 Case；初始化证明不等于非空证明。"""
 
 from rqgtest import CaseConfig, TestCase
-from test_support.field_value_domain_inputs import observe_field_value_domains
+from runtime.src.relation_graph import normalized_topology
+from tests.utils.field_value_domain_inputs import (
+    field_topology_input,
+    observed_field_domains,
+)
 
 
 class FieldValueDomainCase(TestCase):
@@ -11,53 +15,35 @@ class FieldValueDomainCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return observe_field_value_domains
+        return normalized_topology
 
     def get_input_data(self):
-        yield (
-            (
-                "class Record:\n    def run(self):\n        self.x = None\n        a = self.x\n        self.x = 0\n        b = self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self):\n        self.x = None\n        a = self.x\n        self.x = 0\n        b = self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, flag):\n        self.x = None\n        if flag:\n            self.x = 1\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, flag):\n        self.x = None\n        if flag:\n            self.x = 1\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, flag):\n        if flag:\n            self.x = 1\n        else:\n            self.x = 2\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, flag):\n        if flag:\n            self.x = 1\n        else:\n            self.x = 2\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, flag):\n        if flag:\n            self.x = 1\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, flag):\n        if flag:\n            self.x = 1\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, value):\n        self.x = value\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, value):\n        self.x = value\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self):\n        self.x, self.y = None, 1\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self):\n        self.x, self.y = None, 1\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, values):\n        self.x = 1\n        for value in values:\n            self.x = value\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, values):\n        self.x = 1\n        for value in values:\n            self.x = value\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def __init__(self):\n        self.x = 1\n    def run(self):\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def __init__(self):\n        self.x = 1\n    def run(self):\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    @property\n    def x(self):\n        return None\n    def run(self):\n        self.x = 1\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    @property\n    def x(self):\n        return None\n    def run(self):\n        self.x = 1\n        return self.x\n"
         )
 
     def get_output_data(self):
@@ -75,7 +61,7 @@ class FieldValueDomainCase(TestCase):
         yield ((7, "x", "MUST_AT_READ", "UNKNOWN", (6,)),)
 
     def equals(self, expected, actual):
-        return expected == actual
+        return expected == observed_field_domains(actual)
 
 
 class FieldAliasValueDomainCase(TestCase):
@@ -85,33 +71,23 @@ class FieldAliasValueDomainCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return observe_field_value_domains
+        return normalized_topology
 
     def get_input_data(self):
-        yield (
-            (
-                "class Record:\n    def run(self):\n        self.x = 1\n        alias = self\n        a = alias.x\n        alias.x = None\n        b = self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self):\n        self.x = 1\n        alias = self\n        a = alias.x\n        alias.x = None\n        b = self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, other):\n        self.x = 1\n        alias = self\n        alias = other\n        alias.x = None\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, other):\n        self.x = 1\n        alias = self\n        alias = other\n        alias.x = None\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, callback):\n        self.x = 1\n        alias = self\n        callback(alias)\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, callback):\n        self.x = 1\n        alias = self\n        callback(alias)\n        return self.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self):\n        self.x = 1\n        alias = self\n        second = alias\n        return second.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self):\n        self.x = 1\n        alias = self\n        second = alias\n        return second.x\n"
         )
-        yield (
-            (
-                "class Record:\n    def run(self, other, flag):\n        self.x = 1\n        alias = self\n        if flag:\n            alias = other\n        alias.x = None\n        return self.x\n",
-            ),
+        yield from field_topology_input(
+            "class Record:\n    def run(self, other, flag):\n        self.x = 1\n        alias = self\n        if flag:\n            alias = other\n        alias.x = None\n        return self.x\n"
         )
 
     def get_output_data(self):
@@ -125,4 +101,4 @@ class FieldAliasValueDomainCase(TestCase):
         yield ((8, "x", "UNKNOWN", "UNKNOWN", ()),)
 
     def equals(self, expected, actual):
-        return expected == actual
+        return expected == observed_field_domains(actual)

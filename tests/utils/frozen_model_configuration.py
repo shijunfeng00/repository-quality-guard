@@ -10,12 +10,20 @@ from runtime.src.analysis_snapshot import (
     revision_analysis_snapshot,
 )
 from runtime.src.config import GuardConfig
-from runtime.src.evidence_lookup import graph_session, query_graph
+from runtime.src.evidence_lookup import graph_session
 from runtime.src.native_audit import native_audit, native_query_root
 
 
-def frozen_model_observation(mode, valid):
-    """向真实 Graph 查询冻结导入；无效的冻结选择必须拒绝。"""
+def frozen_model_input(mode, valid):
+    """Prepare a model query over the authored frozen configuration.
+
+    Args:
+        mode: Historical base or staged index snapshot to expose.
+        valid: Whether the selected snapshot uses the accepted model schema.
+
+    Yields:
+        Direct native Graph query arguments while the original and view exist.
+    """
     with TemporaryDirectory(prefix="rqg-frozen-model-") as directory:
         root = Path(directory).resolve()
 
@@ -69,28 +77,22 @@ def frozen_model_observation(mode, valid):
         captured = json.loads(snapshot.native_project_configs[".bifrost/packs.json"])
         assert captured["catalog"] == f"models-{expected}"
         assert captured["schema_version"] == schema
-        try:
-            with (
-                native_audit(root),
-                native_query_root(snapshot) as view,
-                graph_session(view, 30),
-            ):
-                result = query_graph(
-                    view, "imports", file="caller.py", language="python"
-                )
-                assert not result.query_failed
-                record = result.records[0]
-                assert record["resolution"]["target_files"] == [expected + ".py"]
-                return record["local_name"]
-        except RuntimeError as error:
-            if not valid and "schema_version" in str(error):
-                return "REJECTED_CONFIG"
-            raise
+        with native_audit(root), native_query_root(snapshot) as view:
+            args = (view, "imports")
+            kwargs = {"file": "caller.py", "language": "python"}
+            if valid:
+                with graph_session(view, 30):
+                    yield args, kwargs
+            else:
+                yield args, {**kwargs, "timeout_seconds": 30}
 
 
-def frozen_catalog_observation():
-    """验证真实原生元数据按冻结选择、原仓安装目录解析。"""
-    from runtime.src.evidence_lookup import native_model_catalog_present
+def frozen_catalog_input():
+    """Expose the live and frozen views as separate catalog lookup inputs.
+
+    Yields:
+        The original working tree followed by the index view of the same repository.
+    """
 
     with TemporaryDirectory(prefix="rqg-frozen-catalog-") as directory:
         root = Path(directory).resolve()
@@ -119,7 +121,6 @@ def frozen_catalog_observation():
                 }
             )
         )
-        live = native_model_catalog_present(root)
+        yield (root,), {}
         with native_audit(root), native_query_root(snapshot) as view:
-            frozen = native_model_catalog_present(view)
-        return live, frozen
+            yield (view,), {}

@@ -5,19 +5,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import subprocess
 
 
-def inspect_scoped_imports(root: Path) -> bool:
-    """Compare the Python facts with a full workspace in one Graph session.
-
-    Args:
-        root: Fixture directory opened by the persistent Graph session.
-
-    Returns:
-        True when scope, snapshots, results and expected errors all agree.
-    """
-    binary = os.environ["RQG_GRAPH_CLI"]
+def _session_queries():
+    """Describe the ordered project-wide and Python-scoped Graph requests."""
     import_query = ["imports"]
     declarations_query = ["declarations"]
     references_query = [
@@ -29,7 +20,7 @@ def inspect_scoped_imports(root: Path) -> bool:
     ]
     flow_query = ["flow-state", "--file", "app.py"]
     scope = ["--language", "python"]
-    queries = {
+    return {
         "full_imports": import_query,
         "full_declarations": declarations_query,
         "full_references": references_query,
@@ -45,17 +36,30 @@ def inspect_scoped_imports(root: Path) -> bool:
         "unsupported_command": ["calls", *scope],
         "outside_python": ["flow-state", "--file", "other.ts", *scope],
     }
-    run = subprocess.run(
-        [binary, "session", "--repo", str(root)],
-        input="".join(
-            json.dumps({"id": key, "argv": query}) + "\n"
-            for key, query in queries.items()
-        ),
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=90,
+
+
+def scoped_import_session_input(root: Path):
+    """Provide the native session command and its original JSONL requests."""
+    binary = os.environ["RQG_GRAPH_CLI"]
+    queries = _session_queries()
+    return (
+        ([binary, "session", "--repo", str(root)],),
+        {
+            "input": "".join(
+                json.dumps({"id": key, "argv": query}) + "\n"
+                for key, query in queries.items()
+            ),
+            "capture_output": True,
+            "text": True,
+            "check": True,
+            "timeout": 90,
+        },
     )
+
+
+def check_scoped_imports(run):
+    """Compare scoped and workspace Graph facts from the same native session."""
+    queries = _session_queries()
     answers = [json.loads(line) for line in run.stdout.splitlines()]
     if [answer["id"] for answer in answers] != list(queries):
         return False

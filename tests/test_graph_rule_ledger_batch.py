@@ -1,330 +1,258 @@
 """真实跨文件 Graph 的规则分区、撤销和完整报告对拍。"""
 
-import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src import typed_producer_contract, typed_schema
-from runtime.src.analysis_snapshot import directory_analysis_snapshot
 from runtime.src.call_chain_rules import SingleUseChainRule, single_use_chain_findings
-from runtime.src.config import GuardConfig
-from runtime.src.relation_graph import RepositoryRelationGraph, normalized_topology
+from runtime.src.relation_graph import normalized_topology
 from runtime.src.rules import RuleEvaluator
 from runtime.src.scanner import RepositoryScanner
-from test_support.helper_usage_source import helper_usage_source
+from tests.utils.graph_rule_ledger_inputs import (
+    graph_ledger_inputs,
+    registration_ledger_inputs,
+    report_comparison,
+    target_findings,
+)
 
 
 class GraphRuleLedgerBatchCase(TestCase):
-    """共用生产规则执行，跨文件失效后保留完整当前报告。"""
+    """跨文件失效后保留扫描器的完整当前报告和未修改定义的复用。"""
 
     def __init__(self):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        def graph_ledger_observation():
-            """冷暖、上游 requiredness、调用关系、生产者删除共用一套完整扫描。"""
-            with TemporaryDirectory(prefix="rqg-rule-ledger-") as directory:
-                base = Path(directory)
-                root = base / "repo"
-                root.mkdir()
-                schema = root / "schema.py"
-                producer = root / "producer.py"
-                caller = root / "caller.py"
-                schema.write_text(
-                    "from typing import TypedDict\nclass Record(TypedDict):\n    key: int\n"
-                )
-                producer.write_text(
-                    "from schema import Record\ndef make() -> Record:\n    return {}\n"
-                )
-                (root / "reader.py").write_text(
-                    "from schema import Record\ndef read(record: Record):\n    return record.get('key', 0)\n"
-                )
-                (root / "helper.py").write_text(
-                    "def _helper(value):\n    return value + 1\n"
-                )
-                caller.write_text(
-                    "from helper import _helper\ndef entry(value):\n    return _helper(value)\n"
-                )
-                (root / "chains.py").write_text(helper_usage_source("once"))
-                (root / "stable.py").write_text(
-                    "def retained(x):\n    return x.get('x', None)\n"
-                )
-                visits = {}
-                current = []
-                definitions = RuleEvaluator._definition_group_findings
-                chains = SingleUseChainRule._evaluate_owner
-                declarations = typed_schema._local_schema_declarations
-                producers = typed_producer_contract._producer_rule_findings
-
-                def definition_work(self, members):
-                    current.append(("definition", members[0].path.as_posix()))
-                    return definitions(self, members)
-
-                def chain_work(self, members, eligible, topology, config):
-                    current.append(("chain", eligible[members[0]][0].path.as_posix()))
-                    return chains(self, members, eligible, topology, config)
-
-                def schema_work(path, *args):
-                    current.append(("schema", path))
-                    return declarations(path, *args)
-
-                def producer_work(tree, rows):
-                    current.append(("producer", rows[0][0].path.as_posix()))
-                    return producers(tree, rows)
-
-                def scan(label, cache):
-                    current.clear()
-                    cfg = GuardConfig()
-                    with patch.dict(
-                        os.environ, {"REPO_QUALITY_GUARD_CACHE_DIR": str(base / cache)}
-                    ):
-                        snapshot = directory_analysis_snapshot(root, cfg)
-                        graph = RepositoryRelationGraph(snapshot)
-                        topology = normalized_topology(graph, quality_config=cfg)
-                        report = (
-                            RepositoryScanner(root, cfg, snapshot, topology=topology)
-                            .scan()
-                            .to_dict()
-                        )
-                        report["findings"].extend(
-                            row.to_dict()
-                            for row in single_use_chain_findings(root, cfg, topology)
-                        )
-                    visits[label] = sorted(set(current))
-                    return report
-
-                with (
-                    patch.object(
-                        RuleEvaluator, "_definition_group_findings", definition_work
-                    ),
-                    patch.object(SingleUseChainRule, "_evaluate_owner", chain_work),
-                    patch.object(
-                        typed_schema, "_local_schema_declarations", schema_work
-                    ),
-                    patch.object(
-                        typed_producer_contract,
-                        "_producer_rule_findings",
-                        producer_work,
-                    ),
-                ):
-                    initial = scan("initial", "warm")
-                    warm = scan("warm", "warm")
-                    schema.write_text(
-                        "from typing import TypedDict\nclass Record(TypedDict, total=False):\n    key: int\n"
-                    )
-                    caller.write_text(
-                        "from helper import _helper\ndef entry(value):\n    return _helper(value) + _helper(value)\n"
-                    )
-                    changed = scan("changed", "warm")
-                    cold = scan("changed_cold", "cold")
-                    schema.write_text(
-                        "from typing import TypedDict\nclass Record(TypedDict):\n    key: int\n"
-                    )
-                    producer.unlink()
-                    (root / "chains.py").write_text(helper_usage_source("callback"))
-                    deleted = scan("deleted", "warm")
-                    deleted_cold = scan("deleted_cold", "cold-deleted")
-
-                def target(report, code, path):
-                    return [
-                        row
-                        for row in report["findings"]
-                        if row["code"] == code and row["path"] == path
-                    ]
-
-                def comparison(report):
-                    """运行凭证必须属于真实运行；同源语义对拍仅排除每次运行身份。"""
-                    from copy import deepcopy
-
-                    result = deepcopy(report)
-                    for row in result["findings"]:
-                        native = row["evidence"].get("native_schema_reference")
-                        if native is not None:
-                            receipt = native.pop("provider_run_sha256")
-                            if len(receipt) != 64 or len(bytes.fromhex(receipt)) != 32:
-                                raise ValueError("原生运行身份无效")
-                    return result
-
-                return {
-                    "complete_equality": (
-                        comparison(initial) == comparison(warm),
-                        comparison(changed) == comparison(cold),
-                        comparison(deleted) == comparison(deleted_cold),
-                    ),
-                    "producer": tuple(
-                        bool(target(report, "QG216", "producer.py"))
-                        for report in (initial, changed, deleted)
-                    ),
-                    "helper": tuple(
-                        bool(target(report, "QG001", "helper.py"))
-                        for report in (initial, changed, deleted)
-                    ),
-                    "chain": tuple(
-                        bool(target(report, "QG168", "chains.py"))
-                        for report in (initial, changed, deleted)
-                    ),
-                    "retained": bool(target(initial, "QG026", "stable.py"))
-                    and target(initial, "QG026", "stable.py")
-                    == target(deleted, "QG026", "stable.py"),
-                    "visits": visits,
-                }
-
-        return graph_ledger_observation
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        yield (), {}
+        for snapshot, graph, config in graph_ledger_inputs():
+            topology = normalized_topology(graph, quality_config=config)
+            scanner = RepositoryScanner(
+                snapshot.root, config, snapshot, topology=topology
+            )
+            with (
+                patch.object(
+                    RuleEvaluator,
+                    "_definition_group_findings",
+                    autospec=True,
+                    side_effect=RuleEvaluator._definition_group_findings,
+                ),
+                patch.object(
+                    typed_producer_contract,
+                    "_producer_rule_findings",
+                    wraps=typed_producer_contract._producer_rule_findings,
+                ),
+            ):
+                yield (scanner,), {}
 
     def get_output_data(self):
-        yield True
+        observations = {}
+        yield "initial", None, True, observations
+        yield "warm", "initial", True, observations
+        yield "changed", None, False, observations
+        yield "changed_cold", "changed", False, observations
+        yield "deleted", None, False, observations
+        yield "deleted_cold", "deleted", False, observations
 
     def equals(self, expected, actual):
-        visits = actual["visits"]
+        stage, same_as, expected_present, observations = expected
+        report = report_comparison(actual.to_dict())
+        observations[stage] = report
+        findings = report["findings"]
+        definitions = {
+            call.args[1][0].path.as_posix()
+            for call in RuleEvaluator._definition_group_findings.call_args_list
+        }
+        producer_calls = typed_producer_contract._producer_rule_findings.call_args_list
+        if stage == "warm" and (definitions or producer_calls):
+            return False
+        if stage == "changed" and (
+            "helper.py" not in definitions or "stable.py" in definitions
+        ):
+            return False
+        retained = target_findings(findings, "QG026", "stable.py")
+        if stage == "initial" and not retained:
+            return False
+        if stage == "deleted" and (
+            "stable.py" in definitions
+            or retained
+            != target_findings(
+                observations["initial"]["findings"], "QG026", "stable.py"
+            )
+        ):
+            return False
         return (
-            expected
-            and actual["complete_equality"] == (True, True, True)
-            and actual["producer"] == (True, False, False)
-            and actual["helper"] == (True, False, False)
-            and actual["chain"] == (True, True, False)
-            and actual["retained"]
-            and not visits["warm"]
-            and ("definition", "helper.py") in visits["changed"]
-            and ("schema", "schema.py") in visits["changed"]
-            and ("schema", "producer.py") not in visits["changed"]
-            and ("chain", "chains.py") not in visits["changed"]
-            and ("definition", "stable.py") not in visits["changed"]
-            and ("definition", "stable.py") not in visits["deleted"]
+            bool(target_findings(findings, "QG216", "producer.py")) == expected_present
+            and bool(target_findings(findings, "QG001", "helper.py"))
+            == expected_present
+            and (same_as is None or report == observations[same_as])
         )
 
 
-class RegistrationGraphLedgerCase(TestCase):
-    """协议证据从已认证变为未知，随后恢复；源码完全不变。"""
+class GraphRuleLedgerChainCase(TestCase):
+    """完整 QG168 结果随 callback 转换撤销，未改 owner 复用。"""
 
     def __init__(self):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        def registration_ledger_observation():
-            """外部注册身份变化使完全未改的 helper 重新评估。"""
-            from runtime.src.python_dependency_facts import (
-                StaticPythonDependencyResolver,
-            )
-            from test_support.framework_registration_inputs import (
-                MODEL_SOURCE,
-                SQL_SOURCE,
-            )
-
-            with TemporaryDirectory(prefix="rqg-registration-ledger-") as directory:
-                base = Path(directory)
-                root = base / "repo"
-                root.mkdir()
-                deps = base / "deps"
-                deps.mkdir()
-                (root / "model.py").write_text(MODEL_SOURCE)
-                (root / "sql.py").write_text(SQL_SOURCE)
-                (root / "stable.py").write_text(
-                    "def retained(x):\n    return x.get('x', None)\n"
-                )
-                contracts = {
-                    "pydantic/main.pyi": "class BaseModel: ...\n",
-                    "pydantic/functional_validators.pyi": "def field_validator(*fields: str, mode: str = 'after'): ...\n",
-                    "sqlalchemy/event/api.pyi": "def listens_for(target, identifier: str): ...\n",
-                    "sqlalchemy/pool/events.pyi": "class PoolEvents:\n    def connect(self, connection, record): ...\n",
-                }
-                for relative, content in contracts.items():
-                    path = deps / relative
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(content)
-                visits = []
-                current = []
-                original = RuleEvaluator._definition_group_findings
-
-                def evaluate(self, members):
-                    current.append(members[0].path.as_posix())
-                    return original(self, members)
-
-                def scan(cache):
-                    current.clear()
-                    config = GuardConfig(require_docstrings=False)
-                    with patch.dict(
-                        os.environ, {"REPO_QUALITY_GUARD_CACHE_DIR": str(base / cache)}
-                    ):
-                        snapshot = directory_analysis_snapshot(root, config)
-                        topology = normalized_topology(
-                            RepositoryRelationGraph(snapshot),
-                            StaticPythonDependencyResolver((deps,)),
-                            quality_config=config,
-                        )
-                        report = (
-                            RepositoryScanner(root, config, snapshot, topology)
-                            .scan()
-                            .to_dict()
-                        )
-                    visits.append(sorted(current))
-                    hooks = sorted(
-                        edge.target_id
-                        for edge in topology.edges
-                        if edge.kind == "protocol_hook"
-                        and edge.source_id.endswith("._hook")
-                    )
-                    findings = sorted(
-                        row["path"]
-                        for row in report["findings"]
-                        if row["code"] == "QG001" and row["symbol"].endswith("._hook")
-                    )
-                    return (hooks, findings)
-
-                with patch.object(
-                    RuleEvaluator, "_definition_group_findings", evaluate
-                ):
-                    first = scan("warm")
-                    warm = scan("warm")
-                    for relative in (
-                        "pydantic/functional_validators.pyi",
-                        "sqlalchemy/event/api.pyi",
-                    ):
-                        (deps / relative).unlink()
-                    changed = scan("warm")
-                    cold = scan("cold")
-                    for relative in (
-                        "pydantic/functional_validators.pyi",
-                        "sqlalchemy/event/api.pyi",
-                    ):
-                        (deps / relative).write_text(contracts[relative])
-                    restored = scan("warm")
-                return first, warm, changed, cold, restored, visits
-
-        return registration_ledger_observation
+        return single_use_chain_findings
 
     def get_input_data(self):
-        yield (), {}
+        for snapshot, graph, config in graph_ledger_inputs():
+            topology = normalized_topology(graph, quality_config=config)
+            with patch.object(
+                SingleUseChainRule,
+                "_evaluate_owner",
+                autospec=True,
+                side_effect=SingleUseChainRule._evaluate_owner,
+            ):
+                yield (snapshot.root, config, topology), {}
 
     def get_output_data(self):
-        yield True
+        observations = {}
+        yield "initial", None, True, observations
+        yield "warm", "initial", True, observations
+        yield "changed", None, True, observations
+        yield "changed_cold", "changed", True, observations
+        yield "deleted", None, False, observations
+        yield "deleted_cold", "deleted", False, observations
 
     def equals(self, expected, actual):
-        first, warm, changed, cold, restored, visits = actual
+        stage, same_as, expected_present, observations = expected
+        findings = report_comparison({"findings": [row.to_dict() for row in actual]})[
+            "findings"
+        ]
+        observations[stage] = findings
+        owners = {
+            call.args[2][call.args[1][0]][0].path.as_posix()
+            for call in SingleUseChainRule._evaluate_owner.call_args_list
+        }
         return (
-            expected
-            and first
-            == warm
-            == restored
-            == (
-                [
-                    "external:pydantic.functional_validators.field_validator",
-                    "external:sqlalchemy.event.api.listens_for",
-                ],
-                [],
+            bool(target_findings(findings, "QG168", "chains.py")) == expected_present
+            and (stage != "warm" or not owners)
+            and (stage != "changed" or "chains.py" not in owners)
+            and (same_as is None or findings == observations[same_as])
+        )
+
+
+class GraphRuleLedgerSchemaWorkCase(TestCase):
+    """仅改变 schema 声明分区时保留未修改生产者的已解析声明。"""
+
+    def __init__(self):
+        super().__init__(config=CaseConfig(process="main"))
+
+    def get_enterpoint(self):
+        return normalized_topology
+
+    def get_input_data(self):
+        for _, graph, config in graph_ledger_inputs():
+            with patch.object(
+                typed_schema,
+                "_local_schema_declarations",
+                wraps=typed_schema._local_schema_declarations,
+            ):
+                yield (graph,), {"quality_config": config}
+
+    def get_output_data(self):
+        for stage in (
+            "initial",
+            "warm",
+            "changed",
+            "changed_cold",
+            "deleted",
+            "deleted_cold",
+        ):
+            yield stage
+
+    def equals(self, expected, actual):
+        declarations = {
+            call.args[0]
+            for call in typed_schema._local_schema_declarations.call_args_list
+        }
+        if expected == "warm":
+            return not declarations
+        if expected == "changed":
+            return "schema.py" in declarations and "producer.py" not in declarations
+        return bool(actual.typed_schema_fields)
+
+
+class RegistrationGraphLedgerCase(TestCase):
+    """外部注册身份变化使完全未改的 helper 重新评估。"""
+
+    def __init__(self):
+        super().__init__(config=CaseConfig(process="main"))
+
+    def get_enterpoint(self):
+        return RepositoryScanner.scan
+
+    def get_input_data(self):
+        for snapshot, graph, config, resolver in registration_ledger_inputs():
+            topology = normalized_topology(graph, resolver, quality_config=config)
+            scanner = RepositoryScanner(snapshot.root, config, snapshot, topology)
+            with patch.object(
+                RuleEvaluator,
+                "_definition_group_findings",
+                autospec=True,
+                side_effect=RuleEvaluator._definition_group_findings,
+            ):
+                yield (scanner,), {}
+
+    def get_output_data(self):
+        for visits in (
+            ["model.py", "sql.py", "stable.py"],
+            [],
+            ["model.py", "sql.py"],
+            ["model.py", "sql.py", "stable.py"],
+            [],
+        ):
+            yield [], visits
+
+    def equals(self, expected, actual):
+        hook_findings, visits = expected
+        return (
+            sorted(
+                row.path
+                for row in actual.findings
+                if row.code == "QG001" and row.symbol.endswith("._hook")
             )
-            and changed == cold == ([], [])
-            and visits
-            == [
-                ["model.py", "sql.py", "stable.py"],
-                [],
-                ["model.py", "sql.py"],
-                ["model.py", "sql.py", "stable.py"],
-                [],
-            ]
+            == hook_findings
+            and sorted(
+                call.args[1][0].path.as_posix()
+                for call in RuleEvaluator._definition_group_findings.call_args_list
+            )
+            == visits
+        )
+
+
+class RegistrationGraphTopologyCase(TestCase):
+    """协议边从已认证变为未知，并在同一份源代码上恢复。"""
+
+    def __init__(self):
+        super().__init__(config=CaseConfig(process="main"))
+
+    def get_enterpoint(self):
+        return normalized_topology
+
+    def get_input_data(self):
+        for _, graph, config, resolver in registration_ledger_inputs():
+            yield (graph, resolver), {"quality_config": config}
+
+    def get_output_data(self):
+        hooks = [
+            "external:pydantic.functional_validators.field_validator",
+            "external:sqlalchemy.event.api.listens_for",
+        ]
+        yield from (hooks, hooks, [], [], hooks)
+
+    def equals(self, expected, actual):
+        return (
+            sorted(
+                edge.target_id
+                for edge in actual.edges
+                if edge.kind == "protocol_hook" and edge.source_id.endswith("._hook")
+            )
+            == expected
         )

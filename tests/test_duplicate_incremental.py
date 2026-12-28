@@ -1,7 +1,11 @@
 """Check unchanged, changed, renamed and retired QG021 buckets."""
 
 from rqgtest import CaseConfig, TestCase
-from test_support.duplicate_incremental_probe import duplicate_observations
+from runtime.src.scanner import RepositoryScanner
+from tests.utils.duplicate_incremental_probe import (
+    compare_duplicate_scan,
+    prepare_duplicate_scans,
+)
 
 
 class DuplicateBucketCase(TestCase):
@@ -9,13 +13,13 @@ class DuplicateBucketCase(TestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        return duplicate_observations
+        return RepositoryScanner.scan
 
     def get_input_data(self):
-        yield (), {}
+        yield from prepare_duplicate_scans()
 
     def get_output_data(self):
-        yield [
+        for label, visits, calls, paths in [
             (
                 "first",
                 ["a.py", "b.py", "c.py", "d.py", "e.py", "f.py"],
@@ -26,7 +30,9 @@ class DuplicateBucketCase(TestCase):
             ("edits", ["a.py", "c.py"], [["a.py", "d.py"]], ["d.py", "f.py"]),
             ("renamed", ["z.py"], [["d.py", "z.py"]], ["f.py", "z.py"]),
             ("removed", [], [], ["f.py"]),
-        ]
+        ]:
+            yield "incremental", label, visits, calls, paths
+            yield "cold", label, None, None, None
 
     def equals(self, expected, actual):
-        return expected == actual
+        return compare_duplicate_scan(expected, actual)

@@ -757,8 +757,9 @@ def select_python_environment(bundle: Path) -> None:
     from runtime.src.sdk_install import sdk_ready
 
     lock = _read_lock(bundle)
-    sdk_version = lock["python_wheels"]["rqgtest"]["version"]
-    if _python_ready(lock) and sdk_ready(sdk_version):
+    wheel = lock["python_wheels"]["rqgtest"]
+    sdk_version = wheel["version"]
+    if _python_ready(lock) and sdk_ready(wheel):
         return
     for name, expected in {**lock["python"], "rqgtest": sdk_version}.items():
         try:
@@ -1094,9 +1095,7 @@ def use_installed_runtime(bundle: Path) -> None:
     from runtime.src.sdk_install import sdk_ready
 
     lock = _read_lock(bundle)
-    if not _python_ready(lock) or not sdk_ready(
-        lock["python_wheels"]["rqgtest"]["version"]
-    ):
+    if not _python_ready(lock) or not sdk_ready(lock["python_wheels"]["rqgtest"]):
         if using_managed_python():
             raise RuntimeError("当前 Python 的锁定依赖或 rqgtest 缺失")
         enter_skill_environment(create=False)
@@ -1144,7 +1143,8 @@ def prepare_runtime_dependencies(
         _ensure_tree_sitter_grammars(resolved)
         from runtime.src.sdk_install import ensure_sdk, sdk_ready
 
-        if rqgtest_source or not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
+        wheel = lock["python_wheels"]["rqgtest"]
+        if rqgtest_source or not sdk_ready(wheel):
             if resolved.offline_only:
                 raise RuntimeError("离线运行前请先安装锁定版本的 rqgtest。")
             _log("正在从锁定源码构建并安装 rqgtest wheel。")
@@ -1152,7 +1152,7 @@ def prepare_runtime_dependencies(
                 ensure_sdk(bundle, rqgtest_source, no_build_isolation)
             except subprocess.CalledProcessError as error:
                 raise PythonDependencyError("rqgtest 安装失败。") from error
-            if not sdk_ready(lock["python_wheels"]["rqgtest"]["version"]):
+            if not sdk_ready(wheel):
                 raise RuntimeError("rqgtest 安装后版本或协议不匹配。")
         environment = resolved.environment.copy()
         if resolved.offline_only:

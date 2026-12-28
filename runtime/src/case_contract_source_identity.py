@@ -168,6 +168,39 @@ def entrypoint_return_bindings(
     return refs
 
 
+def straight_line_entrypoint_reference(
+    method: ast.FunctionDef | ast.AsyncFunctionDef, tree: ast.Module
+) -> ast.Return | None:
+    """Find a single returned reference supported by the existing binding proof.
+
+    Args:
+        method: Authenticated Case entrypoint getter.
+        tree: Parsed module that owns the getter.
+
+    Returns:
+        The direct return site if both control flow and binding are established.
+    """
+    if isinstance(method, ast.AsyncFunctionDef) or method.decorator_list:
+        return None
+    for statement in method.body:
+        if isinstance(statement, ast.Return):
+            if isinstance(statement.value, (ast.Name, ast.Attribute)) and len(
+                entrypoint_return_bindings(method, tree)
+            ) == 1:
+                return statement
+            return None
+        if isinstance(statement, (ast.Import, ast.ImportFrom, ast.Pass)):
+            continue
+        if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+            continue
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and isinstance(
+            statement.value, (ast.Name, ast.Attribute, ast.Constant)
+        ):
+            continue
+        return None
+    return None
+
+
 def stable_reference(
     expr: ast.expr, tree: ast.Module, seen: frozenset[str] = frozenset()
 ) -> str | None:

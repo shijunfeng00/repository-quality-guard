@@ -132,17 +132,22 @@ def _parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
 def _protected_candidates(root: Path) -> set[str]:
     """枚举必须出现在清单中的运行时代码、规则、脚本与源码回归测试。"""
     result: set[str] = set()
+    prefix_length = len(root.parts)
     for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
+        # rglob yields descendants of root. Build the manifest spelling once
+        # and stat only paths that could belong to the protected inventory.
+        relative = "/".join(path.parts[prefix_length:])
         if _IGNORED_CACHE_PARTS.intersection(path.parts) or relative.endswith(
             _IGNORED_SUFFIXES
         ):
             continue
-        if relative != MANIFEST_NAME and (
-            relative in _PROTECTED_ROOT_FILES
-            or relative.startswith(_PROTECTED_PREFIXES)
+        if (
+            relative != MANIFEST_NAME
+            and (
+                relative in _PROTECTED_ROOT_FILES
+                or relative.startswith(_PROTECTED_PREFIXES)
+            )
+            and path.is_file()
         ):
             result.add(relative)
     return result

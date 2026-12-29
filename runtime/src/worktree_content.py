@@ -267,8 +267,34 @@ class WorktreeReader:
             reason = "filesystem_identity_unavailable"
         return WorktreeStat(link, target, reason)
 
+    def stable_file_identity(self, relative: str) -> tuple[str, tuple[int, ...]] | None:
+        """Capture the trusted identity needed to overlap a read with independent work.
+
+        Args:
+            relative: Regular input relative to the reader root.
+
+        Returns:
+            Mount, boot and precise file identity. An unsettled or untrusted input
+            must be read synchronously before starting dependent work.
+        """
+        status = self.inspect(relative)
+        if (
+            status is None
+            or not status.regular
+            or status.fallback
+            or status.target.st_ctime_ns + _CTIME_SETTLE_NS > time.time_ns()
+        ):
+            return None
+        trust, _ = self._directory_trust((self.root / relative).parent)
+        return trust, _identity(status.target)
+
     def read(
-        self, relative: str, status: WorktreeStat, *, include_body: bool = False
+        self,
+        relative: str,
+        status: WorktreeStat,
+        *,
+        include_body: bool = False,
+        retain_body: bool = True,
     ) -> tuple[str, bytes | None]:
         """Read file bytes only when its captured identity cannot be reused.
 
@@ -276,6 +302,8 @@ class WorktreeReader:
             relative: Repository-relative selected source path.
             status: Current lstat and target stat used to validate the read.
             include_body: Whether the caller needs the source bytes with the digest.
+            retain_body: Save reusable file bodies. Set false for digest-only
+                inputs such as a native executable, which can exceed SQLite limits.
 
         Returns:
             The raw SHA-256 and the requested source body.
@@ -307,19 +335,24 @@ class WorktreeReader:
         ) as stream:
             if _identity(os.fstat(stream.fileno())) != _identity(status.target):
                 raise RuntimeError(f"读取前工作树输入发生变化: {relative}")
-            content = stream.read()
+            if retain_body or include_body:
+                content = stream.read()
+                digest = hashlib.sha256(content).hexdigest()
+            else:
+                content = None
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
             if _identity(os.fstat(stream.fileno())) != _identity(status.target):
                 raise RuntimeError(f"读取期间工作树输入发生变化: {relative}")
         if _identity(path.lstat()) != _identity(status.link):
             raise RuntimeError(f"读取期间工作树路径发生变化: {relative}")
         self.stats.content_files += 1
-        self.stats.content_bytes += len(content)
-        digest = hashlib.sha256(content).hexdigest()
+        self.stats.content_bytes += status.target.st_size
         if not status.fallback:
-            self._connection.execute(
-                "INSERT OR IGNORE INTO blobs(digest, content) VALUES (?, ?)",
-                (digest, content),
-            )
+            if retain_body:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO blobs(digest, content) VALUES (?, ?)",
+                    (digest, content),
+                )
             self._connection.execute(
                 "INSERT OR REPLACE INTO paths(path, identity, digest, sampled_at) "
                 "VALUES (?, ?, ?, ?)",

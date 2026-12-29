@@ -257,6 +257,7 @@ fn verify_current(
     changed: Option<&ChangedFacts>,
     memo: &mut LookupMemo,
     budget: std::time::Duration,
+    outgoing_calls: bool,
 ) -> bool {
     let start = std::time::Instant::now();
     let deadline = CancellationToken::default().with_timeout(budget);
@@ -274,9 +275,20 @@ fn verify_current(
     let previous_time = memo.replay_elapsed();
     let previous_count = memo.len();
     let verdict = brokk_bifrost_js_ts_analysis::analyzer::usages::get_definition::js_ts::with_recursive_projection(false, || {
+        // Only the isolated outgoing call frontier reaches this path. Structural
+        // guards already passed and every answer is compared by the native verifier.
+        let limits = LookupReplayLimits::default();
+        if outgoing_calls && reads.iter().filter(|key| matches!(key, ReadKey::Lookup {
+            kind: LookupKind::ProcedureDispatch, ..
+        })).take(2).count() == 2 {
+            let prepared = memo.prepare_procedure_reads(workspace, &reads, limits, &deadline);
+            if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+                eprintln!("[RQG-PROFILE] prepared dispatch answers={prepared}");
+            }
+        }
         verify_read_set_for_artifact(
             identity, workspace, changed.unwrap_or(&unknown), head, &reads,
-            LookupReplayLimits::default(), &NoSummaryAnswers, memo,
+            limits, &NoSummaryAnswers, memo,
         )
     });
     if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
@@ -802,7 +814,7 @@ impl<'a> Context<'a> {
         });
         let budget = std::time::Duration::from_secs(2);
         let started = std::time::Instant::now();
-        if !verify_current(self.workspace, &self.head, identity, reads, changed.as_deref(), &mut memo, budget)
+        if !verify_current(self.workspace, &self.head, identity, reads, changed.as_deref(), &mut memo, budget, false)
             || !crate::provider_panic_diagnostics().is_empty()
         {
             return None;
@@ -825,7 +837,7 @@ impl<'a> Context<'a> {
             let identity = DerivedArtifactId::new(DerivedArtifactKind::DerivedQueryLayer, old.read_digest);
             if pending.remaining.is_zero()
                 || !verify_current(self.workspace, &self.head, identity, pending.calls.clone(), None,
-                    &mut LookupMemo::new(), pending.remaining)
+                    &mut LookupMemo::new(), pending.remaining, true)
                 || !crate::provider_panic_diagnostics().is_empty()
             {
                 return None;

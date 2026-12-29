@@ -10,29 +10,37 @@ import os
 import pickle
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from . import cli
+from .analysis_snapshot import directory_inputs
 from .config import (
     GuardConfig,
+    get_graph_cli_executable,
     graph_available,
     graph_runtime_identity,
     is_tool_generated_path,
     private_cache_directory,
+    runtime_cache_root,
 )
+from .cpp_build_contract import compilation_database_candidates
 from .evidence_lookup import graph_session, native_model_catalog_present, query_graph
 from .git_utils import run_readonly_git_bytes
 from .model import ScanReport
 from .native_audit import AnalysisIncomplete
 from .process_lifecycle import process_alive, process_identity, terminate_process_tree
 from .release_identity_rules import git_release_tags, release_identity_policy_codes
+from .report_schema import REPORT_FILENAME
+from .ruff_runner import RuffRunner
 from .scan_result_cache import read_scan_result, scan_cache_slot, write_scan_result
 from .source_inputs import (
     audit_project_config,
@@ -107,7 +115,8 @@ def _content_for_fingerprint(
 ) -> bool:
     """Select audit source, configuration and policy text for content identity."""
     return bool(
-        source_language(relative, config)
+        (auxiliary_text and status.target.st_size <= 2 * 1024 * 1024)
+        or source_language(relative, config)
         or native_project_config(relative, config)
         or script_project_config(relative, config)
         or audit_project_config(relative)
@@ -115,7 +124,6 @@ def _content_for_fingerprint(
         or relative in _RELEVANT_EXACT
         or Path(relative).name in {"pyproject.toml", "ruff.toml", ".ruff.toml"}
         or Path(relative).name.lower() == "agents.md"
-        or (auxiliary_text and status.target.st_size <= 2 * 1024 * 1024)
     )
 
 
@@ -198,16 +206,167 @@ def _native_model_fingerprint(root: Path) -> str:
     )
 
 
+def _tool_digest(executable: str) -> str:
+    """Reuse a verified SHA-256 without storing a second copy of a tool.
+
+    Args:
+        executable: Resolved executable name or path selected by this process.
+    Returns:
+        Content identity. On untrusted mounts the reader streams all bytes.
+    """
+    selected = shutil.which(executable)
+    if selected is None:
+        raise FileNotFoundError(executable)
+    path = Path(selected).resolve(strict=True)
+    try:
+        with WorktreeReader(path.parent, shared_reads=True) as reader:
+            status = reader.inspect(path.name)
+            if not status or not status.regular:
+                raise FileNotFoundError(path)
+            return reader.read(path.name, status, retain_body=False)[0]
+    except sqlite3.Error:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _parser_digest(digest: Any) -> None:
+    """Bind installed parser assets outside the target to a directory scan.
+
+    Args:
+        digest: Mutable request digest to extend with actual parser inputs.
+    Returns:
+        None. Missing or mutable external dependencies prevent reuse.
+    """
+    from tree_sitter_language_pack import cache_dir
+
+    modules = os.environ.get("RQG_NODE_MODULES")
+    if not modules:
+        raise FileNotFoundError("RQG_NODE_MODULES")
+    for base in (Path(modules), Path(cache_dir())):
+        root = base.resolve(strict=True)
+        with WorktreeReader(root, shared_reads=True) as reader:
+            for path in sorted(root.rglob("*")):
+                if path.is_symlink():
+                    raise ValueError("Unverified parser link")
+                if path.is_file():
+                    name = path.relative_to(root).as_posix()
+                    status = reader.inspect(name)
+                    if status is None or not status.regular:
+                        raise FileNotFoundError(path)
+                    value, _ = reader.read(name, status, retain_body=False)
+                    digest.update(os.fsencode(name) + b"\0" + value.encode("ascii"))
+
+
+def _current_input_digest(root: Path, config: GuardConfig) -> str | None:
+    """Bind the inputs that a Git index alone cannot describe for CURRENT.
+
+    Args:
+        root: Full repository root with no focus filter.
+        config: Effective generic directory policy.
+    Returns:
+        Digest of the actual directory inventory, provider inputs and file bytes.
+        A missing dependency proof leaves the audit on its independent scan path.
+    """
+    # The native loader also sees ignored build/ directories. A compiler or
+    # external header dependency is not certified by a source inventory.
+    if compilation_database_candidates(root):
+        return None
+    boundaries, candidates = directory_inputs(root, config)
+    files = {
+        path.relative_to(root).as_posix()
+        for path in candidates
+        if path.is_file() and path != root / REPORT_FILENAME
+    }
+    ruff = RuffRunner(
+        root, runtime_cache_root(), os.environ, config.exclude
+    ).directory_inputs()
+    if ruff is None:
+        return None
+    # Git-owned release text, private tests and directory-only sources can differ.
+    owned, _ = git_worktree_paths(root)
+    tracked = tuple(sorted(set(owned).union(_relevant_worktree_paths(root, ()))))
+    digest = hashlib.sha256(
+        json.dumps(
+            (
+                sorted((name, item.role) for name, item in boundaries.items()),
+                sorted(files),
+                tracked,
+                ruff,
+            )
+        ).encode()
+    )
+    _parser_digest(digest)
+    selected = set(ruff[1]).union(ruff[2])
+    with WorktreeReader(root, shared_reads=True) as reader:
+        for name in sorted(files.union(tracked, selected)):
+            status = reader.inspect(name)
+            if status is None:
+                digest.update(b"missing")
+            elif status.directory:
+                digest.update(b"directory")
+            elif not status.regular or status.fallback == "symlink":
+                return None
+            elif name in selected or _content_for_fingerprint(
+                name, status, config, True
+            ):
+                content, _ = reader.read(name, status, retain_body=False)
+                digest.update(content.encode("ascii"))
+            else:
+                digest.update(b"not-read")
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _stable_tools() -> tuple[tuple[Path, tuple[str, tuple[int, ...]]], ...] | None:
+    """Capture trusted executable identities before overlapping a cold scan with hashing.
+
+    Returns:
+        Both resolved paths and live file identities, or None when the filesystem
+        cannot certify a stable observation. No identity here is a cache key.
+    """
+    tools = []
+    try:
+        for name in (get_graph_cli_executable(), "node"):
+            executable = shutil.which(name)
+            if not executable:
+                return None
+            path = Path(executable).resolve(strict=True)
+            status = WorktreeReader(path.parent).stable_file_identity(path.name)
+            if status is None:
+                return None
+            tools.append((path, status))
+    except (OSError, RuntimeError):
+        return None
+    return tuple(tools)
+
+
+def _bind_tools(inputs: str, graph: str, node: str) -> str:
+    """Bind the full directory proof and both actual executable content hashes.
+
+    Args:
+        inputs: Snapshot digest including release, tool configuration and sources.
+        graph: Verified SHA-256 of the native provider.
+        node: Verified SHA-256 of the JavaScript runtime.
+
+    Returns:
+        Final cache key, built only from the three complete digests.
+    """
+    return hashlib.sha256((inputs + graph + node).encode("ascii")).hexdigest()
+
+
 def _worktree_fingerprint(
     root: Path,
     profile: str,
-    base_revision: str,
+    base_revision: str | None,
     staged: bool,
     focus_paths: tuple[str, ...],
     release_seal: str,
     config: GuardConfig,
     profile_directory: str | None = None,
-) -> str:
+    reuse: bool = True,
+    *,
+    directory_only: bool = False,
+) -> str | None:
     """计算 release、Git、Profile 和工作树输入的强 SHA-256。"""
     hasher = hashlib.sha256()
     # Provider configuration can change independently of source and the executable.
@@ -232,15 +391,22 @@ def _worktree_fingerprint(
         json.dumps(provider_environment).encode("utf-8", errors="surrogateescape")
     )
     hasher.update(b"\0")
+    provider_identity = "CURRENT:tools-bound-separately"
+    if base_revision is not None:
+        provider_identity = (
+            _tool_digest(get_graph_cli_executable())
+            if reuse
+            else graph_runtime_identity()
+        )
     metadata = (
         str(root.resolve()),
-        _git_commit(root, "HEAD"),
-        _git_commit(root, base_revision),
+        _git_commit(root, "HEAD") if base_revision else "DIRECTORY",
+        _git_commit(root, base_revision) if base_revision else "CURRENT:ignore-diff",
         profile,
         "staged" if staged else "worktree",
         release_seal,
         sys.version,
-        graph_runtime_identity(),
+        provider_identity,
         _native_model_fingerprint(root),
         *focus_paths,
     )
@@ -256,6 +422,18 @@ def _worktree_fingerprint(
             hasher.update(b"GIT-TAG\0")
             hasher.update(tag.encode("utf-8", errors="surrogateescape"))
             hasher.update(b"\0")
+    if base_revision is None:
+        current = _current_input_digest(root, config)
+        if current is None:
+            return None
+        hasher.update(current.encode("ascii"))
+        if directory_only:
+            return hasher.hexdigest()
+        return _bind_tools(
+            hasher.hexdigest(),
+            _tool_digest(get_graph_cli_executable()),
+            _tool_digest("node"),
+        )
     paths, records = git_worktree_paths(root)
     if staged:
         hasher.update(records)
@@ -369,16 +547,16 @@ def _worker_status(path: Path) -> dict[str, Any]:
             "phase": "starting",
             "message": "尚未写入状态",
             "pid": 0,
-            "updated_at": time.time(),
+            "heartbeat_monotonic": time.monotonic(),
         }
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise RuntimeError(f"扫描 worker 状态文件损坏: {path}") from error
-    required = {"state", "phase", "message", "pid", "updated_at"}
+    required = {"state", "phase", "message", "pid", "heartbeat_monotonic"}
     if type(payload) is not dict or not required.issubset(payload):
         raise RuntimeError(f"扫描 worker 状态协议非法: {path}")
-    if type(payload["pid"]) is not int or type(payload["updated_at"]) not in {
+    if type(payload["pid"]) is not int or type(payload["heartbeat_monotonic"]) not in {
         int,
         float,
     }:
@@ -474,7 +652,11 @@ def _wait_for_worker(
             )
         if now - last_progress >= 15:
             status = _worker_status(status_path)
-            heartbeat_age = max(0.0, time.time() - float(status["updated_at"]))
+            # The worker and parent share the system monotonic clock.
+            # A wall-clock adjustment must neither mask nor invent a stall.
+            heartbeat_age = time.monotonic() - float(status["heartbeat_monotonic"])
+            if not math.isfinite(heartbeat_age) or heartbeat_age < 0:
+                raise RuntimeError("扫描 worker 心跳时间无效。")
             if heartbeat_age > 20:
                 raise RuntimeError(
                     f"扫描 worker 心跳失联 {heartbeat_age:.1f}s，"
@@ -573,19 +755,51 @@ def scan_target_cached(
         审计目标、完整 ScanReport、InterfaceDiffReport、实际 baseline revision 和本轮执行状态。
     """
     target = cli.resolve_target(args)
-    # 原生不可用时保留源码规则及 UNKNOWN 覆盖，但缺少模型身份不能复用完整快照。
-    if not target.git_enabled or args.mode != "normal" or not graph_available():
+
+    def independent():
+        """使用当前请求和已解析的目标启动一次独立扫描。
+
+        Returns:
+            审计目标、扫描结果、接口差异、基线版本和 BYPASS 状态。
+
+        Raises:
+            RuntimeError: 扫描失败或未能提供完整的接口差异。
+        """
         report, revision = _run_worker(args, target)
         return target, report, report.interface_diff, revision, "BYPASS"
 
-    # 固定本轮使用的 Git 比较基线。
+    # 原生不可用时保留源码规则及 UNKNOWN 覆盖，但缺少模型身份不能复用完整快照。
+    current = (
+        reuse
+        and args.mode == "ignore-diff"
+        and not args.staged
+        and not args.diff_base
+        and not target.focus_files
+        and not target.focus_roots
+        and not args.profile
+        and not os.environ.get("NODE_OPTIONS")
+        and not os.environ.get("RQG_PYRIGHT_ENTRY")
+    )
+    if (
+        not target.git_enabled
+        or (args.mode != "normal" and not current)
+        or not graph_available()
+    ):
+        return independent()
+
     scan_args = copy.copy(args)
-    if not scan_args.diff_base:
+    if current:
+        if (
+            not (target.root / ".git").exists()
+            or (target.root / "CMakeLists.txt").is_file()
+        ):
+            return independent()
+        scan_args.diff_base = None
+    elif not scan_args.diff_base:
         comparison = cli.git_comparison_plan(target, scan_args)
         scan_args.diff_base = comparison.base_revision
-    if not scan_args.diff_base:
-        report, revision = _run_worker(args, target)
-        return target, report, report.interface_diff, revision, "BYPASS"
+        if not scan_args.diff_base:
+            return independent()
 
     selection = cli.resolve_profile_reference(target.root, scan_args.profile)
     profile = selection.reference or selection.source
@@ -596,6 +810,18 @@ def scan_target_cached(
     )
     release_seal = os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"]
     source_config, selected_profile = cli.api_catalog_context(target, scan_args.profile)
+    if current:
+        provider = Path(get_graph_cli_executable())
+        if selected_profile is not None or not provider.is_absolute():
+            return independent()
+        # An interpreter wrapper can select a different provider without a
+        # change to the wrapper bytes. It cannot certify a native result.
+        try:
+            with provider.open("rb") as stream:
+                if stream.read(2) == b"#!":
+                    return independent()
+        except OSError:
+            return independent()
     fingerprint_inputs = (
         target.root,
         profile,
@@ -605,7 +831,38 @@ def scan_target_cached(
         release_seal,
         source_config,
         selected_profile.source if selected_profile is not None else None,
+        reuse,
     )
+
+    def fingerprint_now(*, directory_only: bool = False):
+        """在当前校验边界重新读取文件、策略和分析工具的身份。
+
+        Args:
+            directory_only: 冷扫描单独并行读取工具摘要时，只返回目录侧的证明。
+
+        Returns:
+            能验证全部输入时返回快照摘要。目录模式缺少必要证据时返回
+            None，由调用方放弃复用，或拒绝发布扫描期间已发生变化的结果。
+
+        Raises:
+            RuntimeError: 差分模式下无法确认所需的基线或分析工具身份。
+        """
+        try:
+            return _worktree_fingerprint(
+                *fingerprint_inputs, directory_only=directory_only
+            )
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            ImportError,
+            sqlite3.Error,
+            subprocess.TimeoutExpired,
+        ):
+            if not current:
+                raise
+            return None
+
     slot = (
         scan_cache_slot(
             target.root,
@@ -620,26 +877,51 @@ def scan_target_cached(
         if reuse
         else None
     )
-    fingerprint = _worktree_fingerprint(*fingerprint_inputs)
-    if slot is not None:
-        cached = read_scan_result(slot, fingerprint, target.root)
-        if cached is not None:
-            current = _worktree_fingerprint(*fingerprint_inputs)
-            if current == fingerprint:
-                report, revision = cached
-                return (
-                    target,
-                    report,
-                    report.interface_diff,
-                    revision,
-                    f"HIT:{fingerprint[:12]}",
-                )
-            fingerprint = current
+    if current and slot is None:
+        return independent()
+    # With an empty slot we must scan. On a trusted filesystem only, bind
+    # the tool paths before starting either reader and recheck both afterwards.
+    # The partial directory digest is never used for a cache read or write.
+    tools = (
+        _stable_tools() if current and slot is not None and not slot.exists() else None
+    )
+    if tools:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            graph, node = (
+                executor.submit(_tool_digest, str(path)) for path, _ in tools
+            )
+            inputs = fingerprint_now(directory_only=True)
+            if inputs is None:
+                return independent()
+            report, revision = _run_worker(scan_args, target)
+            fingerprint = _bind_tools(inputs, graph.result(), node.result())
+        if _stable_tools() != tools:
+            raise RuntimeError("扫描期间分析工具发生变化，拒绝发布过期结果。")
+    else:
+        fingerprint = fingerprint_now()
+        if fingerprint is None:
+            return independent()
+        if slot is not None:
+            cached = read_scan_result(slot, fingerprint, target.root)
+            if cached is not None:
+                confirmed = fingerprint_now()
+                if confirmed == fingerprint:
+                    report, revision = cached
+                    return (
+                        target,
+                        report,
+                        report.interface_diff,
+                        revision,
+                        f"HIT:{fingerprint[:12]}",
+                    )
+                if confirmed is None:
+                    return independent()
+                fingerprint = confirmed
 
-    if _worktree_fingerprint(*fingerprint_inputs) != fingerprint:
-        raise RuntimeError("扫描开始前源码快照变化，请重新执行审计。")
-    report, revision = _run_worker(scan_args, target)
-    if _worktree_fingerprint(*fingerprint_inputs) != fingerprint:
+        if not current and fingerprint_now() != fingerprint:
+            raise RuntimeError("扫描开始前源码快照变化，请重新执行审计。")
+        report, revision = _run_worker(scan_args, target)
+    if fingerprint_now() != fingerprint:
         raise RuntimeError("扫描期间源码快照变化，拒绝发布过期结果，请重新执行审计。")
     if report.interface_diff is None:
         raise RuntimeError("完整扫描缺少 interface diff。")

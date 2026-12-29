@@ -60,7 +60,11 @@ class _Status:
 def _write_status(path: Path, status: _Status) -> None:
     """Atomically publish worker progress without leaving a partial JSON record."""
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    payload = {**asdict(status), "pid": os.getpid(), "updated_at": time.time()}
+    payload = {
+        **asdict(status),
+        "pid": os.getpid(),
+        "heartbeat_monotonic": time.monotonic(),
+    }
     temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, path)
 

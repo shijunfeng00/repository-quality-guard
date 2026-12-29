@@ -664,6 +664,48 @@ def worktree_analysis_snapshot(
     )
 
 
+def directory_inputs(
+    root: Path, config: GuardConfig
+) -> tuple[dict[str, SourceInput], list[Path]]:
+    """Collect the exact directory boundaries and file candidates for CURRENT.
+
+    Directory audits include Git-ignored files. Their source manifest also records
+    excluded and nested trees even when no file under them is read.
+
+    Args:
+        root: Repository or directory to enumerate.
+        config: Effective source selection policy.
+    Returns:
+        Boundary records and candidate paths in snapshot order.
+    """
+    inputs: dict[str, SourceInput] = {}
+    candidates_paths: list[Path] = []
+    subtree_excludes = tuple(
+        pattern for pattern in config.exclude if pattern.endswith("/**")
+    )
+    for current, directories, filenames in os.walk(root, followlinks=False):
+        parent = Path(current)
+        descend = []
+        for name in directories:
+            child = parent / name
+            relative = child.relative_to(root).as_posix()
+            if relative in inputs:
+                continue
+            if (child / ".git").exists():
+                inputs[relative] = source_input(
+                    relative, config, boundary="nested_repository"
+                )
+            elif any(fnmatch(relative + "/", pattern) for pattern in subtree_excludes):
+                inputs[relative + "/"] = source_input(
+                    relative + "/", config, boundary="excluded_subtree"
+                )
+            else:
+                descend.append(name)
+        directories[:] = descend
+        candidates_paths.extend(parent / filename for filename in filenames)
+    return inputs, sorted(candidates_paths)
+
+
 def directory_analysis_snapshot(
     root: Path, config: GuardConfig, include_syntax_candidates: bool = False
 ) -> RepositoryAnalysisSnapshot:
@@ -685,36 +727,8 @@ def directory_analysis_snapshot(
     project_configs: dict[str, str] = {}
     native_configs: dict[str, str] = {}
     audit_configs: dict[str, str] = {}
-    inputs: dict[str, SourceInput] = {}
-    candidates_paths: list[Path] = []
-    subtree_excludes = tuple(
-        pattern for pattern in config.exclude if pattern.endswith("/**")
-    )
-    for current, directories, filenames in os.walk(root, followlinks=False):
-        parent = Path(current)
-        for name in directories:
-            relative = (parent / name).relative_to(root).as_posix() + "/"
-            if relative.rstrip("/") in inputs:
-                continue
-            if ((parent / name) / ".git").exists():
-                inputs[relative.rstrip("/")] = source_input(
-                    relative.rstrip("/"), config, boundary="nested_repository"
-                )
-            elif any(fnmatch(relative, pattern) for pattern in subtree_excludes):
-                inputs[relative] = source_input(
-                    relative, config, boundary="excluded_subtree"
-                )
-        directories[:] = [
-            name
-            for name in directories
-            if (parent / name).relative_to(root).as_posix() not in inputs
-            and not any(
-                fnmatch((parent / name).relative_to(root).as_posix() + "/", pattern)
-                for pattern in subtree_excludes
-            )
-        ]
-        candidates_paths.extend(parent / filename for filename in filenames)
-    for candidate in sorted(candidates_paths):
+    inputs, candidates_paths = directory_inputs(root, config)
+    for candidate in candidates_paths:
         if not candidate.is_file():
             continue
         relative = candidate.relative_to(root).as_posix()

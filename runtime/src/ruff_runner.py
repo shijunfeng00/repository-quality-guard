@@ -145,7 +145,7 @@ class RuffRunner:
         self,
         command: list[str],
         paths: set[str],
-        worktree: RepositoryAnalysisSnapshot,
+        worktree: RepositoryAnalysisSnapshot | None,
     ) -> str:
         """Bind diagnostics to source namespaces, Ruff, and reachable configuration."""
         root = self.root.resolve()
@@ -175,9 +175,10 @@ class RuffRunner:
             Path(self.subprocess_env["XDG_CONFIG_HOME"]) / "ruff" / "ruff.toml"
         )
         seen = set()
-        for relative, item in sorted(worktree.inputs.items()):
-            if item.role != "missing":
-                digest.update(os.fsencode(relative) + b"\0")
+        if worktree is not None:
+            for relative, item in sorted(worktree.inputs.items()):
+                if item.role != "missing":
+                    digest.update(os.fsencode(relative) + b"\0")
         while pending:
             path = pending.pop().resolve()
             if path in seen or not path.is_file():
@@ -196,6 +197,23 @@ class RuffRunner:
                     path.parent / os.path.expandvars(os.path.expanduser(extend))
                 )
         return digest.hexdigest()
+
+    def directory_inputs(self) -> tuple[str, tuple[str, ...], tuple[str, ...]] | None:
+        """Resolve both scopes for a directory audit using Ruff's own selectors.
+
+        Returns:
+            Tool and configuration identity plus lint and format paths. The
+            caller binds directory membership and all selected bytes separately.
+            An unsupported command or unresolved scope requires fresh checks.
+        """
+        command = self._resolve_ruff_command()
+        if isinstance(command, Finding) or len(command) != 1:
+            return None
+        lint = self._ruff_files(command, formatter=False)
+        fmt = self._ruff_files(command, formatter=True)
+        if lint is None or fmt is None:
+            return None
+        return self._config_digest(command, set(lint) | set(fmt), None), lint, fmt
 
     def _source_digests(self, paths: set[str]) -> dict[str, str] | None:
         """Capture current digests for the file set selected by Ruff."""

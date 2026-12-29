@@ -21,7 +21,7 @@ class ReachableCallCompletionCase(TestCase):
         return execute_query
 
     def get_input_data(self):
-        fixtures = Path(__file__).resolve().parents[1] / "test_support/fixtures/contract_reachable_completion"
+        fixtures = Path(__file__).resolve().parents[1] / "tests/cases/contract_reachable_completion"
         for filename in ("unreachable_call.txt", "reachable_call.txt"):
             with TemporaryDirectory(prefix="rqg-reachable-completion-") as directory:
                 (Path(directory) / "case.py").write_bytes((fixtures / filename).read_bytes())

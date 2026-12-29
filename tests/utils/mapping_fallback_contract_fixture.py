@@ -130,7 +130,7 @@ def mapping_fallback_audit_input(mode: str):
         source.write_text(after, encoding="utf-8")
         arguments = [
             sys.executable,
-            str(Path(__file__).resolve().parents[1] / "scripts/quality_guard.py"),
+            str(Path(__file__).resolve().parents[2] / "scripts/quality_guard.py"),
             "audit",
             str(project),
             "--diff-base",

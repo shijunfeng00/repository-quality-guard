@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from runtime.src.model import Finding, ScanReport
-from test_support.entrypoint_command_inputs import command_identity_project
+from tests.utils.entrypoint_command_inputs import command_identity_project
 
 
 @contextmanager

@@ -8,7 +8,7 @@ import subprocess
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.quality_claim_inputs import (
+from tests.utils.quality_claim_inputs import (
     CLAIM_SCENARIOS,
     quality_claim_command,
     quality_claim_project,

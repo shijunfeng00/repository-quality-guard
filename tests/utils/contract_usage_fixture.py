@@ -17,7 +17,7 @@ from runtime.src import evidence_lookup
 def contract_cases():
     """读取原始、源摘要绑定的公开契约 Oracle。"""
     path = (
-        Path(__file__).resolve().parents[1]
+        Path(__file__).resolve().parents[2]
         / "tests/cases/contract-usage-boundary-oracles.json"
     )
     return json.loads(path.read_text(encoding="utf-8"))["cases"]

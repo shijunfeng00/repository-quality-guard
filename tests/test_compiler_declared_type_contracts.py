@@ -7,14 +7,14 @@ from operator import itemgetter
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.compiler_declared_type_fixture import (
+from tests.utils.compiler_declared_type_fixture import (
     SCENARIOS,
     actual_provider_identity,
     keep_public_reports,
     prepare_sources,
     source_text,
 )
-from test_support.native_schema_support import audit_workspace, audit_workspace_root
+from tests.utils.native_schema_support import audit_workspace, audit_workspace_root
 
 
 class CompilerDeclaredTypeContractsCase(TestCase):

@@ -7,11 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from test_support.native_schema_support import prepare_git
+from tests.utils.native_schema_support import prepare_git
 
 
 SCENARIOS = json.loads((
-    Path(__file__).parent / "fixtures/compiler_declared_type/sources.json"
+    Path(__file__).resolve().parents[1] / "cases/compiler_declared_type/sources.json"
 ).read_text(encoding="utf-8"))
 
 

@@ -4,19 +4,19 @@ import hashlib
 import json
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from runtime.src.compact_report import (
     render_compact_report,
     semantic_items,
-    validate_compact_report,
 )
 from runtime.src.model import Finding, ScanReport
-from runtime.src.review_deferral import load_review_deferral
 
 
-def check_review_deferral_identity(scenario: str) -> bool:
+@contextmanager
+def review_deferral_identity_input(scenario: str):
     """Check whether the real loader accepts the selected Git and report state."""
     with TemporaryDirectory() as directory:
         root = Path(directory) / "repo"
@@ -63,15 +63,11 @@ def check_review_deferral_identity(scenario: str) -> bool:
         if scenario == "duplicate-items":
             approval["items"] *= 2
         approval_path.write_text(json.dumps(approval))
-        try:
-            return load_review_deferral(approval_path, root, report) == {
-                "SEM-1234567890"
-            }
-        except ValueError:
-            return False
+        yield (approval_path, root, report), {}
 
 
-def check_review_deferral_scope(scenario: str) -> tuple[bool, str]:
+@contextmanager
+def review_deferral_scope_input(scenario: str):
     """Exercise the report validator using the same semantic rules as Verify."""
     with TemporaryDirectory() as directory:
         finding = Finding(
@@ -113,13 +109,7 @@ def check_review_deferral_scope(scenario: str) -> tuple[bool, str]:
         deferred = "" if scenario == "no-approval" else item
         if scenario == "unknown-id":
             deferred = "SEM-0000000000"
-        validated = validate_compact_report(
-            text,
-            report,
-            "",
-            audit_mode="ignore-diff",
-            deferred_semantics=frozenset([deferred]) if deferred else frozenset(),
-        )
-        semantic_start = next(end for name, end in validated.sections if name == "ADD")
-        semantic_end = next(end for name, end in validated.sections if name == "SEM")
-        return semantic_start == semantic_end, validated.semantic_status
+        yield (text, report, ""), {
+            "audit_mode": "ignore-diff",
+            "deferred_semantics": frozenset([deferred]) if deferred else frozenset(),
+        }

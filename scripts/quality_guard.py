@@ -28,11 +28,14 @@ def main(argv=None):
     return dispatch(sys.argv[1:] if argv is None else argv, ROOT)
 
 
-def run_workflow(argv: list[str] | None = None) -> int:
+def run_workflow(
+    argv: list[str] | None = None, *, test_repo: Path | None = None
+) -> int:
     """检查安装、验证发布完整性并执行唯一 QG workflow。
 
     Args:
         argv: 可选的显式 CLI 参数；省略时使用进程命令行参数。
+        test_repo: test 命令选择的目标项目，用于读取已声明的测试范围。
 
     Returns:
         QG workflow 的进程退出码。
@@ -52,11 +55,18 @@ def run_workflow(argv: list[str] | None = None) -> int:
         )
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "9470820a1ff75bfb07c7e645a995eacdf020665b8acb5efcf3c17a73c9b612b2"
+    seal = "07bc5a395a10727ea345c51e64e00da5b204424a644719a08f5cbe31b08b3fe3"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if argv and argv[0] == "test":
-        return subprocess.call([sys.executable, "-m", "rqgtest.run", *argv[1:]])
+        from runtime.src.config import GuardConfig
+
+        repo = test_repo if test_repo is not None else Path.cwd()
+        config = GuardConfig.load(repo)
+        command = [sys.executable, "-m", "rqgtest.run", *argv[1:]]
+        for root in config.test_roots:
+            command.extend(("--test-source-root", str((repo / root).resolve())))
+        return subprocess.call(command)
     from runtime.src import workflow
 
     return int(workflow.main(sys.argv[1:] if argv is None else argv))

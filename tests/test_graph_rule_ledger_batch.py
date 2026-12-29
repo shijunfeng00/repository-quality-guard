@@ -1,14 +1,15 @@
 """真实跨文件 Graph 的规则分区、撤销和完整报告对拍。"""
 
-from unittest.mock import patch
-
 from rqgtest import CaseConfig, TestCase
 
-from runtime.src import typed_producer_contract, typed_schema
-from runtime.src.call_chain_rules import SingleUseChainRule, single_use_chain_findings
+from runtime.src.call_chain_rules import single_use_chain_findings
 from runtime.src.relation_graph import normalized_topology
-from runtime.src.rules import RuleEvaluator
 from runtime.src.scanner import RepositoryScanner
+from tests.utils.graph_analysis_work import (
+    analysis_work,
+    definition_work,
+    observe_analysis_work,
+)
 from tests.utils.graph_rule_ledger_inputs import (
     graph_ledger_inputs,
     registration_ledger_inputs,
@@ -32,19 +33,7 @@ class GraphRuleLedgerBatchCase(TestCase):
             scanner = RepositoryScanner(
                 snapshot.root, config, snapshot, topology=topology
             )
-            with (
-                patch.object(
-                    RuleEvaluator,
-                    "_definition_group_findings",
-                    autospec=True,
-                    side_effect=RuleEvaluator._definition_group_findings,
-                ),
-                patch.object(
-                    typed_producer_contract,
-                    "_producer_rule_findings",
-                    wraps=typed_producer_contract._producer_rule_findings,
-                ),
-            ):
+            with observe_analysis_work():
                 yield (scanner,), {}
 
     def get_output_data(self):
@@ -61,11 +50,8 @@ class GraphRuleLedgerBatchCase(TestCase):
         report = report_comparison(actual.to_dict())
         observations[stage] = report
         findings = report["findings"]
-        definitions = {
-            call.args[1][0].path.as_posix()
-            for call in RuleEvaluator._definition_group_findings.call_args_list
-        }
-        producer_calls = typed_producer_contract._producer_rule_findings.call_args_list
+        definitions = definition_work()
+        producer_calls = analysis_work("typed-producer-rules")
         if stage == "warm" and (definitions or producer_calls):
             return False
         if stage == "changed" and (
@@ -103,12 +89,7 @@ class GraphRuleLedgerChainCase(TestCase):
     def get_input_data(self):
         for snapshot, graph, config in graph_ledger_inputs():
             topology = normalized_topology(graph, quality_config=config)
-            with patch.object(
-                SingleUseChainRule,
-                "_evaluate_owner",
-                autospec=True,
-                side_effect=SingleUseChainRule._evaluate_owner,
-            ):
+            with observe_analysis_work():
                 yield (snapshot.root, config, topology), {}
 
     def get_output_data(self):
@@ -126,14 +107,14 @@ class GraphRuleLedgerChainCase(TestCase):
             "findings"
         ]
         observations[stage] = findings
-        owners = {
-            call.args[2][call.args[1][0]][0].path.as_posix()
-            for call in SingleUseChainRule._evaluate_owner.call_args_list
-        }
+        owners = {owner for (owner,) in analysis_work("helper-chain-rules")}
         return (
             bool(target_findings(findings, "QG168", "chains.py")) == expected_present
             and (stage != "warm" or not owners)
-            and (stage != "changed" or "chains.py" not in owners)
+            and (
+                stage != "changed"
+                or owners.isdisjoint({"module:chains.py", "chains.Worker"})
+            )
             and (same_as is None or findings == observations[same_as])
         )
 
@@ -149,11 +130,7 @@ class GraphRuleLedgerSchemaWorkCase(TestCase):
 
     def get_input_data(self):
         for _, graph, config in graph_ledger_inputs():
-            with patch.object(
-                typed_schema,
-                "_local_schema_declarations",
-                wraps=typed_schema._local_schema_declarations,
-            ):
+            with observe_analysis_work():
                 yield (graph,), {"quality_config": config}
 
     def get_output_data(self):
@@ -168,10 +145,7 @@ class GraphRuleLedgerSchemaWorkCase(TestCase):
             yield stage
 
     def equals(self, expected, actual):
-        declarations = {
-            call.args[0]
-            for call in typed_schema._local_schema_declarations.call_args_list
-        }
+        declarations = {path for (path,) in analysis_work("typed-schema-declarations")}
         if expected == "warm":
             return not declarations
         if expected == "changed":
@@ -192,12 +166,7 @@ class RegistrationGraphLedgerCase(TestCase):
         for snapshot, graph, config, resolver in registration_ledger_inputs():
             topology = normalized_topology(graph, resolver, quality_config=config)
             scanner = RepositoryScanner(snapshot.root, config, snapshot, topology)
-            with patch.object(
-                RuleEvaluator,
-                "_definition_group_findings",
-                autospec=True,
-                side_effect=RuleEvaluator._definition_group_findings,
-            ):
+            with observe_analysis_work():
                 yield (scanner,), {}
 
     def get_output_data(self):
@@ -219,11 +188,7 @@ class RegistrationGraphLedgerCase(TestCase):
                 if row.code == "QG001" and row.symbol.endswith("._hook")
             )
             == hook_findings
-            and sorted(
-                call.args[1][0].path.as_posix()
-                for call in RuleEvaluator._definition_group_findings.call_args_list
-            )
-            == visits
+            and definition_work() == visits
         )
 
 

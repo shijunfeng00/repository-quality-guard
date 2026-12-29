@@ -8,8 +8,8 @@ from runtime.src.cli import scan_target
 from runtime.src.config import GuardConfig
 from runtime.src.relation_graph import normalized_topology
 from runtime.src.topology_policy import HelperUsageEvidence, ephemeral_helper_candidate
-from test_support.async_helper_coverage_fixture import async_helper_coverage_input
-from test_support.async_helper_fixture import async_helper_source
+from tests.utils.async_helper_coverage_fixture import async_helper_coverage_input
+from tests.utils.async_helper_fixture import async_helper_source
 
 
 class AsyncHelperCoverageCase(TestCase):

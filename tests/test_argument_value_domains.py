@@ -24,7 +24,7 @@ class ArgumentValueDomainCase(TestCase):
     def get_input_data(self):
         fixtures = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/default_contract"
+            / "tests/cases/default_contract"
         )
         inputs = (
             ((fixtures / "rag.py.txt").read_text(), "update_task"),

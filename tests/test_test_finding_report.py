@@ -8,8 +8,8 @@ from rqgtest import CaseConfig, TestCase
 from runtime.src.compact_report import render_compact_report
 from runtime.src.model import ScanReport
 from scripts.quality_guard import main
-from test_support.entrypoint_command_inputs import REPORT_ENVIRONMENT
-from test_support.report_finding_inputs import command_report_project, report_finding_input
+from tests.utils.entrypoint_command_inputs import REPORT_ENVIRONMENT
+from tests.utils.report_finding_inputs import command_report_project, report_finding_input
 
 
 class TestFindingJsonCase(TestCase):

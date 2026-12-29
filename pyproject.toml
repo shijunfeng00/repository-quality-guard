@@ -1,6 +1,4 @@
 [tool.repo_quality_guard]
-# 这些模块的真实消费者为测试输入、协议夹具和独立 Oracle；仍完整执行测试质量检查。
-test_roots = ["test_support"]
 exclude = [
     ".git/**", ".agents/**", ".venv/**", "venv/**",
     "build/**", "dist/**", "site-packages/**", "node_modules/**",

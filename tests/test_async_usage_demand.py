@@ -4,7 +4,7 @@ from rqgtest import CaseConfig, StatefulTestCase, TestCase
 
 from runtime.src.cli import scan_target
 from runtime.src.relation_graph import normalized_topology
-from test_support.async_usage_demand_fixture import (
+from tests.utils.async_usage_demand_fixture import (
     async_demand_topology_input,
     settled_async_audit_input,
 )

@@ -7,8 +7,8 @@ from contextlib import redirect_stderr, redirect_stdout
 
 from rqgtest import CaseConfig, StatefulTestCase, TestCase
 from scripts.quality_guard import main
-from test_support.native_schema_support import audit_workspace_root
-from test_support.release_policy_inputs import (
+from tests.utils.native_schema_support import audit_workspace_root
+from tests.utils.release_policy_inputs import (
     RELEASE_POLICY_SCENARIOS,
     release_policy_project,
     release_policy_cache_project,

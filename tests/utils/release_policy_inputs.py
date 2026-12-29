@@ -3,7 +3,7 @@
 import json
 from contextlib import contextmanager
 
-from test_support.native_schema_support import audit_workspace, prepare_git
+from tests.utils.native_schema_support import audit_workspace, prepare_git
 
 RELEASE_POLICY_SCENARIOS = (
     (False, None, (), frozenset({"QG203"})),

@@ -14,7 +14,7 @@ test('real deploy verifies native identity, preserves the old install on rejecti
   const source = path.join(__dirname, '..');
   const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', RQG_OFFLINE_ONLY: '1' };
-  const setup = spawnSync(python, ['-m', 'test_support.graph_install_fixture', source, root], { cwd: source, env, encoding: 'utf8' });
+  const setup = spawnSync(python, ['-m', 'tests.utils.graph_install_fixture', source, root], { cwd: source, env, encoding: 'utf8' });
   assert.equal(setup.status, 0, setup.stderr);
   const fixture = JSON.parse(setup.stdout);
   const original = fs.readFileSync(fixture.manifest);
@@ -90,7 +90,7 @@ test('real deploy verifies native identity, preserves the old install on rejecti
   assert.equal(fs.readFileSync(binary, 'utf8'), 'native installation payload\n');
   assert.deepEqual(fs.readFileSync(path.join(fixture.destination, 'runtime/bin/BUILD-MANIFEST.json')), original);
   if (process.platform !== 'win32') assert.equal(fs.statSync(binary).mode & 0o111, 0o111);
-  for (const excluded of ['runtime/rqggraph', 'runtime/rqgtest', 'test_support', 'tests/cases/qg', 'bootstrap', 'maintainer', '.git', '.bifrost']) {
+  for (const excluded of ['runtime/rqggraph', 'runtime/rqgtest', 'tests', 'tests/cases/qg', 'bootstrap', 'maintainer', '.git', '.bifrost']) {
     assert.equal(fs.existsSync(path.join(fixture.destination, excluded)), false, excluded);
   }
   const manifest = fs.readFileSync(path.join(fixture.destination, 'metadata/MANIFEST.sha256'), 'utf8');

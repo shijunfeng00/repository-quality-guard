@@ -11,7 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
-from test_support.python_content_probe import (
+from tests.utils.python_content_probe import (
     CONTENT_SOURCE,
     INVALID_SOURCE,
     CachePayload,
@@ -50,7 +50,7 @@ class PythonContentReuseCase(TestCase):
             arguments = [
                 sys.executable,
                 "-m",
-                "test_support.python_content_probe",
+                "tests.utils.python_content_probe",
                 str(project),
                 "directory",
             ]

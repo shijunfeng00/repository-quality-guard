@@ -60,7 +60,7 @@ def model_input_boundary_arguments():
         ("absent", "error"),
         ("absent", "absent", "error"),
     )
-    launcher = Path(__file__).resolve().parents[1] / "scripts/quality_guard.py"
+    launcher = Path(__file__).resolve().parents[2] / "scripts/quality_guard.py"
     for sequence in sequences:
         with TemporaryDirectory(prefix="rqg-model-boundary-") as directory:
             root = Path(directory)

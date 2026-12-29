@@ -25,7 +25,7 @@ class RulePurposeCardsCase(TestCase):
     def get_input_data(self):
         fixture = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/rule_purpose_cards/cases.json"
+            / "tests/cases/rule_purpose_cards/cases.json"
         )
         for item in json.loads(fixture.read_text()):
             parser = argparse.ArgumentParser()
@@ -37,7 +37,7 @@ class RulePurposeCardsCase(TestCase):
     def get_output_data(self):
         fixture = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/rule_purpose_cards/cases.json"
+            / "tests/cases/rule_purpose_cards/cases.json"
         )
         yield from json.loads(fixture.read_text())
 

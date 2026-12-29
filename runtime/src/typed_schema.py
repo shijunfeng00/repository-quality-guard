@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import logging
 import symtable
 from collections import defaultdict
 from dataclasses import asdict
@@ -23,6 +24,8 @@ from pathlib import Path
 
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .topology_facts import RepositoryTopology, TypedProducerFact, TypedSchemaFieldFact
+
+_WORK_LOG = logging.getLogger("rqg.analysis_work")
 
 _TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 _SCHEMA_MARKERS = frozenset({"TypedDict"})
@@ -557,6 +560,9 @@ def typed_schema_facts(
             except SyntaxError:
                 continue
             scopes[path] = scope
+            _WORK_LOG.debug(
+                "Recomputing %s partitions %s", "typed-schema-declarations", [path]
+            )
             fields, producers, bindings = _local_schema_declarations(
                 path, unit, classes, functions, scope
             )

@@ -76,7 +76,7 @@ def examples():
             expected,
         )
     fixtures = (
-        Path(__file__).resolve().parents[2] / "test_support/fixtures/default_contract"
+        Path(__file__).resolve().parents[2] / "tests/cases/default_contract"
     )
     yield (
         (fixtures / "rag.py.txt").read_text(),

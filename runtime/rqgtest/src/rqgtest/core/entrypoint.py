@@ -17,8 +17,8 @@ from types import (
     WrapperDescriptorType,
 )
 
-_TEST_ROOT: ContextVar[Path | None] = ContextVar(
-    "rqgtest_entry_test_root", default=None
+_TEST_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar(
+    "rqgtest_entry_test_roots", default=()
 )
 _MISSING = object()
 
@@ -38,20 +38,20 @@ class UnverifiedEntrypointError(ValueError):
 
 
 @contextmanager
-def check_production_entries(root: Path | None) -> Iterator[None]:
+def check_production_entries(roots: tuple[Path, ...]) -> Iterator[None]:
     """Select source validation for a single Case execution.
 
     Args:
-        root: Resolved test root, or None for the ordinary execution path.
+        roots: All resolved source roots that are forbidden as Case entrypoints.
 
     Yields:
         Control to the Case runner with the selected scope in effect.
     """
-    token = _TEST_ROOT.set(root)
+    token = _TEST_ROOTS.set(roots)
     try:
         yield
     finally:
-        _TEST_ROOT.reset(token)
+        _TEST_ROOTS.reset(token)
 
 
 def _source_path(filename: object) -> Path | None:
@@ -129,11 +129,11 @@ def validate_production_entry(entry: object) -> None:
         None for a proven production entry, or when the check is disabled.
 
     Raises:
-        TestEntrypointError: A definition belongs to the configured test root.
+        TestEntrypointError: A definition belongs to one of the configured test source roots.
         UnverifiedEntrypointError: Callable source or wrapper identity is incomplete.
     """
-    root = _TEST_ROOT.get()
-    if root is None:
+    roots = _TEST_ROOTS.get()
+    if not roots:
         return
     pending = [(entry, False)]
     active: set[int] = set()
@@ -152,10 +152,13 @@ def validate_production_entry(entry: object) -> None:
         if identity in visited:
             continue
         source, references, requires_source = _entry_evidence(current)
-        if source is not None and source.is_relative_to(root):
-            raise TestEntrypointError(
-                f"get_enterpoint() resolves to test source: {source.relative_to(root)}"
-            )
+        if source is not None:
+            for root in roots:
+                if source.is_relative_to(root):
+                    raise TestEntrypointError(
+                        f"get_enterpoint() resolves to test source: {source.relative_to(root)}"
+                        f" (test root: {root})"
+                    )
         if requires_source and source is None and unknown is None:
             unknown = "no verifiable source path for a callable in the identity chain"
         active.add(identity)

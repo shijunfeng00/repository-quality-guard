@@ -8,7 +8,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from runtime.src import native_async_usage
-from test_support.async_projection_fixture import async_projection_input
+from tests.utils.async_projection_fixture import async_projection_input
 
 
 @contextmanager

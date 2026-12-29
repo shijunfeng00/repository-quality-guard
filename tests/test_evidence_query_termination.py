@@ -6,7 +6,7 @@ import sys
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.evidence_lookup import execute_query
-from test_support.evidence_query_termination_fixture import (
+from tests.utils.evidence_query_termination_fixture import (
     bounded_call_evidence_input,
     evidence_termination_input,
 )

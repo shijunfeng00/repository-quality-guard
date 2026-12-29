@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.evidence_lookup import query_graph
-from test_support.object_method_initializers_fixture import DEFINITIONS
+from tests.utils.object_method_initializers_fixture import DEFINITIONS
 
 
 class NonBodyCallOwnerCase(TestCase):

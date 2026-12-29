@@ -4,13 +4,14 @@ from pathlib import Path
 
 from rqgtest import CaseConfig, StatefulTestCase, TestCase
 
-from runtime.src import evidence_parameters, field_must_flow, multilang, typed_consumers
+from runtime.src import evidence_parameters, multilang
 from runtime.src.config import GuardConfig
 from runtime.src.language_coverage import (
     language_coverage_rows,
     zero_config_native_capabilities,
 )
 from runtime.src.relation_graph import normalized_topology
+from tests.utils.graph_analysis_work import analysis_work
 from tests.utils.graph_pipeline_inputs import (
     AGGREGATE_INSTANCE,
     SCRIPT_RECEIPTS,
@@ -21,6 +22,7 @@ from tests.utils.graph_pipeline_inputs import (
     script_batches,
     script_coverage_input,
     script_fact_projection,
+    script_growth_inputs,
     script_facts,
     typed_field_inputs,
 )
@@ -63,10 +65,9 @@ class ParameterGraphPipelineCase(TestCase):
     def equals(self, expected, actual):
         stage, same_as, signature, work, observations = expected
         observations[stage] = actual
-        calls = evidence_parameters._evaluate_local_default_contracts.call_args_list
         return (
             parameter_signature(actual) == signature
-            and [sorted(call.args[1]) for call in calls] == work
+            and analysis_work("local-parameter-contracts") == work
             and (same_as is None or actual == observations[same_as])
         )
 
@@ -172,20 +173,21 @@ class ScriptGraphAggregateCase(StatefulTestCase):
 
 
 class ScriptGraphGrowthReferenceCase(TestCase):
-    """全量脚本 diff 产生与持久化 index 一致的完整增长诊断。"""
+    """公开多语言扫描产生与已记录的完整增长诊断一致的结果。"""
 
     def get_enterpoint(self):
-        return multilang._script_diff_findings
+        return multilang.multilang_findings
 
     def get_input_data(self):
-        facts = script_facts()
-        return (facts["initial"], facts["target"]), {}
+        yield from script_growth_inputs()
 
     def get_output_data(self):
-        return script_facts()["growth"]
+        yield script_facts()["growth"]
 
     def equals(self, expected, actual):
-        return ordered_script_findings(actual) == expected
+        findings, _ = actual
+        growth = (row for row in findings if row.code in {"QG196", "QG197"})
+        return ordered_script_findings(growth) == expected
 
 
 class ScriptGraphLanguageCoverageCase(TestCase):
@@ -260,10 +262,6 @@ class TypedFieldGraphPipelineCase(TestCase):
     def equals(self, expected, actual):
         stage, same_as, required, fields, work, observations = expected
         observations[stage] = actual.typed_consumers, actual.field_initializations
-        field_calls = (
-            field_must_flow._evaluate_field_initialization_facts.call_args_list
-        )
-        typed_calls = typed_consumers._evaluate_typed_consumer_facts.call_args_list
         return (
             [(row.field, row.required) for row in actual.typed_consumers]
             == [("key", required)]
@@ -273,8 +271,8 @@ class TypedFieldGraphPipelineCase(TestCase):
             ]
             == fields
             and (
-                [sorted(call.args[2]) for call in field_calls],
-                [sorted(call.args[3]) for call in typed_calls],
+                analysis_work("field-initialization"),
+                analysis_work("typed-consumers"),
             )
             == work
             and (same_as is None or observations[stage] == observations[same_as])

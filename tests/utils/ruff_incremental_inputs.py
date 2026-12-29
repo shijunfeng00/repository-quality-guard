@@ -11,8 +11,8 @@ from unittest.mock import patch
 from runtime.src import cli, ruff_runner
 from runtime.src.analysis_snapshot import worktree_analysis_snapshot
 from runtime.src.config import GuardConfig, runtime_cache_root
-from test_support.native_schema_support import audit_workspace, prepare_git
-from test_support.worktree_content_inputs import _init_git
+from tests.utils.native_schema_support import audit_workspace, prepare_git
+from tests.utils.worktree_content_inputs import _init_git
 
 
 RUFF_PHASES = ("first", "unchanged", "edits", "topology", "changed_profile")

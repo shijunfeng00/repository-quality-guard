@@ -166,7 +166,6 @@ def _copy_agents_tree(bundle: Path, target: Path) -> None:
         if Path(directory).resolve() == bundle.resolve():
             ignored.update(
                 {
-                    "test_support",
                     "bootstrap",
                     "package.json",
                     "HANDOFF.md",

@@ -39,7 +39,7 @@ async function releaseFixture(t, scenario) {
   const manifest = Buffer.from(JSON.stringify(record));
   const digest = createHash('sha256').update(manifest).digest('hex');
   const requests = [];
-  const credentials = path.join(__dirname, '../test_support/tls');
+  const credentials = path.join(__dirname, '../tests/cases/tls');
   const server = https.createServer({
     key: fs.readFileSync(path.join(credentials, 'release-test-key.pem')),
     cert: fs.readFileSync(path.join(credentials, 'release-test-cert.pem')),

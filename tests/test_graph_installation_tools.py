@@ -4,7 +4,7 @@ from rqgtest import CaseConfig, StatefulTestCase
 
 from maintainer.graph_build_manifest import finish_build_manifest
 from maintainer.verify_graph_installation import read_installation_asset
-from test_support.graph_installation_tools_fixture import (
+from tests.utils.graph_installation_tools_fixture import (
     failed_build_inputs,
     installation_asset_inputs,
 )

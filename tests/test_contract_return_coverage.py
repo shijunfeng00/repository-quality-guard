@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from rqgtest import CaseConfig, TestCase
 from runtime.src.evidence_lookup import add_arguments, execute_query
-from test_support.contract_return_completion_fixtures import RETURN_COVERAGE_SOURCES
+from tests.utils.contract_return_completion_fixtures import RETURN_COVERAGE_SOURCES
 
 class CompleteReturnCoverageCase(TestCase):
     """入口开放不撤销局部证书；任何漏掉的正常返回均不能签全集。"""

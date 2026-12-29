@@ -3,7 +3,7 @@
 from rqgtest import CaseConfig, StatefulTestCase
 
 from runtime.src.native_async_usage import deferred_async_call_facts
-from test_support.async_projection_failure_fixture import async_projection_failure_input
+from tests.utils.async_projection_failure_fixture import async_projection_failure_input
 
 
 class NativeAsyncQueryFailureCase(StatefulTestCase):

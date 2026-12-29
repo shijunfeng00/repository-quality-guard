@@ -4,7 +4,7 @@ from pathlib import Path
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.qg_corpus_support import (
+from tests.utils.qg_corpus_support import (
     equals,
     get_input_data,
     get_output_data,

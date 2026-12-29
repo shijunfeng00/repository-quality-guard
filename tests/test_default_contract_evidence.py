@@ -26,7 +26,7 @@ class DefaultContractEvidenceCase(TestCase):
     def get_input_data(self):
         fixtures = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/default_contract"
+            / "tests/cases/default_contract"
         )
         for item in json.loads((fixtures / "cases.json").read_text()):
             source = (
@@ -61,7 +61,7 @@ class DefaultContractEvidenceCase(TestCase):
     def get_output_data(self):
         fixtures = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/default_contract"
+            / "tests/cases/default_contract"
         )
         for item in json.loads((fixtures / "cases.json").read_text()):
             source = (

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.audit_case_inputs import (
+from tests.utils.audit_case_inputs import (
     local_parameter_quality_contract_inputs as quality_oracles,
 )
 

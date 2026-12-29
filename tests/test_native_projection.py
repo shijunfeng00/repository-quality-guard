@@ -9,7 +9,7 @@ from pathlib import Path
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.evidence_lookup import query_graph
-from test_support.native_projection_fixture import SOURCE, call_start_byte
+from tests.utils.native_projection_fixture import SOURCE, call_start_byte
 
 
 class NativeProjectionCase(TestCase):

@@ -1,11 +1,9 @@
-"""Exercise the deployment persistence gate using real Git ignore rules."""
-
-from pathlib import Path
-import subprocess
-from tempfile import TemporaryDirectory
+"""Exercise deployment persistence using real Git ignore rules."""
 
 from rqgtest import CaseConfig, StatefulTestCase
-from runtime.deploy import _git_persistence_preflight
+
+from runtime.deploy import deploy
+from tests.utils.deploy_ignore_inputs import deploy_ignore_inputs, destination
 
 
 class DeploymentIgnoreCase(StatefulTestCase):
@@ -16,19 +14,12 @@ class DeploymentIgnoreCase(StatefulTestCase):
         super().__init__(config=CaseConfig(process="main"))
 
     def get_enterpoint(self):
-        """Use the same guard as runtime deployment."""
-        return _git_persistence_preflight
+        """Exercise the public installer through activation or refusal."""
+        return deploy
 
     def get_input_data(self):
         """Cover allowed, excluded and partially excluded skill directories."""
-        allow = ".agents/*\n!.agents/skills/\n!.agents/skills/**\n"
-        for rules in ("", allow, ".agents/\n", allow + ".agents/skills/**/installed/POLICY.json\n"):
-            with TemporaryDirectory() as directory:
-                root = Path(directory)
-                subprocess.run(["git", "init", "-q", str(root)], check=True)
-                (root / ".gitignore").write_text(rules, encoding="utf-8")
-                target = root / ".agents/skills/repository-quality-guard"
-                yield None, (root, target), {}
+        yield from deploy_ignore_inputs()
 
     def get_output_data(self):
         """Only the final two fixtures should block deployment."""
@@ -38,7 +29,13 @@ class DeploymentIgnoreCase(StatefulTestCase):
         yield RuntimeError
 
     def equals(self, expected, actual):
-        """Distinguish intentional refusal from other failures."""
+        """Check activation or refusal before the destination is created."""
+        target = destination.get()
+        policy = target / "installed/POLICY.json"
         if expected is None:
-            return actual is None
-        return isinstance(actual, RuntimeError) and "Git ignore/exclude" in str(actual)
+            return isinstance(actual, str) and len(actual) == 20 and policy.is_file()
+        return (
+            isinstance(actual, expected)
+            and "Git ignore/exclude" in str(actual)
+            and not target.exists()
+        )

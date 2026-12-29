@@ -6,7 +6,7 @@ import subprocess
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.model_input_boundary_fixture import model_input_boundary_arguments
+from tests.utils.model_input_boundary_fixture import model_input_boundary_arguments
 
 
 class AuditModelInputBoundaryCase(TestCase):

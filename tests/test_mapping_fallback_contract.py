@@ -6,7 +6,7 @@ import subprocess
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.mapping_fallback_contract_fixture import mapping_fallback_audit_input
+from tests.utils.mapping_fallback_contract_fixture import mapping_fallback_audit_input
 
 
 class MappingFallbackContractCase(TestCase):

@@ -5,8 +5,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from test_support.native_schema_support import prepare_git
-from test_support.python_content_probe import CONTENT_SOURCE, INVALID_SOURCE
+from tests.utils.native_schema_support import prepare_git
+from tests.utils.python_content_probe import CONTENT_SOURCE, INVALID_SOURCE
 
 
 BASE_SOURCES = {
@@ -63,7 +63,7 @@ def git_content_inputs():
         command = [
             sys.executable,
             "-m",
-            "test_support.python_content_probe",
+            "tests.utils.python_content_probe",
             str(project),
         ]
         options = {"capture_output": True, "text": True, "env": environment}
@@ -103,7 +103,7 @@ def git_export_inputs():
         command = [
             sys.executable,
             "-m",
-            "test_support.python_content_probe",
+            "tests.utils.python_content_probe",
             str(project),
         ]
         options = {

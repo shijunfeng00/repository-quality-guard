@@ -4,8 +4,8 @@ import json
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.native_schema_support import audit_workspace_root
-from test_support.test_policy_inputs import test_policy_project
+from tests.utils.native_schema_support import audit_workspace_root
+from tests.utils.policy_inputs import test_policy_project
 
 
 class TestPolicyContractCase(TestCase):

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 _ROOT = Path(__file__).resolve().parents[2]
-_FIXTURES = _ROOT / "test_support" / "fixtures"
+_FIXTURES = _ROOT / "tests" / "cases"
 _RAG_PARAMETERS = "core/infra_parse_route.py"
 _RAG_GRAPH = "engine/knowledge_graph_query.py"
 _RAG_SHA = {

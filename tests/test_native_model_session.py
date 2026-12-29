@@ -3,7 +3,7 @@
 from rqgtest import CaseConfig, StatefulTestCase
 
 from runtime.src.evidence_lookup import GraphQueryResult, query_graph
-from test_support.model_session_fixture import model_configuration_session_inputs
+from tests.utils.model_session_fixture import model_configuration_session_inputs
 
 
 class NativeModelSessionConfigurationCase(StatefulTestCase):

@@ -6,7 +6,7 @@ import subprocess
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.model_cache_fixture import audit_model_cache_inputs
+from tests.utils.model_cache_fixture import audit_model_cache_inputs
 
 
 class AuditNativeUnavailableCacheCase(TestCase):

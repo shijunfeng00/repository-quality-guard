@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from rqgtest import CaseConfig, TestCase
 from runtime.src.evidence_lookup import add_arguments, execute_query
-from test_support.contract_return_completion_fixtures import COMPLETION_BODIES
+from tests.utils.contract_return_completion_fixtures import COMPLETION_BODIES
 
 class NativeCallCompletionCase(TestCase):
     """普通返回可组合；前置异常、循环、递归、隐式执行与开放派发分别核查。"""

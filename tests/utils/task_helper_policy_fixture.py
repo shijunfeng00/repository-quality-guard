@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_support.checked_task_fixture import checked_task_source
+from tests.utils.checked_task_fixture import checked_task_source
 
 
 @contextmanager

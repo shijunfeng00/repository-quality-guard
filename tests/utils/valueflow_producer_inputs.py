@@ -50,7 +50,7 @@ def changed(external):
 """
 
 ROOT = Path(__file__).resolve().parents[2]
-FIXTURES = ROOT / "test_support/fixtures/protocol_producer"
+FIXTURES = ROOT / "tests/cases/protocol_producer"
 
 
 def _graph(root):
@@ -116,7 +116,7 @@ def _producer_sources():
     """核对原 Git 语料身份；独立于运行时规则。"""
     paths = {
         "engine/knowledge_graph_query.py": (
-            ROOT / "test_support/fixtures/outcome_guard/int_before.txt",
+            ROOT / "tests/cases/outcome_guard/int_before.txt",
             "2271349cb9a36347f9a9cac6af2478cd4be677ec118c60b3005245e4362c2861",
         ),
         "engine/utils.py": (

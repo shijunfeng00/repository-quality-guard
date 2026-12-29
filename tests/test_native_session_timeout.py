@@ -7,7 +7,7 @@ from runtime.src.evidence_lookup import (
     GraphSessionUnusableError,
     query_graph,
 )
-from test_support.graph_session_lifecycle_fixture import (
+from tests.utils.graph_session_lifecycle_fixture import (
     graph_session_lifecycle_inputs,
     session_process_retired,
 )

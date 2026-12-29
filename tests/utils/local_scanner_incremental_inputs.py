@@ -17,8 +17,8 @@ from runtime.src.config import GuardConfig
 from runtime.src.facts import FactsCollector
 from runtime.src.scanner import RepositoryScanner
 from runtime.src.topology_facts import UsageEdge, UsageKind, python_topology
-from test_support.native_schema_support import audit_workspace
-from test_support.worktree_content_inputs import _init_git
+from tests.utils.native_schema_support import audit_workspace
+from tests.utils.worktree_content_inputs import _init_git
 
 
 @contextmanager

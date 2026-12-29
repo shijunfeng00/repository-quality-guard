@@ -9,7 +9,7 @@ import shutil
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 
-from test_support.native_schema_support import (
+from tests.utils.native_schema_support import (
     audit_workspace,
     audit_workspace_root,
     prepare_git,

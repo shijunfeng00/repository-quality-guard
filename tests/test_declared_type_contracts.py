@@ -5,8 +5,8 @@ from pathlib import Path
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.declared_type_inputs import TYPE_CONTRACT_SCENARIOS
-from test_support.native_schema_support import audit_workspace, audit_workspace_root
+from tests.utils.declared_type_inputs import TYPE_CONTRACT_SCENARIOS
+from tests.utils.native_schema_support import audit_workspace, audit_workspace_root
 
 
 class DeclaredTypeContractsCase(TestCase):

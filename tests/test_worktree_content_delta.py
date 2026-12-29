@@ -4,7 +4,7 @@ from rqgtest import CaseConfig, TestCase
 
 from runtime.src.analysis_snapshot import worktree_analysis_snapshot
 from runtime.src.scan_snapshot import scan_target_cached
-from test_support.worktree_content_inputs import (
+from tests.utils.worktree_content_inputs import (
     fallback_inputs,
     fallback_measurement,
     readset_inputs,

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.audit_case_inputs import outcome_guard_contract_inputs as inputs
+from tests.utils.audit_case_inputs import outcome_guard_contract_inputs as inputs
 
 
 class OutcomeGuardContractCase(TestCase):

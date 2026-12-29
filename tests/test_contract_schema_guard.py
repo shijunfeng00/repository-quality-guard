@@ -5,7 +5,7 @@ import json
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.evidence_lookup import execute_query
-from test_support.contract_usage_fixture import (
+from tests.utils.contract_usage_fixture import (
     contract_usage_inputs,
     contract_usage_outputs,
     contract_query_observation,

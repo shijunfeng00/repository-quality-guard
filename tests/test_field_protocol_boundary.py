@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 from rqgtest import CaseConfig, TestCase
-from test_support.field_protocol_inputs import (
+from tests.utils.field_protocol_inputs import (
     FIELD_PROTOCOL_CASES,
     field_protocol_audit_input,
 )

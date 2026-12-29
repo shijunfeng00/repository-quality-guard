@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from . import report_schema
 from .config import is_test_path
+from .gate_explanation import disposition_markdown, static_explanation
 from .gate_status import code_status
 from .model import Finding, InterfaceChange, ScanReport
 
@@ -75,6 +76,8 @@ def _metadata_lines(
                 f"- 测试/Tracing 非阻断域 Critical / Error / Warning：**{test_counts['critical']} / {test_counts['error']} / {test_counts['warning']}**（独立审计，不计入生产预算）",
             ],
         ),
+        "",
+        *_auto("gate_explanation", disposition_markdown(static_explanation(report))),
         "",
         "- 行为需求（WHAT/WHY）：待填写",
         "- 可验证场景（GIVEN/WHEN/THEN）：待填写",

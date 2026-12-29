@@ -15,6 +15,10 @@ from typing import Iterator
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 
 
+class AnalysisIncomplete(RuntimeError):
+    """A provider stopped before producing a usable analysis result."""
+
+
 @dataclass
 class AuditImage:
     """One published view. The owning stack closes processes before cleanup.

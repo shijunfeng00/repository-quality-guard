@@ -72,6 +72,16 @@ python3 scripts/quality_guard.py graph stats --repo /path/to/project
 | `rqg rule QG195` | 查看规则和修复建议。 |
 | `rqg verify --diff-base BASE` | 以相同范围复核源码与报告。 |
 
+## 报警级别与门禁
+
+`critical`、`error`、`warning`、`info` 表示发现的严重程度。Profile 可改变生效级别，报告保留原始级别、策略来源和基线关系。绝对阻断由规则证据或 Profile 的 BLOCKER 策略决定。普通级别不能单独决定最终放行。
+
+Audit 生成静态结论和待审报告，最终状态等待 Verify。Verify 区分 ACCEPT、REVIEW_REQUIRED 和 REJECT，分别返回 0、5 和 1。报告契约错误返回 3，执行或参数错误返回 2。托管推送钩子提示并放行 REVIEW_REQUIRED，其他失败状态会阻断。
+
+JSON 的 `review` 区分 PENDING、INVALID、PASS、REVIEW_REQUIRED 和 REJECT，`report_status` 区分 PENDING_COMPLETION、INVALID 和 VALID。尚未完成最终裁决时 `final` 为 null。
+
+执行状态和分析覆盖单独记录。编译失败、预算中断或未测量的覆盖不能当作零违规。用 `rqg audit --json-output audit.json` 或 `rqg verify --json-output verify.json` 查看裁决原因、Profile 来源、覆盖和审阅状态。两次命令应使用相同的范围和 Profile。扫描失败或中断时，以退出码和终端诊断识别原因。批量 JSON 保留各目标的执行状态。
+
 ## 自定义 QG Profile
 
 复制[示例 Profile](profiles/qg-example-profile/README.md)，在项目自己的 `profile.json` 中调整规则等级、启停、路径策略和提交规范。项目专属检查可以放在受信任的 `extension.py` 中。

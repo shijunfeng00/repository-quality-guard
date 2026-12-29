@@ -30,6 +30,7 @@ from .config import (
 from .evidence_lookup import graph_session, native_model_catalog_present, query_graph
 from .git_utils import run_readonly_git_bytes
 from .model import ScanReport
+from .native_audit import AnalysisIncomplete
 from .process_lifecycle import process_alive, process_identity, terminate_process_tree
 from .release_identity_rules import git_release_tags, release_identity_policy_codes
 from .scan_result_cache import read_scan_result, scan_cache_slot, write_scan_result
@@ -295,14 +296,6 @@ def _worktree_fingerprint(
     return hasher.hexdigest()
 
 
-def _scan_timeout_seconds() -> float:
-    """解析单轮扫描的时间预算。"""
-    timeout = float(os.getenv("RQG_SCAN_TIMEOUT_SECONDS", "300"))
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("RQG_SCAN_TIMEOUT_SECONDS 必须为有限正数。")
-    return timeout
-
-
 def _cleanup_stale_worker_dirs(worker_dir: Path) -> None:
     """仅回收所属请求进程已退出的 IPC 目录，保留尚未被父进程读取的结果。"""
     now = time.time()
@@ -475,7 +468,7 @@ def _wait_for_worker(
             )
         if now - started >= timeout:
             status = _worker_status(status_path)
-            raise RuntimeError(
+            raise AnalysisIncomplete(
                 f"扫描超时 {timeout:g}s，phase={status['phase']}；"
                 "审计未完成，不得当作通过。"
             )
@@ -508,7 +501,9 @@ def _run_worker_in_dir(
     skill_root = str(Path(__file__).resolve().parents[2])
     # worker 只需要 Guard 自身源码；覆盖继承的 PYTHONPATH，避免外部模块污染扫描运行时。
     environment["PYTHONPATH"] = skill_root
-    timeout = _scan_timeout_seconds()
+    timeout = float(os.getenv("RQG_SCAN_TIMEOUT_SECONDS", "300"))
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("RQG_SCAN_TIMEOUT_SECONDS 必须为有限正数。")
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     started = time.monotonic()
     with log_path.open("wb") as log:
@@ -536,7 +531,12 @@ def _run_worker_in_dir(
                 or not output.is_file()
             ):
                 tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-                raise RuntimeError(
+                error_type = (
+                    AnalysisIncomplete
+                    if status.get("error_type") == AnalysisIncomplete.__name__
+                    else RuntimeError
+                )
+                raise error_type(
                     f"完整扫描 worker 失败，退出码 {process.returncode}，"
                     f"phase={status['phase']}，"
                     f"error={status['message']}。\n{tail}"
@@ -549,7 +549,7 @@ def _run_worker_in_dir(
             )
             sys.stderr.flush()
         except KeyboardInterrupt as error:
-            raise RuntimeError("审计被中断；扫描子进程树已清理。") from error
+            raise AnalysisIncomplete("审计被中断；扫描子进程树已清理。") from error
         finally:
             if previous_handler is not None:
                 signal.signal(signal.SIGTERM, previous_handler)

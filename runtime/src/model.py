@@ -595,6 +595,11 @@ class ScanReport:
     multilang_summary: dict[str, Any] = field(default_factory=dict)
     source_manifest: dict[str, Any] = field(default_factory=dict)
 
+    policy_exclusions: list[dict[str, Any]] = field(default_factory=list)
+    policy_severities: dict[tuple[str, str, int, int], Severity] = field(
+        default_factory=dict
+    )
+
     def is_test_path(self, path: str | Path) -> bool:
         """按本次审计的冻结输入职责分账；旧手工报告保留既有路径合同。
 

@@ -129,9 +129,21 @@ def main() -> int:
         if tuple(command) in verified:
             continue
         code = subprocess.run(command, cwd=root, check=False).returncode
-        if code not in (0, 5):
+        if code == 0:
+            print("RQG source pre-push: ALLOWED (Verify ACCEPT)")
+        elif code == 5:
             print(
-                f"RQG source pre-push: quality gate rejected push (exit={code})",
+                "RQG source pre-push: ALLOWED (Verify REVIEW_REQUIRED, human review remains)"
+            )
+        else:
+            reason = {
+                1: "quality or review rejected",
+                2: "execution or arguments failed",
+                3: "report contract invalid",
+                4: "installation integrity failed",
+            }.get(code, "unexpected Verify failure")
+            print(
+                f"RQG source pre-push: BLOCKED ({reason}, exit={code})",
                 file=sys.stderr,
             )
             return code

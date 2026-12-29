@@ -296,14 +296,6 @@ def _worktree_fingerprint(
     return hasher.hexdigest()
 
 
-def _scan_timeout_seconds() -> float:
-    """解析单轮扫描的时间预算。"""
-    timeout = float(os.getenv("RQG_SCAN_TIMEOUT_SECONDS", "300"))
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("RQG_SCAN_TIMEOUT_SECONDS 必须为有限正数。")
-    return timeout
-
-
 def _cleanup_stale_worker_dirs(worker_dir: Path) -> None:
     """仅回收所属请求进程已退出的 IPC 目录，保留尚未被父进程读取的结果。"""
     now = time.time()
@@ -509,7 +501,9 @@ def _run_worker_in_dir(
     skill_root = str(Path(__file__).resolve().parents[2])
     # worker 只需要 Guard 自身源码；覆盖继承的 PYTHONPATH，避免外部模块污染扫描运行时。
     environment["PYTHONPATH"] = skill_root
-    timeout = _scan_timeout_seconds()
+    timeout = float(os.getenv("RQG_SCAN_TIMEOUT_SECONDS", "300"))
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("RQG_SCAN_TIMEOUT_SECONDS 必须为有限正数。")
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     started = time.monotonic()
     with log_path.open("wb") as log:

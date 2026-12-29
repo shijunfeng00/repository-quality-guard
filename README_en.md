@@ -80,7 +80,7 @@ Audit produces a static result and a report for review. Verify determines the fi
 
 JSON distinguishes PENDING, INVALID, PASS, REVIEW_REQUIRED and REJECT in `review`, and PENDING_COMPLETION, INVALID and VALID in `report_status`. `final` is null until the final decision is reached.
 
-Execution and analysis coverage are recorded separately. A compiler failure, budget interruption or unmeasured coverage cannot establish zero violations. Use `rqg audit --json-output audit.json` or `rqg verify --json-output verify.json` to inspect decision reasons, Profile source, coverage and review status. Use the same scope and Profile for both commands.On scan failure or interruption, use the exit code and terminal diagnostics. Batch JSON preserves each target's execution status.
+Execution and analysis coverage are recorded separately. A compiler failure, budget interruption or unmeasured coverage cannot establish zero violations. Use `rqg audit --json-output audit.json` or `rqg verify --json-output verify.json` to inspect decision reasons, Profile source, coverage and review status. Use the same scope and Profile for both commands. On scan failure or interruption, use the exit code and terminal diagnostics. Batch JSON preserves each target's execution status.
 
 ## Customize a QG Profile
 

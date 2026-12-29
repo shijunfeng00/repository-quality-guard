@@ -365,40 +365,63 @@ def _task_scheduling(
 def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) -> dict:
     """保留原生未证明域，拒绝中断、协议缺失或不是本次源码的投影。"""
     termination = result.provider_run.get("termination")
-    if (
-        isinstance(termination, dict)
-        and termination.get("status") in {"budget_exhausted", "cancelled"}
-        and not result.coverage.get("provider_panics")
-    ):
-        raise AnalysisIncomplete(f"原生异步交付查询未完成：{path}: {termination}")
+    termination_status = (
+        termination.get("status") if isinstance(termination, dict) else None
+    )
+    provider_failed = (
+        bool(result.coverage.get("provider_panics"))
+        or result.status in {"ERROR", "FAILED"}
+        or termination_status == "failed"
+    )
+    provider_stopped = termination_status in {"budget_exhausted", "cancelled"}
     native = result.coverage.get("native_semantics")
     if not isinstance(native, dict):
+        if provider_stopped and not provider_failed:
+            raise AnalysisIncomplete(f"原生异步交付查询未完成：{path}: {termination}")
         raise RuntimeError(f"原生异步交付投影缺失：{path}")
+    matched_provider = result.coverage.get("provider") == "bifrost-native-async-usage"
     if (
         native.get("projection") != "async_usage"
         or native.get("coverage_scope") != "selected_file_async_usage"
         or not isinstance(native.get("procedures"), list)
     ):
         raise RuntimeError("Graph CLI 缺少完整的原生异步交付投影；需要当前同源 CLI")
-    open_calls = native.get("open_calls", [])
+    open_calls = native.get("open_calls", None if matched_provider else [])
     if not isinstance(open_calls, list) or any(
         not isinstance(row, dict) for row in open_calls
     ):
         raise RuntimeError(f"原生异步覆盖缺少结构化边界：{path}")
-    # 每个子查询都有独立 outcome；文件 materialization 成功不能覆盖
-    # dispatch/binder 的失败，也不能把失败的候选预筛解释成没有交付。
-    queries = [native]
-    queries.extend(open_calls)
+    if matched_provider and (
+        not isinstance(native.get("outcome"), str)
+        or type(native.get("query_stopped")) is not bool
+    ):
+        raise RuntimeError(f"原生异步覆盖缺少查询状态：{path}")
+    # 每个子查询都有独立 outcome；文件物化成功不覆盖后续子查询的错误。
+    queries = [native, *open_calls]
+    task_stopped = False
     for procedure in native["procedures"]:
         if not isinstance(procedure, dict):
-            continue
+            raise RuntimeError(f"原生异步覆盖缺少 procedure：{path}")
         inventory = procedure.get("deferred_task_activations")
+        calls = procedure.get("calls", None if matched_provider else [])
+        if matched_provider and (
+            not isinstance(inventory, dict)
+            or not isinstance(inventory.get("outcome"), str)
+            or type(inventory.get("query_stopped")) is not bool
+            or not isinstance(calls, list)
+        ):
+            raise RuntimeError(f"原生异步覆盖缺少调用或 Task 状态：{path}")
         if isinstance(inventory, dict):
-            if "QueryStopped" in (inventory.get("open_reasons") or ()):
-                raise AnalysisIncomplete(f"原生 Task 查询预算或取消中断：{path}")
+            task_stopped |= "QueryStopped" in (inventory.get("open_reasons") or ())
             queries.append(inventory)
-        for call in procedure.get("calls", []):
+        for call in calls:
             dispatch = call.get("dispatch") if isinstance(call, dict) else None
+            if matched_provider and (
+                not isinstance(dispatch, dict)
+                or not isinstance(dispatch.get("outcome"), str)
+                or not isinstance(dispatch.get("candidates"), list)
+            ):
+                raise RuntimeError(f"原生异步覆盖缺少调用分派状态：{path}")
             if not isinstance(dispatch, dict):
                 continue
             queries.append(dispatch)
@@ -412,10 +435,16 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
         (
             query
             for query in queries
+            if query.get("outcome") in {"error", "failed", "source_snapshot_mismatch"}
+        ),
+        None,
+    )
+    stopped = next(
+        (
+            query
+            for query in queries
             if query.get("outcome")
             in {
-                "error",
-                "failed",
                 "site_budget_exceeded",
                 "cancelled",
                 "query_stopped",
@@ -426,24 +455,16 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
         ),
         None,
     )
-    if (
-        result.query_failed
-        or native.get("query_stopped") is True
-        or native.get("outcome") == "source_snapshot_mismatch"
-        or failed is not None
-    ):
-        detail = (
-            failed.get("diagnostic") or failed.get("outcome")
-            if failed is not None
-            else "query stopped, provider failed, or source snapshot mismatched"
-        )
-        interrupted = (
-            native.get("query_stopped") is True
-            or failed is not None
-            and failed.get("outcome") not in {"error", "failed"}
-        )
-        error_type = AnalysisIncomplete if interrupted else RuntimeError
-        raise error_type(f"原生异步交付查询未完成：{path}: {detail}")
+    if provider_failed or failed is not None:
+        problem = failed or native
+        detail = problem.get("diagnostic") or problem.get("outcome")
+        raise RuntimeError(f"原生异步交付查询未完成：{path}: {detail}")
+    if provider_stopped or task_stopped or stopped is not None:
+        problem = stopped or native
+        detail = problem.get("diagnostic") or problem.get("outcome")
+        raise AnalysisIncomplete(f"原生异步交付查询未完成：{path}: {detail}")
+    if result.query_failed:
+        raise RuntimeError(f"原生异步交付查询未完成：{path}: provider failed")
     if native.get("source_sha256") != digest:
         raise RuntimeError(f"原生异步交付源码身份不一致：{path}")
     return native
@@ -582,7 +603,8 @@ def _async_worker_count(tasks: int) -> int:
             if line.startswith("MemAvailable:")
         )
     except (OSError, StopIteration, ValueError, IndexError):
-        pass
+        # An unmeasured host budget can still be bounded by the cgroup below.
+        available = None
 
     try:
         relative = next(
@@ -590,7 +612,11 @@ def _async_worker_count(tasks: int) -> int:
             for line in Path("/proc/self/cgroup").read_text().splitlines()
             if line.startswith("0::")
         )
-    except (OSError, StopIteration):
+    except FileNotFoundError:
+        relative = None
+    except OSError:
+        return 1
+    except StopIteration:
         relative = None
     if relative is not None:
         base = Path("/sys/fs/cgroup")
@@ -599,21 +625,41 @@ def _async_worker_count(tasks: int) -> int:
             if directory != base and base not in directory.parents:
                 break
             try:
-                quota, period = (directory / "cpu.max").read_text().split()
-                if quota != "max":
-                    cpus = min(cpus, int(quota) // int(period))
-            except (OSError, ValueError, ZeroDivisionError):
-                pass
+                quota_text = (directory / "cpu.max").read_text()
+            except FileNotFoundError:
+                # A controller may be absent here and present in an ancestor.
+                quota_text = None
+            except OSError:
+                return 1
+            if quota_text is not None:
+                try:
+                    quota, period = quota_text.split()
+                    interval = int(period)
+                    capacity = None if quota == "max" else int(quota)
+                except ValueError:
+                    return 1
+                if interval <= 0 or capacity is not None and capacity <= 0:
+                    return 1
+                if capacity is not None:
+                    cpus = min(cpus, capacity // interval)
             try:
                 limit = (directory / "memory.max").read_text().strip()
-                if limit != "max":
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return 1
+            if limit != "max":
+                try:
+                    capacity = int(limit)
                     used = int((directory / "memory.current").read_text())
-                    remaining = max(0, int(limit) - used)
-                    available = (
-                        remaining if available is None else min(available, remaining)
-                    )
-            except (OSError, ValueError):
-                pass
+                except (OSError, ValueError):
+                    return 1
+                if capacity < 0 or used < 0:
+                    return 1
+                remaining = max(0, capacity - used)
+                available = (
+                    remaining if available is None else min(available, remaining)
+                )
 
     # The full diagnostic run used about 1.4 GiB at peak. Allow 2 GiB per
     # Graph Session for native work and the session's retained caches.

@@ -456,8 +456,10 @@ def _append_metadata_and_changes(
                         for row in report.multilang_summary.get("language_coverage", ())
                     ),
                     *(
-                        ["| — | 0 | 0 | — | NO_SUPPORTED_SOURCE_OBSERVED |"]
-                        if not report.multilang_summary.get("language_coverage")
+                        ["| — | — | — | — | NOT_MEASURED |"]
+                        if "language_coverage" not in report.multilang_summary
+                        else ["| — | 0 | 0 | — | NO_SUPPORTED_SOURCE_OBSERVED |"]
+                        if not report.multilang_summary["language_coverage"]
                         else []
                     ),
                 ],

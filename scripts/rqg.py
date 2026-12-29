@@ -24,7 +24,7 @@ HELP = {
         "[--profile PROFILE]\n准备依赖和 Graph，可任选部署目录。"
     ),
     "rule": "rule CODE [CODE ...] [--json]\n例如 rqg rule QG195 QG004。离线按序查修复卡，修复后重跑 audit。",
-    "test": "test [--tests-root DIR] [--list] [--file PATH | --files PATH ...] [--case ID] [--report FILE]\n例如 rqg test --file tests/test_api.py。保留 rqgtest 原回执和退出码，之后运行 audit。",
+    "test": "test [--tests-root DIR] [--test-source-root DIR ...] [--list] [--file PATH | --files PATH ...] [--case ID] [--report FILE]\n例如 rqg test --file tests/test_api.py。保留 rqgtest 原回执和退出码，之后运行 audit。",
     "audit": "audit [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--json-output FILE] [--mode MODE] [--targets-manifest FILE] [--semantic-cache]\n--mode ignore-diff --semantic-cache 复用单项目旧报告，跨快照草稿需复核。\n例如 rqg audit --staged。3 表示报告待补全，按报告填写后执行相同范围的 verify。",
     "verify": "verify [PATH] [--staged | --diff-base BASE] [--files FILES] [--profile PROFILE] [--report-output FILE] [--mode MODE] [--review-deferral FILE] [--details]\n例如 rqg verify --staged。0 通过，1 拒绝，3 报告不完整，5 需复核。用 --details 展开问题。",
     "api": "api {search,build} [--repo PATH] [--output DIR] [--json]\n多语言检索示例 rqg api search 订单金额 'order amount'。search 默认在项目外建索引，build 显式导出。用 rqg api search --help 查看参数。",
@@ -330,7 +330,10 @@ def dispatch(args, root=None):
         runpy.run_path(str(root / "runtime/src/process_lifecycle.py"))[
             "install_parent_death_guard"
         ]()
-    return runpy.run_path(str(root / "scripts/quality_guard.py"))["run_workflow"](args)
+    workflow = runpy.run_path(str(root / "scripts/quality_guard.py"))["run_workflow"]
+    if command == "test":
+        return workflow(args, test_repo=repo)
+    return workflow(args)
 
 
 def main(args, root=None):

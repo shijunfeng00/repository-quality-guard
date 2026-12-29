@@ -8,7 +8,7 @@ import sys
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.native_schema_support import (
+from tests.utils.native_schema_support import (
     _OPTIONAL_SCHEMA,
     _REQUIRED_SCHEMA,
     audit_workspace,

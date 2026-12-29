@@ -10,11 +10,11 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-_ROOT = Path(__file__).resolve().parents[1]
+_ROOT = Path(__file__).resolve().parents[2]
 QUALITY_CLAIM_TEST_CASES = tuple(
     json.loads(
         (
-            _ROOT / "test_support/fixtures/quality_claim_test_domain/cases.json"
+            _ROOT / "tests/cases/quality_claim_test_domain/cases.json"
         ).read_text(encoding="utf-8")
     )
 )

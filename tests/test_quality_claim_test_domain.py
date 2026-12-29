@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from rqgtest import CaseConfig, TestCase
-from test_support.quality_claim_test_domain_inputs import (
+from tests.utils.quality_claim_test_domain_inputs import (
     QUALITY_CLAIM_TEST_CASES,
     quality_claim_test_domain_input,
 )

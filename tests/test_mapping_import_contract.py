@@ -7,7 +7,7 @@ import subprocess
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.cli import scan_target
-from test_support.mapping_import_contract_fixture import (
+from tests.utils.mapping_import_contract_fixture import (
     mapping_import_audit_input,
     mapping_unused_import_input,
 )

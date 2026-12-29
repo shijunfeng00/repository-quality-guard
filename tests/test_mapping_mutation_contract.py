@@ -24,7 +24,7 @@ class MappingMutationContractCase(TestCase):
 
     def get_input_data(self):
         root = Path(__file__).resolve().parents[1]
-        fixtures = root / "test_support/fixtures/mapping_mutation"
+        fixtures = root / "tests/cases/mapping_mutation"
         origin = json.loads((fixtures / "source.json").read_text(encoding="utf-8"))
         for fixture, relative in (
             ("contracts.py.txt", "sample.py"),

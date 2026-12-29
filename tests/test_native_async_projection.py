@@ -4,7 +4,7 @@ from rqgtest import CaseConfig, StatefulTestCase, TestCase
 
 from runtime.src.native_async_usage import deferred_async_call_facts
 from runtime.src.topology_policy import symbol_usage_evidence
-from test_support.async_projection_fixture import (
+from tests.utils.async_projection_fixture import (
     async_projection_input,
     task_site_topology,
 )

@@ -14,7 +14,7 @@ from rqgtest import CaseConfig, TestCase
 from runtime.src.evidence_lookup import add_arguments, execute_query
 
 
-from test_support.contract_pipeline_fixture import CONTRACT_PIPELINE_SCENARIOS
+from tests.utils.contract_pipeline_fixture import CONTRACT_PIPELINE_SCENARIOS
 
 
 class ContractPipelineIntegrationCase(TestCase):

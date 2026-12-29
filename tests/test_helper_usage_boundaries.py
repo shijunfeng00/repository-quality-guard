@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.helper_usage_source import helper_usage_source
+from tests.utils.helper_usage_source import helper_usage_source
 
 
 class HelperUsageBoundaryCase(TestCase):

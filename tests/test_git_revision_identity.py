@@ -3,7 +3,7 @@
 from rqgtest import CaseConfig, StatefulTestCase
 
 from scripts.quality_guard import main
-from test_support.git_revision_fixture import (
+from tests.utils.git_revision_fixture import (
     full_cli_revision_inputs,
     git_audit_observation,
     inflight_revision_inputs,

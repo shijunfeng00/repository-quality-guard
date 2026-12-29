@@ -5,7 +5,7 @@ import json
 from rqgtest import CaseConfig, TestCase
 
 from runtime.src.cli import scan_target
-from test_support.boolean_flow_scope_fixture import boolean_flow_audit_input
+from tests.utils.boolean_flow_scope_fixture import boolean_flow_audit_input
 
 
 class BooleanFlowScopeCase(TestCase):

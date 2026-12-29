@@ -56,6 +56,8 @@ class AddCase(TestCase):
 全量发现允许测试根内任意目录放共享辅助代码。工具模块不会作为 Case 加载，显式选择工具文件会失败。可从源码确认的 Case 仍需放入 `test_*.py`。数据继续放在 `cases/`，加载器约束保持现行合同。
 
 `rqg test` 和 `python -m rqgtest.run` 在读取输入前验证被测对象的源码归属，全量与定向执行采用相同检查。测试根内定义的函数、类和包装器会被拒绝。测试工具可以转导生产模块的原对象。来源无法核实时，结果为 `INVALID` 并附上诊断。
+发现 Case 仍由 `--tests-root` 选择。用 `--test-source-root DIR` 加入其他测试源码根，可重复指定。额外根仅用于判断入口归属，全量与定向执行均检查所有声明的根。RQG 主命令同时读取目标项目的 `[tool.repo_quality_guard].test_roots` 和 pytest `testpaths`。独立 SDK 通过命令行声明额外根。
+
 
 RQG Audit 的 JSON 在 `scan.test_summary.entrypoints` 提供静态来源证据。`TEST_SOURCE` 表示已证明定义来自测试范围，`OUTSIDE_TEST_SOURCE` 表示引用指向测试范围之外的源码，`UNKNOWN` 表示静态证据不足。此字段供核对入口来源使用，最终 QG 与放行结果沿用现行规则。
 

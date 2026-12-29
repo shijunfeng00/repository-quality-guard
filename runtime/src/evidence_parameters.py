@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import logging
 from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
@@ -38,6 +39,8 @@ from .typed_receiver_graph import (
     function_binding_writes,
 )
 from .topology_facts import UsageKind
+
+_WORK_LOG = logging.getLogger("rqg.analysis_work")
 
 if TYPE_CHECKING:
     from .evidence_lookup import GraphQueryResult
@@ -734,6 +737,12 @@ def local_default_contract_findings(
             findings[path] = decoded
     dirty = set(paths) - findings.keys()
     if dirty:
+        if _WORK_LOG.isEnabledFor(logging.DEBUG):
+            _WORK_LOG.debug(
+                "Recomputing %s partitions %s",
+                "local-parameter-contracts",
+                sorted(dirty),
+            )
         for path in dirty:
             findings[path] = []
         for item in _evaluate_local_default_contracts(graph, dirty):

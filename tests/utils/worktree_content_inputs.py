@@ -14,7 +14,7 @@ from unittest.mock import patch
 from runtime.src import cli, git_utils
 from runtime.src.config import GuardConfig
 from runtime.src.relation_graph import RepositoryRelationGraph
-from test_support.native_schema_support import audit_workspace, prepare_git
+from tests.utils.native_schema_support import audit_workspace, prepare_git
 
 _COUNT = 10_000
 _CHANGED = ("units/f00017.py", "units/f08462.py")

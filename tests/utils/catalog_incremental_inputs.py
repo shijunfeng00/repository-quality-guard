@@ -9,8 +9,8 @@ import os
 import time
 from unittest.mock import patch
 
-from test_support.native_schema_support import audit_workspace
-from test_support.worktree_content_inputs import _init_git
+from tests.utils.native_schema_support import audit_workspace
+from tests.utils.worktree_content_inputs import _init_git
 
 
 def _catalog(path):

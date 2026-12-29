@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from test_support.native_schema_support import audit_workspace, prepare_git
+from tests.utils.native_schema_support import audit_workspace, prepare_git
 
 
 SOURCE_MANIFEST_SCENARIOS = (

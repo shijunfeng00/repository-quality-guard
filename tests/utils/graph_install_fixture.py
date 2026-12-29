@@ -30,6 +30,10 @@ def prepare_installation_fixture(source: Path, root: Path) -> dict[str, str]:
         check=True,
         capture_output=True,
     )
+    # The clone starts at HEAD; reflect directories removed in the working tree.
+    for entry in bundle.iterdir():
+        if entry.name != ".git" and entry.is_dir() and not (source / entry.name).exists():
+            shutil.rmtree(entry)
     for relative in ("runtime", "scripts", "references", "templates", "metadata"):
         shutil.copytree(
             source / relative,
@@ -50,7 +54,7 @@ def prepare_installation_fixture(source: Path, root: Path) -> dict[str, str]:
     for relative in (
         "runtime/rqggraph/crates/input.rs",
         "tests/cases/qg/input.py",
-        "test_support/input.py",
+        "tests/utils/input.py",
         "bootstrap/install.cjs",
         ".bifrost/cache/input.db",
     ):

@@ -225,7 +225,7 @@ fn build_checked_stdlib_task_fixture() {
         .unwrap_or_else(|| scratch.0.join("checked-task"));
     assert!(!output.exists(), "RQG_TASK_FIXTURE_ROOT 必须是全新目录，不能覆盖已有结果");
     let python = std::env::var_os("RQG_TASK_FIXTURE_PYTHON").unwrap_or_else(|| "python3".into());
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_support/checked_task_fixture.py");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/utils/checked_task_fixture.py");
     let status = Command::new(python).arg(&script).arg("--prepare").arg(&output).status()
         .expect("运行真实 CPython 输入准备器");
     assert!(status.success(), "Task 真实环境不满足固定 Oracle；不得签 PASS 或伪造环境");

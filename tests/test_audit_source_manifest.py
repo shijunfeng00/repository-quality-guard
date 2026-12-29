@@ -12,8 +12,8 @@ import sys
 from rqgtest import CaseConfig, TestCase
 
 from scripts.quality_guard import main
-from test_support.native_schema_support import audit_workspace_root
-from test_support.source_manifest_inputs import (
+from tests.utils.native_schema_support import audit_workspace_root
+from tests.utils.source_manifest_inputs import (
     SOURCE_MANIFEST_SCENARIOS,
     source_manifest_input,
     gitlink_identity_inputs,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import marshal
 from dataclasses import asdict, fields
 from functools import lru_cache
@@ -20,6 +21,8 @@ from .topology_facts import ContractFact, ContractOwnership
 if TYPE_CHECKING:
     from .facts import ModuleFacts
     from .analysis_snapshot import RepositoryAnalysisSnapshot
+
+_WORK_LOG = logging.getLogger("rqg.analysis_work")
 
 _FINDING_FIELDS = frozenset(field.name for field in fields(Finding))
 _DEFINITION_FIELDS = frozenset(field.name for field in fields(Definition))
@@ -248,6 +251,8 @@ def source_fact_partitions(
         dirty.add(path)
         destinations[path] = destination
     if dirty:
+        if _WORK_LOG.isEnabledFor(logging.DEBUG):
+            _WORK_LOG.debug("Recomputing %s partitions %s", layer, sorted(dirty))
         records = defaultdict(list)
         for row in evaluate(dirty):
             result.append(row)
@@ -296,6 +301,7 @@ class FindingPartitions:
             restored = unpack_findings(stored)
             if restored is not None:
                 return restored
+        _WORK_LOG.debug("Recomputing %s partitions %s", self.layer, [partition])
         findings = produce()
         save_local_material(address, tuple(asdict(item) for item in findings))
         return findings

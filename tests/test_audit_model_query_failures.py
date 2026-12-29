@@ -9,7 +9,7 @@ from pathlib import Path
 from rqgtest import CaseConfig, StatefulTestCase
 from scripts.quality_guard import main
 
-from test_support.model_query_failure_fixture import audit_model_query_failure_inputs
+from tests.utils.model_query_failure_fixture import audit_model_query_failure_inputs
 
 
 class AuditModelQueryFailureCase(StatefulTestCase):

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.audit_case_inputs import guarded_producer_report_inputs as cases
+from tests.utils.audit_case_inputs import guarded_producer_report_inputs as cases
 
 
 class GuardedProducerReportCase(TestCase):

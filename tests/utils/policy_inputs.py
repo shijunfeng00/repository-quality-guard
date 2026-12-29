@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager
 
-from test_support.native_schema_support import audit_workspace
+from tests.utils.native_schema_support import audit_workspace
 
 
 _CASE = """from rqgtest import TestCase

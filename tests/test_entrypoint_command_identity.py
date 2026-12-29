@@ -6,7 +6,7 @@ from pathlib import Path
 from rqgtest import CaseConfig, TestCase
 
 from scripts.quality_guard import main
-from test_support.entrypoint_command_inputs import (
+from tests.utils.entrypoint_command_inputs import (
     COMMAND_IDENTITY_MODES,
     REPORT_ENVIRONMENT,
     command_identity_project,

@@ -11,8 +11,8 @@ from runtime.src.analysis_snapshot import directory_analysis_snapshot
 from runtime.src.audit_target import build_parser
 from runtime.src.config import GuardConfig
 from runtime.src.relation_graph import RepositoryRelationGraph
-from test_support.async_helper_fixture import async_helper_source
-from test_support.async_usage_demand_fixture import graph_peer_input
+from tests.utils.async_helper_fixture import async_helper_source
+from tests.utils.async_usage_demand_fixture import graph_peer_input
 
 
 @contextmanager

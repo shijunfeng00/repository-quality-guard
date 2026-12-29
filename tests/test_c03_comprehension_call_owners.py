@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 from scripts.quality_guard import main
-from test_support.native_schema_support import audit_workspace, audit_workspace_root
+from tests.utils.native_schema_support import audit_workspace, audit_workspace_root
 
 
 class ComprehensionCallOwnersCase(TestCase):

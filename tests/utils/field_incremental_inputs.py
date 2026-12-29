@@ -12,8 +12,8 @@ from runtime.src.analysis_snapshot import worktree_analysis_snapshot
 from runtime.src.config import GuardConfig
 from runtime.src.relation_graph import RepositoryRelationGraph, normalized_topology
 from runtime.src.scanner import RepositoryScanner
-from test_support.native_schema_support import audit_workspace
-from test_support.worktree_content_inputs import _init_git
+from tests.utils.native_schema_support import audit_workspace
+from tests.utils.worktree_content_inputs import _init_git
 
 
 def _class_source(name, first_write, last_write, alias_escapes=False):

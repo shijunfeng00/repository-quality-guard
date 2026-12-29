@@ -4,7 +4,7 @@ from rqgtest import CaseConfig, StatefulTestCase, TestCase
 
 from runtime.src.evidence_lookup import native_source_bytes
 from runtime.src.scanner import RepositoryScanner
-from test_support.native_evidence_failure_fixture import (
+from tests.utils.native_evidence_failure_fixture import (
     native_failure_scan_input,
     source_confirmation_input,
 )

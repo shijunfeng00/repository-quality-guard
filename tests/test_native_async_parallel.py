@@ -3,7 +3,7 @@
 from rqgtest import CaseConfig, StatefulTestCase
 
 from runtime.src.relation_graph import normalized_topology
-from test_support.async_usage_demand_fixture import async_context_topology_input
+from tests.utils.async_usage_demand_fixture import async_context_topology_input
 
 
 class NativeAsyncContextCase(StatefulTestCase):

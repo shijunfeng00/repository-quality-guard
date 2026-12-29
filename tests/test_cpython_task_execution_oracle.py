@@ -20,7 +20,7 @@ class CpythonTaskExecutionOracleCase(TestCase):
     def get_input_data(self):
         script = (
             Path(__file__).resolve().parents[1]
-            / "test_support/task_execution_oracle.py"
+            / "tests/utils/task_execution_oracle.py"
         )
         for mode in (
             "normal",

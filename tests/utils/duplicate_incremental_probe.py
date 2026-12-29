@@ -8,8 +8,8 @@ from runtime.src.config import GuardConfig
 from runtime.src.definition_rule_objects import DuplicateBodyRule
 from runtime.src.scanner import RepositoryScanner
 from tests.utils.local_scanner_incremental_inputs import scanner_probe
-from test_support.native_schema_support import audit_workspace
-from test_support.worktree_content_inputs import _init_git
+from tests.utils.native_schema_support import audit_workspace
+from tests.utils.worktree_content_inputs import _init_git
 
 
 def prepare_duplicate_scans():

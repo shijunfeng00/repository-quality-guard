@@ -8,7 +8,7 @@ import sys
 import time
 
 from runtime.src.evidence_lookup import graph_session
-from test_support.native_schema_support import audit_workspace, audit_workspace_root
+from tests.utils.native_schema_support import audit_workspace, audit_workspace_root
 
 
 def graph_session_lifecycle_inputs(mode):

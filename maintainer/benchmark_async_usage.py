@@ -25,7 +25,7 @@ from runtime.src.evidence_lookup import graph_session, query_graph
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "test_support/fixtures/task_candidate_performance"
+FIXTURES = ROOT / "tests/cases/task_candidate_performance"
 
 
 def load_workload() -> dict:

@@ -6,7 +6,7 @@ import json
 import subprocess
 
 from rqgtest import CaseConfig, TestCase
-from test_support.git_content_inputs import (
+from tests.utils.git_content_inputs import (
     GIT_EXPECTATIONS,
     PROJECT_CONFIG,
     git_content_inputs,

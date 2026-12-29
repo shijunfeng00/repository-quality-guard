@@ -9,7 +9,7 @@ import sys
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.async_helper_fixture import (
+from tests.utils.async_helper_fixture import (
     ASYNC_DELIVERY_BODIES,
     async_helper_project,
 )

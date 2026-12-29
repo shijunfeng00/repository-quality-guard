@@ -8,8 +8,8 @@ from runtime.src.analysis_snapshot import directory_analysis_snapshot
 from runtime.src.config import GuardConfig
 from runtime.src.python_dependency_facts import StaticPythonDependencyResolver
 from runtime.src.relation_graph import RepositoryRelationGraph
-from test_support.framework_registration_inputs import MODEL_SOURCE, SQL_SOURCE
-from test_support.helper_usage_source import helper_usage_source
+from tests.utils.framework_registration_inputs import MODEL_SOURCE, SQL_SOURCE
+from tests.utils.helper_usage_source import helper_usage_source
 from tests.utils.graph_pipeline_inputs import cache_path
 
 

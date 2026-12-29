@@ -2,7 +2,7 @@
 
 from rqgtest import CaseConfig, TestCase
 from runtime.src.scanner import RepositoryScanner
-from test_support.framework_registration_inputs import MODEL_SOURCE, SQL_SOURCE
+from tests.utils.framework_registration_inputs import MODEL_SOURCE, SQL_SOURCE
 from tests.utils.framework_registration_inputs import (
     prepare_framework_registration,
     registration_observation,

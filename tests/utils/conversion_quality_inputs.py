@@ -6,8 +6,8 @@ from pathlib import Path
 def conversion_sources():
     """提供固定源码与独立 QG033 位置预期。"""
     original = (
-        Path(__file__).parent
-        / "fixtures/variable_context/rag-knowledge-graph-query.py.txt"
+        Path(__file__).resolve().parents[1]
+        / "cases/variable_context/rag-knowledge-graph-query.py.txt"
     ).read_text()
     yield (
         "rag.py",

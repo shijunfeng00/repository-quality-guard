@@ -22,7 +22,7 @@
     "rqgtest": {
       "version": "0.3.2",
       "files": {
-        "README.md": "bc0c668d2eed15bcf164df474e2f1540aa3ee9f7850577bc6b3cea1f4e3f252a",
+        "README.md": "de67f0c244fd277e5c9de61496269dc1308a0b67e2f88741146a0fc7845604df",
         "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
         "pyproject.toml": "1a781226c25b27f1508960e62f01a0fdc925a3d40dd8461a1f6d9a2b968d1c8d",
         "src/rqgtest/__init__.py": "6a5cabd1035620c8bcc4aa09df8b31ece9bc5e3b322b0df0073d4889a6c46292",
@@ -35,8 +35,8 @@
         "src/rqgtest/discovery/__init__.py": "d4fe5a5fe897856f12600cdf0369c14e6625d6d965e0d726b77d6f4a9e95fd85",
         "src/rqgtest/discovery/collect.py": "4b49e0e18a594081eedacf9b0d5ad8550f31241d00f4d786bb8eb9be9d66b3ba",
         "src/rqgtest/protocol.py": "a3603c874e8b6c65b6e552f61e32d5dbee5f5d972d0fb7bc461f9cf35875e70e",
-        "src/rqgtest/run.py": "49918788dfd9274c032207e95a77d7fe9ba0e0185314492373475ef8a48b10ee",
-        "src/rqgtest/core/entrypoint.py": "eac5e5e9193688f2b15fb0c7728dbb372f817532ff9bf5ccccdbacf8b129fc9d"
+        "src/rqgtest/run.py": "7bc9e43886d626c3e308da4cffc31514962c479efb49880501544a8d9e376a5f",
+        "src/rqgtest/core/entrypoint.py": "1ac3303cd45d6a31f266fad2b94e8ac95252aa3442659e1f2d710e033267520d"
       }
     }
   }

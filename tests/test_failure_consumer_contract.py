@@ -24,7 +24,7 @@ class FailureConsumerContractCase(TestCase):
     def get_input_data(self):
         """固定源码身份，各 Case 使用独立项目与缓存。"""
         root = Path(__file__).resolve().parents[1]
-        fixtures = root / "test_support/fixtures/failure_consumer"
+        fixtures = root / "tests/cases/failure_consumer"
         origins = json.loads((fixtures / "sources.json").read_text(encoding="utf-8"))
         for role in ("sample", "before", "after"):
             if role == "sample":

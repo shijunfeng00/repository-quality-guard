@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from runtime.src.audit_target import build_parser
-from test_support.async_usage_demand_fixture import graph_peer_input
+from tests.utils.async_usage_demand_fixture import graph_peer_input
 
 
 @contextmanager
@@ -21,7 +21,7 @@ def mapping_import_audit_input(case_id: str):
     Yields:
         公开 Audit 命令参数。原生 executable 沿用测试环境的真实二进制。
     """
-    fixture = Path(__file__).parent / "fixtures/mapping_import_contract/sources.json"
+    fixture = Path(__file__).resolve().parents[1] / "cases/mapping_import_contract/sources.json"
     sources = json.loads(fixture.read_text(encoding="utf-8"))[case_id]
     with TemporaryDirectory(prefix="rqg-mapping-import-") as directory:
         root = Path(directory)
@@ -55,7 +55,7 @@ def mapping_import_audit_input(case_id: str):
             (project / name).write_text(source, encoding="utf-8")
         yield [
             sys.executable,
-            str(Path(__file__).resolve().parents[1] / "scripts/quality_guard.py"),
+            str(Path(__file__).resolve().parents[2] / "scripts/quality_guard.py"),
             "audit",
             str(project),
             "--diff-base",

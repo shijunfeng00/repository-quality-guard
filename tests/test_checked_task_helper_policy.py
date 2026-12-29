@@ -6,7 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from rqgtest import CaseConfig, TestCase
-from test_support.task_helper_policy_fixture import checked_task_policy_project
+from tests.utils.task_helper_policy_fixture import checked_task_policy_project
 
 
 class CheckedTaskHelperPolicyCase(TestCase):

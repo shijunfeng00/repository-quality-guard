@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 
 FIELD_PROTOCOL_CASES = json.loads(
-    (Path(__file__).parent / "fixtures/field_protocol/cases.json").read_text(
+    (Path(__file__).resolve().parents[1] / "cases/field_protocol/cases.json").read_text(
         encoding="utf-8"
     )
 )
@@ -55,7 +55,7 @@ def field_protocol_audit_input():
             )
         for filename, source in after.items():
             (project / filename).write_text(source, encoding="utf-8")
-        runtime = Path(__file__).resolve().parents[1]
+        runtime = Path(__file__).resolve().parents[2]
         environment = dict(os.environ)
         environment["REPO_QUALITY_GUARD_CACHE_DIR"] = str(root / "cache")
         arguments = [

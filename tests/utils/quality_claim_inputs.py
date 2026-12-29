@@ -153,7 +153,7 @@ def quality_claim_command(root: Path, operation: str, label: str = "audit"):
     Returns:
         subprocess.run 所需的参数与关键字参数；执行仍由 TestUnit 负责。
     """
-    runtime = Path(__file__).resolve().parents[1]
+    runtime = Path(__file__).resolve().parents[2]
     arguments = [
         sys.executable,
         str(runtime / "scripts/quality_guard.py"),

@@ -27,7 +27,7 @@ class ConsumerRuntimeScopeCase(TestCase):
         """提供调用位于 return 前后的两个独立源码输入。"""
         fixtures = (
             Path(__file__).resolve().parents[1]
-            / "test_support/fixtures/contract_consumer_runtime_scope"
+            / "tests/cases/contract_consumer_runtime_scope"
         )
         for filename in ("unreachable_call.txt", "reachable_call.txt"):
             with TemporaryDirectory(prefix="rqg-consumer-runtime-") as directory:

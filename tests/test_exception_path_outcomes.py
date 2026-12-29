@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 
 from rqgtest import CaseConfig, TestCase
 
-from test_support.quality_claim_inputs import quality_claim_command
+from tests.utils.quality_claim_inputs import quality_claim_command
 
-from test_support.exception_path_inputs import SOURCE
+from tests.utils.exception_path_inputs import SOURCE
 
 
 class ExceptionPathOutcomesCase(TestCase):

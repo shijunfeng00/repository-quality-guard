@@ -5,7 +5,7 @@ from unittest.mock import patch
 from rqgtest import CaseConfig, StatefulTestCase
 
 from runtime.src.native_async_usage import deferred_async_call_facts
-from test_support import async_projection_fixture as fixture
+from tests.utils import async_projection_fixture as fixture
 
 
 class SchedulerSourceIdentityCase(StatefulTestCase):

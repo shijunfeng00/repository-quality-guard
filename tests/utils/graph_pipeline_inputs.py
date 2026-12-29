@@ -12,10 +12,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from runtime.src import evidence_parameters, field_must_flow, multilang, typed_consumers
+from runtime.src import multilang
 from runtime.src.analysis_snapshot import directory_analysis_snapshot
 from runtime.src.config import GuardConfig
 from runtime.src.relation_graph import RepositoryRelationGraph
+from tests.utils.graph_analysis_work import observe_analysis_work
 
 
 PARAMETER_SOURCE = """def owner(flag):
@@ -90,11 +91,7 @@ def parameter_inputs():
         source = root / "source.py"
         source.write_text(PARAMETER_SOURCE)
         (root / "stable.py").write_text("def stable():\n    return 7\n")
-        with patch.object(
-            evidence_parameters,
-            "_evaluate_local_default_contracts",
-            wraps=evidence_parameters._evaluate_local_default_contracts,
-        ):
+        with observe_analysis_work():
             with cache_path(Path(directory) / "warm"):
                 for _ in range(2):
                     yield (
@@ -158,18 +155,7 @@ def typed_field_inputs():
             "class Other:\n    def __init__(self):\n        self.other = 2\n    def get(self):\n        return self.other\n"
         )
         config = GuardConfig()
-        with (
-            patch.object(
-                field_must_flow,
-                "_evaluate_field_initialization_facts",
-                wraps=field_must_flow._evaluate_field_initialization_facts,
-            ),
-            patch.object(
-                typed_consumers,
-                "_evaluate_typed_consumer_facts",
-                wraps=typed_consumers._evaluate_typed_consumer_facts,
-            ),
-        ):
+        with observe_analysis_work():
             with cache_path(Path(directory) / "warm"):
                 for _ in range(2):
                     yield (
@@ -349,6 +335,20 @@ def script_aggregate_inputs():
             yield "__init__", (), {}
             yield "update", (target,), {}
             yield "duplicate_findings", (target,), {}
+
+
+def script_growth_inputs():
+    """Scan the original growth revisions with fresh parser and rule caches."""
+    with TemporaryDirectory(prefix="rqg-script-growth-") as directory:
+        root = Path(directory) / "repo"
+        config = GuardConfig()
+        revisions = script_sources(root)
+        next(revisions)
+        base = directory_analysis_snapshot(root, config)
+        next(revisions)
+        target = directory_analysis_snapshot(root, config)
+        with cache_path(Path(directory) / "cold"):
+            yield (target, config, base), {}
 
 
 def script_coverage_input():

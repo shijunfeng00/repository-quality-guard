@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 def configuration_authority_inputs():
-    ROOT = Path(__file__).resolve().parents[1]
-    FIXTURES = ROOT / "test_support/fixtures/configuration_authority"
+    ROOT = Path(__file__).resolve().parents[2]
+    FIXTURES = ROOT / "tests/cases/configuration_authority"
     SAMPLE = """class ExportOptions:
     def __init__(self, setting):
         self.setting = self.normalize(setting)
@@ -88,8 +88,8 @@ def configuration_authority_inputs():
 
 
 def guarded_producer_report_inputs():
-    ROOT = Path(__file__).resolve().parents[1]
-    FIXTURES = ROOT / "test_support/fixtures/guarded_producer"
+    ROOT = Path(__file__).resolve().parents[2]
+    FIXTURES = ROOT / "tests/cases/guarded_producer"
 
     def cases():
         """使用真实 Git 历史原件，不从报告结果生成预期。"""
@@ -132,8 +132,8 @@ def escape():
 
     def quality_oracles():
         """独立真实原件和需求样本；固定预期只核对计划中的目标函数。"""
-        root = Path(__file__).resolve().parents[1]
-        fixtures = root / "test_support/fixtures/default_contract"
+        root = Path(__file__).resolve().parents[2]
+        fixtures = root / "tests/cases/default_contract"
         yield (
             "sample",
             "sample.py",
@@ -169,8 +169,8 @@ def escape():
 
 
 def outcome_guard_contract_inputs():
-    ROOT = Path(__file__).resolve().parents[1]
-    FIXTURES = ROOT / "test_support/fixtures/outcome_guard"
+    ROOT = Path(__file__).resolve().parents[2]
+    FIXTURES = ROOT / "tests/cases/outcome_guard"
 
     def inputs():
         """按原始 Git 源码和独立需求对照准备公开审计输入。"""
@@ -181,7 +181,7 @@ def outcome_guard_contract_inputs():
                 raise ValueError("真实语料源码身份不一致")
             if origin["label"] in {"int_before", "int_after"}:
                 yield origin["label"], {origin["path"]: raw}
-        plate = ROOT / "test_support/fixtures/helper_quality/plate_export.txt"
+        plate = ROOT / "tests/cases/helper_quality/plate_export.txt"
         if (
             hashlib.sha256(plate.read_bytes()).hexdigest()
             != "8a952829bd2105ad8901e5e5ac7fa6ea1487fd79190742ae481d71c9d8ce81d9"
@@ -193,8 +193,8 @@ def outcome_guard_contract_inputs():
 
 
 def reflection_member_contract_inputs():
-    ROOT = Path(__file__).resolve().parents[1]
-    FIXTURES = ROOT / "test_support/fixtures/reflection_member"
+    ROOT = Path(__file__).resolve().parents[2]
+    FIXTURES = ROOT / "tests/cases/reflection_member"
 
     def inputs():
         """恢复原始源码字节及对照样本。"""
@@ -210,8 +210,8 @@ def reflection_member_contract_inputs():
 
 
 def helper_quality_contract_inputs():
-    ROOT = Path(__file__).resolve().parents[1]
-    FIXTURES = ROOT / "test_support/fixtures/helper_quality"
+    ROOT = Path(__file__).resolve().parents[2]
+    FIXTURES = ROOT / "tests/cases/helper_quality"
 
     def inputs():
         """逐字恢复真实源码，并独立构造目标绑定不同的需求样本。"""

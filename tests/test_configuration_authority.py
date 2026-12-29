@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from rqgtest import CaseConfig, TestCase
 
 # 独立需求：单值配置、多个档位配置、请求自定义字段允许与否必须分别裁决。
-from test_support.audit_case_inputs import configuration_authority_inputs as inputs
+from tests.utils.audit_case_inputs import configuration_authority_inputs as inputs
 
 
 class ConfigurationAuthorityCase(TestCase):

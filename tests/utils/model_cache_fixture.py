@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 def audit_model_cache_inputs(mode: str):
     """只创建仓库并切换配置，公开 Audit 由 TestUnit 逐步启动。"""
-    command = Path(__file__).resolve().parents[1] / "scripts" / "quality_guard.py"
+    command = Path(__file__).resolve().parents[2] / "scripts" / "quality_guard.py"
     with TemporaryDirectory(prefix="rqg-model-cache-") as directory:
         temporary = Path(directory)
         root = temporary / "repo"

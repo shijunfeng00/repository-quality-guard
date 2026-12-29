@@ -210,6 +210,82 @@ class ProductionEntrypointCLI(unittest.TestCase):
                     source = "test_local.py" if name == "Local" else "lab/toolbox.py"
                     self.assertIn(source, detail.replace("\\", "/"))
 
+    def test_all_declared_source_roots_apply_to_every_selection(self):
+        project = self.make_project(
+            (
+                ("Cross", "cross_helper", "", "main"),
+                ("Wrapped", "partial(external_wrapper)", "", "pool"),
+                ("SameName", "increment", "", "pool"),
+            )
+        )
+        for directory in ("supplemental/deep", "another/deep"):
+            root = project / directory
+            root.mkdir(parents=True)
+            (root / "tools.py").write_text(HELPER, encoding="utf-8")
+            (root / "test_unselected.py").write_text(
+                "raise AssertionError('extra roots must not discover cases')\n",
+                encoding="utf-8",
+            )
+        aliases = {
+            "cross": "from supplemental.deep.tools import helper as cross_helper",
+            "wrapped": "from another.deep.tools import wrapper as external_wrapper",
+            "samename": "from specs_extra.ops import increment",
+        }
+        for name, declaration in aliases.items():
+            path = project / "specs" / f"test_{name}.py"
+            path.write_text(declaration + "\n" + path.read_text(), encoding="utf-8")
+        scopes = ("--test-source-root", "supplemental", "--test-source-root", "another")
+        full, report, events = self.invoke(project, *scopes)
+        self.assertEqual(full.returncode, 2, full.stderr)
+        self.assertCountEqual(
+            events, ["SameName input", "SameName oracle", "production"]
+        )
+        outcomes = {row["name"].split("::")[1]: row for row in report["results"]}
+        self.assertEqual(outcomes["SameNameCase"]["status"], "PASS")
+        for case, root in (("CrossCase", "supplemental"), ("WrappedCase", "another")):
+            self.assertEqual(outcomes[case]["status"], "INVALID")
+            self.assertIn("resolves to test source", outcomes[case]["detail"])
+            self.assertIn(root, outcomes[case]["detail"])
+
+        for selector, names in (
+            (("--file", "specs/test_cross.py"), ("CrossCase",)),
+            (("--case", "specs/test_wrapped.py::WrappedCase"), ("WrappedCase",)),
+            (
+                ("--files", "specs/test_cross.py", "specs/test_wrapped.py"),
+                ("CrossCase", "WrappedCase"),
+            ),
+        ):
+            with self.subTest(selector=selector):
+                result, actual, events = self.invoke(project, *scopes, *selector)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(actual["results"], [outcomes[name] for name in names])
+                self.assertEqual(events, [])
+
+    def test_resolved_symlink_source_is_checked_against_separate_root(self):
+        project = self.make_project((("Linked", "linked", "", "pool"),))
+        extra = project / "supplemental"
+        extra.mkdir()
+        helper = extra / "helper.py"
+        helper.write_text(HELPER, encoding="utf-8")
+        try:
+            (project / "linked_helper.py").symlink_to(helper)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"Cannot create source symlink: {error}")
+        path = project / "specs" / "test_linked.py"
+        path.write_text(
+            "from linked_helper import helper as linked\n" + path.read_text(),
+            encoding="utf-8",
+        )
+        result, report, events = self.invoke(
+            project, "--test-source-root", str(extra), "--file", str(path)
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(report["passed"], 0)
+        self.assertEqual(report["results"][0]["status"], "INVALID")
+        self.assertIn(
+            "resolves to test source: helper.py", report["results"][0]["detail"]
+        )
+        self.assertEqual(events, [])
 
 
 if __name__ == "__main__":

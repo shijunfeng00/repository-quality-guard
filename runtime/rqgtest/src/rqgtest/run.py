@@ -68,20 +68,20 @@ def _worker_init(
 
 
 def _execute(
-    index: int, max_samples: int, entry_test_root: Path
+    index: int, max_samples: int, entry_test_roots: tuple[Path, ...]
 ) -> tuple[int, list[SampleResult], str | None]:
     """Execute one discovered Case and retain any partial observations.
     Args:
         index: Position of the Case in the worker's immutable case table.
         max_samples: Maximum number of input/oracle pairs accepted for the Case.
-        entry_test_root: Resolved test root for production entry validation.
+        entry_test_roots: All resolved test source roots for entry validation.
 
     Returns:
         The Case index, its observations, and an optional invalidity detail.
     """
     name, case = _CASES[index]
     try:
-        with check_production_entries(entry_test_root):
+        with check_production_entries(entry_test_roots):
             return index, TestUnit.run(case, name, max_samples), None
     except PartialCaseError as exc:
         # Preserve preceding observations as well as a visible INVALID marker.
@@ -263,6 +263,13 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("tests"),
         help="测试根目录（默认 tests）",
     )
+    parser.add_argument(
+        "--test-source-root",
+        type=Path,
+        action="append",
+        default=[],
+        help="额外的测试源码根，可重复指定，且不参与 Case 发现",
+    )
     parser.add_argument("--list", action="store_true", help="列出所有可运行 Case")
     files_group = parser.add_mutually_exclusive_group()
     files_group.add_argument("--file", type=Path, help="仅运行指定 test_*.py 文件")
@@ -287,6 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     completed: list[tuple[int, list[SampleResult], str | None]] = []
     root = args.tests_root.resolve()
     try:
+        entry_test_roots = tuple(
+            dict.fromkeys((root, *(path.resolve() for path in args.test_source_root)))
+        )
         selected_files = _resolve_selected_files(root, args.file, args.files, args.case)
         if args.rebuild_cache and not args.list:
             for directory in sorted(root.rglob(".cache")):
@@ -309,7 +319,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
         # Explicit coordinator cases finish before parallel work, so they never
         # race against pool cases over process-local fixtures or native state.
-        completed = [_execute(index, args.max_samples, root) for index in main_indices]
+        completed = [
+            _execute(index, args.max_samples, entry_test_roots)
+            for index in main_indices
+        ]
         if pool_indices:
             context = multiprocessing.get_context(
                 "fork" if sys.platform.startswith("linux") else "spawn"
@@ -335,7 +348,9 @@ def main(argv: list[str] | None = None) -> int:
                         futures.append(
                             (
                                 index,
-                                pool.submit(_execute, index, args.max_samples, root),
+                                pool.submit(
+                                    _execute, index, args.max_samples, entry_test_roots
+                                ),
                             )
                         )
                     except BrokenProcessPool as exc:

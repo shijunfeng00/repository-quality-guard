@@ -11,7 +11,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -52,7 +52,14 @@ from .config import (
     runtime_cache_root,
 )
 from .fallback_laundering import fallback_laundering_findings
-from .gate_status import INTERFACE_APPROVAL_CAPABILITY
+from .gate_status import (
+    INTERFACE_APPROVAL_CAPABILITY,
+    REPORT_GATE_EXIT_CODE,
+    REVIEW_REQUIRED_EXIT_CODE,
+    final_exit_code,
+    final_gate_status,
+    finding_reference,
+)
 from .integrity import INTEGRITY_RULE_CODE, verify_release_integrity
 from .interface_diff import GitWorktreeInterfaceComparator, PythonInterfaceExtractor
 from .interface_policy_rules import (
@@ -123,9 +130,7 @@ from .semantic_review import (
 )
 
 MODIFICATION_REPORT_NAME = REPORT_FILENAME
-REPORT_GATE_EXIT_CODE = 3
 INTEGRITY_GATE_EXIT_CODE = 4
-REVIEW_REQUIRED_EXIT_CODE = 5
 _INTERFACE_DEFINITION_KINDS = frozenset({"class", "function", "method"})
 _INTERFACE_POLICY_CODES = frozenset({"QG180", "QG181", "QG182"})
 
@@ -279,7 +284,7 @@ def _apply_rule_level(
     matcher: ScopedRuleMatcher | None = None,
     disabled: frozenset[str] | None = None,
     levels: Mapping[str, str] | None = None,
-) -> Finding | None:
+) -> tuple[Finding | None, str | None]:
     """Apply one declarative Profile rule level without changing core rule ownership.
 
     ``SEMANTIC`` remains an Info finding but is forced into the semantic-review
@@ -291,27 +296,27 @@ def _apply_rule_level(
         disabled if disabled is not None else frozenset(config.disabled_rules)
     )
     if config.is_sample_data(item.path):
-        return None
-    if item.code in disabled_codes or (
-        matcher is not None and matcher.matches(item.code, item.path, item.line)
-    ):
-        return None
+        return None, "SAMPLE_DATA"
+    if item.code in disabled_codes:
+        return None, "RULE_DISABLED"
+    if matcher is not None and matcher.matches(item.code, item.path, item.line):
+        return None, "SCOPED_RULE_DISABLED"
     rule_levels = levels if levels is not None else dict(config.profile_rule_levels)
     level = rule_levels.get(item.code)
     if not level:
-        return item
+        return item, None
     evidence = dict(item.evidence)
     evidence["profile_rule_level"] = level
     if level in {"info", "warning", "error", "critical"}:
-        return replace(item, severity=level, evidence=evidence)
+        return replace(item, severity=level, evidence=evidence), None
     if level == "semantic":
         evidence["semantic_review_required"] = True
         evidence.setdefault("semantic_review_question", "Q1,Q2,Q6,Q11")
         evidence.setdefault("semantic_review_kind", "profile-semantic")
-        return replace(item, severity="info", evidence=evidence)
+        return replace(item, severity="info", evidence=evidence), None
     if level == "blocker":
         evidence["absolute_blocker"] = True
-        return replace(item, severity="critical", evidence=evidence)
+        return replace(item, severity="critical", evidence=evidence), None
     raise ValueError(f"unsupported profile rule level: {level!r}")
 
 
@@ -324,22 +329,45 @@ def _apply_profile_rule_policy(report: ScanReport, config: GuardConfig) -> None:
     )
     disabled = frozenset(config.disabled_rules)
     levels = dict(config.profile_rule_levels)
-    report.findings = [
-        mapped
-        for item in report.findings
-        if (mapped := _apply_rule_level(item, config, matcher, disabled, levels))
-        is not None
-    ]
+
+    def mapped_findings(items: Iterable[Finding], collection: str) -> Iterable[Finding]:
+        """Map approved findings and keep pre-Profile evidence outside their identity.
+
+        Args:
+            items: Findings from the current collection.
+            collection: Report collection in which the mapped item will appear.
+
+        Yields:
+            Findings that survive the existing Profile policy.
+        """
+        for item in items:
+            mapped, exclusion = _apply_rule_level(
+                item, config, matcher, disabled, levels
+            )
+            if exclusion is not None:
+                report.policy_exclusions.append(
+                    {
+                        **finding_reference(item, collection),
+                        "reason": exclusion,
+                        "profile_source": report.profile_source,
+                        "original_severity": item.severity,
+                    }
+                )
+            if mapped is not None:
+                if item.code in levels:
+                    key = (collection, mapped.fingerprint, mapped.line, mapped.column)
+                    report.policy_severities[key] = item.severity
+                yield mapped
+
+    report.findings = list(mapped_findings(report.findings, "findings"))
     if report.interface_diff is not None:
-        contract_findings = tuple(
-            mapped
-            for item in report.interface_diff.contract_findings
-            if (mapped := _apply_rule_level(item, config, matcher, disabled, levels))
-            is not None
-        )
         report.interface_diff = replace(
             report.interface_diff,
-            contract_findings=contract_findings,
+            contract_findings=tuple(
+                mapped_findings(
+                    report.interface_diff.contract_findings, "contract_findings"
+                )
+            ),
         )
     report.findings.sort(
         key=lambda item: (
@@ -1604,6 +1632,23 @@ def _scan_target_impl(
     report.scope_notes = tuple(
         dict.fromkeys((*report.scope_notes, *test_report.scope_notes))
     )
+    report.policy_exclusions.extend(
+        {**row, "collection": "test_findings"}
+        for row in test_report.policy_exclusions
+        if row["collection"] == "findings"
+    )
+    report.policy_severities.update(
+        {
+            ("test_findings", fingerprint, line, column): severity
+            for (
+                collection,
+                fingerprint,
+                line,
+                column,
+            ), severity in test_report.policy_severities.items()
+            if collection == "findings"
+        }
+    )
     report.test_entrypoints = test_report.test_entrypoints
     report.test_findings, report.test_files_scanned, report.test_definitions = (
         list(test_report.findings),
@@ -1674,43 +1719,6 @@ def _review_required_notice(
             f"- [PROTOCOL][{finding.code}] {finding.path}:{finding.symbol}（{finding.message}）"
         )
     return "\n".join(lines) + "\n"
-
-
-def _final_gate_status(
-    final_check: bool,
-    report_contract_findings: list[Finding],
-    tool_status: str,
-    semantic_status: str,
-) -> str:
-    """合并报告、静态事实与模型结论，返回最终三态门禁。"""
-    if (
-        report_contract_findings
-        or not final_check
-        or "REJECT"
-        in {
-            tool_status,
-            semantic_status,
-        }
-    ):
-        return "REJECT"
-    if "REVIEW_REQUIRED" in {tool_status, semantic_status}:
-        return "REVIEW_REQUIRED"
-    return "ACCEPT"
-
-
-def _final_exit_code(
-    final_status: str,
-    report_contract_findings: list[Finding],
-    code_exit: int,
-) -> int:
-    """把最终三态和报告契约结果映射为稳定退出码。"""
-    if report_contract_findings:
-        return REPORT_GATE_EXIT_CODE
-    if final_status == "REJECT":
-        return 1
-    if final_status == "REVIEW_REQUIRED":
-        return REVIEW_REQUIRED_EXIT_CODE
-    return code_exit
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1800,14 +1808,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         if tool_status == "REVIEW_REQUIRED":
             sys.stdout.write(_review_required_notice(report, effective_interface_diff))
-        final_status = _final_gate_status(
+        final_status = final_gate_status(
             final_check=args.final_check,
             report_contract_findings=report_contract_findings,
             tool_status=tool_status,
             semantic_status=semantic_status,
         )
         sys.stdout.write(f"最终门禁：{final_status}\n")
-        return _final_exit_code(
+        return final_exit_code(
             final_status,
             report_contract_findings=report_contract_findings,
             code_exit=code_exit,

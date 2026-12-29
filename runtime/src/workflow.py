@@ -22,18 +22,23 @@ from .api_catalog import (
 )
 from .compact_report import (
     REPORT_FILENAME,
+    ReportValidation,
     render_compact_report,
     reuse_semantic_review,
     semantic_items,
     validate_compact_report,
 )
-from .gate_status import code_status
-from .report_schema import BASELINE_GATE_EXEMPT_CODES
+from .gate_explanation import gate_summary, static_explanation
+from .gate_status import (
+    REPORT_GATE_EXIT_CODE,
+    code_status,
+    final_exit_code,
+    final_gate_status,
+)
+from .native_audit import AnalysisIncomplete
+from .report_schema import BASELINE_GATE_EXEMPT_CODES, escape
 from .review_deferral import load_review_deferral
 from .scan_snapshot import scan_target_cached
-
-REPORT_GATE_EXIT_CODE = 3
-REVIEW_REQUIRED_EXIT_CODE = 5
 
 
 def _write_cli_line(message: str, error: bool = False) -> None:
@@ -128,6 +133,9 @@ def build_parser() -> argparse.ArgumentParser:
     verify = subparsers.add_parser("verify", help="最终只读重扫并验证报告。")
     _common_target_options(verify)
     verify.add_argument("--details", action="store_true")
+    verify.add_argument(
+        "--json-output", default=None, help="保存本次 Verify 的独立裁决 JSON。"
+    )
     verify.add_argument(
         "--review-deferral",
         type=Path,
@@ -437,53 +445,174 @@ def _audit_batch_parallelism(target_count: int) -> tuple[int, int]:
     return cpu_capacity, max(1, min(target_count, cpu_capacity))
 
 
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    """Create the parent directory and persist the machine-readable result.
+
+    Args:
+        path: Output file chosen for this execution.
+        payload: Result collected by Audit, Verify or the batch owner.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def _gate_result(
+    report: legacy_cli.ScanReport,
+    validation: ReportValidation,
+    phase: str,
+    exit_code: int,
+    final: str | None = None,
+    gate_reason: str | None = None,
+) -> dict[str, object]:
+    """Combine the observed scan with the actual report and gate stage.
+
+    Args:
+        report: Scan produced by the current Audit or Verify.
+        validation: Report validator's independent result.
+        phase: Audit or Verify.
+        exit_code: Existing exit mapping selected by the workflow.
+        final: Result only when Verify reached the final gate.
+        gate_reason: Actual reason for the outer gate disposition.
+
+    Returns:
+        One assessment for Markdown/console summarization and JSON export.
+    """
+    static = static_explanation(
+        report,
+        additions_reviewed=final is not None and validation.semantic_status == "PASS",
+    )
+    if validation.issues:
+        review = "PENDING" if validation.review_pending else "INVALID"
+    else:
+        review = validation.semantic_status
+    report_status = (
+        "VALID"
+        if not validation.issues
+        else "PENDING_COMPLETION"
+        if validation.review_pending
+        else "INVALID"
+    )
+    return {
+        **static,
+        "phase": phase,
+        "execution": "SUCCEEDED",
+        "report_status": report_status,
+        "review": review,
+        "report_issues": list(validation.issues),
+        "review_groups": [
+            {"stage": stage, "issues": list(validation.issues[start:end])}
+            for start, (stage, end) in zip(
+                (0, *(offset for _, offset in validation.sections)),
+                validation.sections,
+            )
+            if end > start
+        ],
+        "final": final,
+        "gate_reason": gate_reason,
+        "exit_code": exit_code,
+    }
+
+
+def _execution_failure(phase: str, error: Exception) -> dict[str, object]:
+    """Keep execution/parameter failures independent of the quality verdict.
+
+    Args:
+        phase: CLI stage whose result is unavailable.
+        error: Original input, process or provider diagnostic.
+
+    Returns:
+        Failure explanation with no scan, coverage or final gate claim.
+    """
+    if isinstance(error, AnalysisIncomplete):
+        execution = "INCOMPLETE"
+    elif isinstance(error, ValueError):
+        execution = "INVALID_INPUT"
+    else:
+        execution = "FAILED"
+    return {
+        "phase": phase,
+        "execution": execution,
+        "diagnostic": str(error),
+        "static": None,
+        "coverage": None,
+        "report_status": "NOT_EVALUATED",
+        "review": "NOT_EVALUATED",
+        "final": None,
+        "exit_code": 2,
+    }
+
+
 def _scan_audit_batch_target(
     item: tuple[str, argparse.Namespace],
 ) -> tuple[dict[str, object], str]:
-    """Run one target in its existing isolated Scan Worker and render its summary."""
+    """Scan an independent target and keep its actual status on worker failure."""
     case_id, target_options = item
-    target, report, _interface_diff, revision = _scan_for_workflow(target_options)
-    compact = render_compact_report(
-        report,
-        revision=revision,
-        existing=None,
-        debt_mode=target_options.debt_mode,
-        audit_mode=target_options.mode,
-    )
-    validation = validate_compact_report(
-        compact,
-        report,
-        revision=revision,
-        debt_mode=target_options.debt_mode,
-        audit_mode=target_options.mode,
-    )
-    status = "READY_FOR_VERIFY" if not validation.issues else "UNVERIFIED"
-    scan = report.to_dict()
-    result = {
-        "id": case_id,
-        "target": {
+    scan = None
+    try:
+        target, report, _interface_diff, revision = _scan_for_workflow(target_options)
+        compact = render_compact_report(
+            report,
+            revision=revision,
+            existing=None,
+            debt_mode=target_options.debt_mode,
+            audit_mode=target_options.mode,
+        )
+        validation = validate_compact_report(
+            compact,
+            report,
+            revision=revision,
+            debt_mode=target_options.debt_mode,
+            audit_mode=target_options.mode,
+        )
+        exit_code = REPORT_GATE_EXIT_CODE if validation.issues else 0
+        decision = _gate_result(report, validation, "audit", exit_code)
+        status = "READY_FOR_VERIFY" if not validation.issues else "UNVERIFIED"
+        scan = report.to_dict()
+        target_info = {
             "root": str(target.root),
             "git_repository": report.git_repository,
             "comparison_target": report.comparison_target,
             "comparison_mode": report.comparison_mode,
-        },
+        }
+        counts = decision["severity_totals"]
+        file_count = report.files_scanned
+    except (OSError, RuntimeError, ValueError) as error:
+        decision = _execution_failure("audit", error)
+        status = decision["execution"]
+        target_info = {"root": target_options.path}
+        counts = dict.fromkeys(("critical", "error", "warning", "info"), "—")
+        file_count = "—"
+        _write_cli_line(f"{case_id}: {error}", error=True)
+    result = {
+        "id": case_id,
+        "target": target_info,
         "audit": {
             "mode": target_options.mode,
             "debt_mode": target_options.debt_mode,
             "status": status,
-            "report_issues": list(validation.issues),
+            "report_issues": decision.get("report_issues", []),
         },
+        "assessment": decision,
         "scan": scan,
     }
-    summary = scan["summary"]
-    report_line = "| `{}` | {} | {} | {} | {} | {} | {} |".format(
-        case_id,
-        status,
-        report.files_scanned,
-        summary["critical"],
-        summary["error"],
-        summary["warning"],
-        summary["info"],
+    coverage = decision["coverage"]
+    report_line = (
+        "| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            escape(case_id),
+            status,
+            decision["static"] or "—",
+            coverage["status"] if coverage is not None else "—",
+            decision["review"],
+            decision["final"] or "—",
+            decision["exit_code"],
+            file_count,
+            counts["critical"],
+            counts["error"],
+            counts["warning"],
+            counts["info"],
+        )
     )
     return result, report_line
 
@@ -572,6 +701,10 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
             raise ValueError(f"targets[{index - 1}].mode 非法。")
         target_items.append((case_id, _resolve_audit_mode(target_options)))
 
+    json_path = Path(options.json_output).expanduser().resolve()
+    markdown_path = Path(options.report_output).expanduser().resolve()
+    if json_path == markdown_path:
+        raise ValueError("--json-output 与 --report-output 必须指向不同文件。")
     cpu_capacity, worker_count = _audit_batch_parallelism(len(target_items))
     _write_cli_line(
         f"batch audit parallelism cpu={cpu_capacity} workers={worker_count} targets={len(target_items)}"
@@ -589,16 +722,21 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
         f"- Parallel workers: **{worker_count}** (CPU bounded)",
         "- Isolation: each target is resolved and scanned in an independent worker process",
         "",
-        "| Case | Status | Files | Critical | Error | Warning | Info |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Case | Audit | Static | Coverage | Review | Final | Exit | Files | Critical | Error | Warning | Info |",
+        "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|",
         *(item[1] for item in completed),
     ]
     unverified = sum(
         result["audit"]["status"] != "READY_FOR_VERIFY" for result in results
     )
     totals = {"critical": 0, "error": 0, "warning": 0, "info": 0}
+    execution_errors = 0
     for result in results:
-        for severity, count in result["scan"]["summary"].items():
+        scan = result["scan"]
+        if scan is None:
+            execution_errors += 1
+            continue
+        for severity, count in result["assessment"]["severity_totals"].items():
             totals[severity] += count
 
     machine_report = {
@@ -607,24 +745,20 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
             "targets": len(results),
             "ready_for_verify": len(results) - unverified,
             "unverified": unverified,
+            "execution_errors": execution_errors,
             "findings": totals,
             "parallelism": {"strategy": "available-cpu-cores", "workers": worker_count},
         },
         "results": results,
     }
-    json_path = Path(options.json_output).expanduser().resolve()
-    markdown_path = Path(options.report_output).expanduser().resolve()
-    json_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
-    json_path.write_text(
-        json.dumps(machine_report, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    _write_json(json_path, machine_report)
     report_lines.extend(
         [
             "",
             f"- Ready for verify: **{len(results) - unverified}**",
             f"- Unverified: **{unverified}**",
+            f"- Execution errors: **{execution_errors}**",
             "",
         ]
     )
@@ -632,6 +766,8 @@ def _run_audit_batch(options: argparse.Namespace) -> int:
     _write_cli_line(f"batch audit targets={len(results)} unverified={unverified}")
     _write_cli_line(str(json_path))
     _write_cli_line(str(markdown_path))
+    if execution_errors:
+        return 2
     return REPORT_GATE_EXIT_CODE if unverified else 0
 
 
@@ -691,6 +827,13 @@ def _run_audit(options: argparse.Namespace) -> int:
     options = _resolve_audit_mode(options)
     target, report, _interface_diff, revision = _scan_for_workflow(options)
     report_path = _resolve_report(target.root, options.report_output)
+    json_path = (
+        _resolve_report(target.root, options.json_output)
+        if options.json_output is not None
+        else None
+    )
+    if json_path == report_path.resolve():
+        raise ValueError("--json-output 与 --report-output 必须指向不同文件。")
     existing = (
         report_path.read_text(encoding="utf-8") if report_path.is_file() else None
     )
@@ -712,8 +855,9 @@ def _run_audit(options: argparse.Namespace) -> int:
         debt_mode=options.debt_mode,
         audit_mode=options.mode,
     )
-    if options.json_output is not None:
-        json_path = _resolve_report(target.root, options.json_output)
+    exit_code = REPORT_GATE_EXIT_CODE if validation.issues else 0
+    decision = _gate_result(report, validation, "audit", exit_code)
+    if json_path is not None:
         machine_report = {
             "schema": "repository-quality-guard/scan-report-v1",
             "target": {
@@ -728,18 +872,12 @@ def _run_audit(options: argparse.Namespace) -> int:
                 "status": "READY_FOR_VERIFY" if not validation.issues else "UNVERIFIED",
                 "report_issues": list(validation.issues),
             },
+            "assessment": decision,
             "scan": report.to_dict(),
         }
-        json_path.parent.mkdir(parents=True, exist_ok=True)
-        json_path.write_text(
-            json.dumps(machine_report, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        _write_json(json_path, machine_report)
         _write_cli_line(str(json_path))
-    counts = dict.fromkeys(("critical", "error", "warning", "info"), 0)
-    for finding in report.findings:
-        if not finding.code.startswith("QG98"):
-            counts[finding.severity] += 1
+    counts = decision["severity_totals"]
     sem = semantic_items(report)
     delta_sem = (
         sum(item.delta for item in sem) if report.baseline is not None else "N/A"
@@ -749,7 +887,7 @@ def _run_audit(options: argparse.Namespace) -> int:
         "audit GENERATED "
         f"profile={report.project_name or 'generic'} "
         f"profile_source={report.profile_source or 'unknown'} "
-        f"static={code_status(report)} "
+        f"{gate_summary(decision)} "
         f"C/E/W/I={counts['critical']}/{counts['error']}/{counts['warning']}/{counts['info']} "
         f"semantic_delta={delta_sem} touched_historical={touched_historical} "
         f"audit_mode={options.mode} debt_mode={options.debt_mode} report_issues={len(validation.issues)}"
@@ -769,15 +907,25 @@ def _run_audit(options: argparse.Namespace) -> int:
     return 0
 
 
-def _run_verify(options: argparse.Namespace) -> int:
-    """只读重扫源码并验证最新报告、语义账本与 Reduction Pass。"""
-    options = _resolve_audit_mode(options)
-    target, report, _interface_diff, revision = _scan_for_workflow(options, reuse=False)
-    report_path = _resolve_report(target.root, options.report_output)
-    if not report_path.is_file():
-        _write_cli_line(f"verify REJECT：缺少报告 {report_path}", error=True)
-        return 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
-    text = report_path.read_text(encoding="utf-8")
+def _verify_review(
+    options: argparse.Namespace,
+    target: legacy_cli.AuditTarget,
+    report: legacy_cli.ScanReport,
+    revision: str,
+    text: str,
+) -> tuple[ReportValidation, frozenset[str]]:
+    """Validate the original read-only report contract and any scoped deferral.
+
+    Args:
+        options: Effective Verify mode and optional external approval.
+        target: Repository selected by the current scan.
+        report: Independently rescanned machine facts.
+        revision: Current comparison revision.
+        text: Unmodified Audit document read from disk.
+
+    Returns:
+        Current validation and the authorized deferred item IDs.
+    """
     deferred = frozenset()
     if options.review_deferral is not None:
         if (
@@ -796,42 +944,118 @@ def _run_verify(options: argparse.Namespace) -> int:
         audit_mode=options.mode,
         deferred_semantics=deferred,
     )
-    _write_cli_line(_scope_summary(report, validation))
-    if validation.issues:
-        _write_cli_line("verify REJECT：报告契约未通过", error=True)
-        _issue_summary(validation, options.details)
-        return 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
-    static_status = code_status(
+    return validation, deferred
+
+
+def _verify_verdict(
+    report: legacy_cli.ScanReport,
+    validation: ReportValidation,
+    mode: str,
+    deferred_count: int,
+) -> tuple[str, str, str]:
+    """Map the existing final gate to its user-facing explanation.
+
+    Args:
+        report: Independently rescanned repository.
+        validation: Successfully validated report.
+        mode: Effective Verify audit mode.
+        deferred_count: Count of the approved one-run semantic deferrals.
+
+    Returns:
+        Final gate status, stable reason and console explanation.
+    """
+    static = code_status(
         report, additions_reviewed=validation.semantic_status == "PASS"
     )
-    if options.mode == "cleanup" and (
+    cleanup_rejected = mode == "cleanup" and (
         any(
-            f.severity in {"critical", "error", "warning"}
-            and not f.code.startswith(("QG98", "QG99"))
-            and f.code not in BASELINE_GATE_EXEMPT_CODES
-            for f in report.findings
+            item.severity in {"critical", "error", "warning"}
+            and not item.code.startswith(("QG98", "QG99"))
+            and item.code not in BASELINE_GATE_EXEMPT_CODES
+            for item in report.findings
         )
-        or static_status == "REVIEW_REQUIRED"
-    ):
-        _write_cli_line("verify REJECT：cleanup 未清零普通 C/E/W 或接口审查未闭环。")
-        return 1
-    if static_status == "REJECT" or validation.semantic_status == "REJECT":
-        _write_cli_line(
-            f"verify REJECT static={static_status} semantic={validation.semantic_status}"
+        or static == "REVIEW_REQUIRED"
+    )
+    final = final_gate_status(
+        not cleanup_rejected, [], static, validation.semantic_status
+    )
+    if cleanup_rejected:
+        return (
+            final,
+            "CLEANUP_PENDING",
+            "verify REJECT：cleanup 未清零普通 C/E/W 或接口审查未闭环。",
         )
-        return 1
+    if final == "REJECT":
+        return (
+            final,
+            "QUALITY_OR_REVIEW_REJECTED",
+            f"verify REJECT static={static} semantic={validation.semantic_status}",
+        )
     if validation.semantic_status == "REVIEW_REQUIRED":
-        _write_cli_line(
-            f"verify REVIEW_REQUIRED：本次人工延期 {len(deferred)} 个低置信度语义项。"
+        return (
+            final,
+            "REVIEW_DEFERRED",
+            f"verify REVIEW_REQUIRED：本次人工延期 {deferred_count} 个低置信度语义项。",
         )
-        return REVIEW_REQUIRED_EXIT_CODE
-    if static_status == "REVIEW_REQUIRED":
-        _write_cli_line(
-            "verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。"
+    if static == "REVIEW_REQUIRED":
+        return (
+            final,
+            "HUMAN_APPROVAL_REQUIRED",
+            "verify REVIEW_REQUIRED：存量兼容性、协议或 Profile 审批约束仍待确认。",
         )
-        return REVIEW_REQUIRED_EXIT_CODE
-    _write_cli_line("verify ACCEPT")
-    return 0
+    return final, "CHECKS_PASSED", "verify ACCEPT"
+
+
+def _run_verify(options: argparse.Namespace) -> int:
+    """Rescan, validate the report and expose the actual read-only Verify result."""
+    options = _resolve_audit_mode(options)
+    target, report, _interface_diff, revision = _scan_for_workflow(options, reuse=False)
+    report_path = _resolve_report(target.root, options.report_output)
+    json_path = (
+        _resolve_report(target.root, options.json_output)
+        if options.json_output is not None
+        else None
+    )
+    if json_path == report_path.resolve():
+        raise ValueError("--json-output 与 --report-output 必须指向不同文件。")
+    final = None
+    gate_reason = None
+    contract_exit = 1 if options.mode == "cleanup" else REPORT_GATE_EXIT_CODE
+    if not report_path.is_file():
+        message = f"缺少报告 {report_path}"
+        validation = ReportValidation((message,), "NOT_EVALUATED", review_pending=True)
+        _write_cli_line(f"verify REJECT：{message}", error=True)
+        exit_code = contract_exit
+        gate_reason = "MISSING_REPORT"
+    else:
+        validation, deferred = _verify_review(
+            options, target, report, revision, report_path.read_text(encoding="utf-8")
+        )
+        _write_cli_line(_scope_summary(report, validation))
+        if validation.issues:
+            _write_cli_line("verify REJECT：报告契约未通过", error=True)
+            _issue_summary(validation, options.details)
+            exit_code = contract_exit
+            gate_reason = "REPORT_CONTRACT"
+        else:
+            final, gate_reason, message = _verify_verdict(
+                report, validation, options.mode, len(deferred)
+            )
+            _write_cli_line(message)
+            exit_code = final_exit_code(final, [], 0)
+    decision = _gate_result(report, validation, "verify", exit_code, final, gate_reason)
+    if json_path is not None:
+        _write_json(
+            json_path,
+            {
+                "schema": "repository-quality-guard/verify-result-v1",
+                "target": str(target.root),
+                "assessment": decision,
+            },
+        )
+        _write_cli_line(str(json_path))
+    _write_cli_line(f"verify assessment {gate_summary(decision)}")
+    return exit_code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -878,6 +1102,9 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(f"未知命令: {options.command}")
     except (OSError, RuntimeError, ValueError) as error:
         _write_cli_line(f"quality-guard 执行失败: {error}", error=True)
+        if options.command in {"audit", "verify"}:
+            decision = _execution_failure(options.command, error)
+            _write_cli_line(gate_summary(decision), error=True)
         return 2
 
 

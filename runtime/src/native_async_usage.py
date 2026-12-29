@@ -15,7 +15,12 @@ from pathlib import Path
 from .analysis_snapshot import RepositoryAnalysisSnapshot
 from .config import get_graph_cli_executable
 from .evidence_lookup import GraphQueryResult, graph_session, query_graph
-from .native_audit import CURRENT_IMAGE, auxiliary_image, native_query_root
+from .native_audit import (
+    CURRENT_IMAGE,
+    AnalysisIncomplete,
+    auxiliary_image,
+    native_query_root,
+)
 from .topology_facts import (
     AsyncResultUseFact,
     AsyncUsageOpenBoundary,
@@ -359,6 +364,13 @@ def _task_scheduling(
 
 def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) -> dict:
     """保留原生未证明域，拒绝中断、协议缺失或不是本次源码的投影。"""
+    termination = result.provider_run.get("termination")
+    if (
+        isinstance(termination, dict)
+        and termination.get("status") in {"budget_exhausted", "cancelled"}
+        and not result.coverage.get("provider_panics")
+    ):
+        raise AnalysisIncomplete(f"原生异步交付查询未完成：{path}: {termination}")
     native = result.coverage.get("native_semantics")
     if not isinstance(native, dict):
         raise RuntimeError(f"原生异步交付投影缺失：{path}")
@@ -383,7 +395,7 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
         inventory = procedure.get("deferred_task_activations")
         if isinstance(inventory, dict):
             if "QueryStopped" in (inventory.get("open_reasons") or ()):
-                raise RuntimeError(f"原生 Task 查询预算或取消中断：{path}")
+                raise AnalysisIncomplete(f"原生 Task 查询预算或取消中断：{path}")
             queries.append(inventory)
         for call in procedure.get("calls", []):
             dispatch = call.get("dispatch") if isinstance(call, dict) else None
@@ -406,6 +418,7 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
                 "failed",
                 "site_budget_exceeded",
                 "cancelled",
+                "query_stopped",
                 "exceeded_budget",
                 "budget_exhausted",
             }
@@ -424,7 +437,13 @@ def _checked_async_projection(result: GraphQueryResult, path: str, digest: str) 
             if failed is not None
             else "query stopped, provider failed, or source snapshot mismatched"
         )
-        raise RuntimeError(f"原生异步交付查询未完成：{path}: {detail}")
+        interrupted = (
+            native.get("query_stopped") is True
+            or failed is not None
+            and failed.get("outcome") not in {"error", "failed"}
+        )
+        error_type = AnalysisIncomplete if interrupted else RuntimeError
+        raise error_type(f"原生异步交付查询未完成：{path}: {detail}")
     if native.get("source_sha256") != digest:
         raise RuntimeError(f"原生异步交付源码身份不一致：{path}")
     return native
@@ -744,6 +763,8 @@ def deferred_async_usage_facts(
             file_facts, coverage = results[path]
             facts.extend(file_facts)
             queries.append(coverage)
+    except AnalysisIncomplete as error:
+        raise AnalysisIncomplete(f"无法取得原生异步交付证据：{error}") from error
     except (OSError, RuntimeError) as error:
         # Session/预算失败既不能制造豁免，也不能静默变成“没有独立调度”。
         raise RuntimeError(f"无法取得原生异步交付证据：{error}") from error

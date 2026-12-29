@@ -30,6 +30,7 @@ from .config import (
 from .evidence_lookup import graph_session, native_model_catalog_present, query_graph
 from .git_utils import run_readonly_git_bytes
 from .model import ScanReport
+from .native_audit import AnalysisIncomplete
 from .process_lifecycle import process_alive, process_identity, terminate_process_tree
 from .release_identity_rules import git_release_tags, release_identity_policy_codes
 from .scan_result_cache import read_scan_result, scan_cache_slot, write_scan_result
@@ -475,7 +476,7 @@ def _wait_for_worker(
             )
         if now - started >= timeout:
             status = _worker_status(status_path)
-            raise RuntimeError(
+            raise AnalysisIncomplete(
                 f"扫描超时 {timeout:g}s，phase={status['phase']}；"
                 "审计未完成，不得当作通过。"
             )
@@ -536,7 +537,12 @@ def _run_worker_in_dir(
                 or not output.is_file()
             ):
                 tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-                raise RuntimeError(
+                error_type = (
+                    AnalysisIncomplete
+                    if status.get("error_type") == AnalysisIncomplete.__name__
+                    else RuntimeError
+                )
+                raise error_type(
                     f"完整扫描 worker 失败，退出码 {process.returncode}，"
                     f"phase={status['phase']}，"
                     f"error={status['message']}。\n{tail}"
@@ -549,7 +555,7 @@ def _run_worker_in_dir(
             )
             sys.stderr.flush()
         except KeyboardInterrupt as error:
-            raise RuntimeError("审计被中断；扫描子进程树已清理。") from error
+            raise AnalysisIncomplete("审计被中断；扫描子进程树已清理。") from error
         finally:
             if previous_handler is not None:
                 signal.signal(signal.SIGTERM, previous_handler)

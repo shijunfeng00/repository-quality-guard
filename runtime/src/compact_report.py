@@ -11,6 +11,11 @@ from dataclasses import dataclass
 
 from .behavior_families import family_rows
 from .commit_policy import validate_commit_command
+from .gate_explanation import (
+    disposition_markdown,
+    production_severities,
+    static_explanation,
+)
 from .gate_status import (
     INTERFACE_APPROVAL_CAPABILITY,
     code_status,
@@ -193,6 +198,7 @@ class ReportValidation:
     semantic_status: str
     sections: tuple[tuple[str, int], ...] = ()
     changed_count: int | None = None
+    review_pending: bool = False
 
     @property
     def passed(self) -> bool:
@@ -203,15 +209,6 @@ class ReportValidation:
 def _auto(name: str, lines: Iterable[str]) -> list[str]:
     """包装不可由模型修改的自动事实块。"""
     return [f"<!-- RQG:AUTO:BEGIN {name} -->", *lines, f"<!-- RQG:AUTO:END {name} -->"]
-
-
-def _counts(report: ScanReport) -> dict[str, int]:
-    """统计生产 findings 四档严重级别。"""
-    result = dict.fromkeys(("critical", "error", "warning", "info"), 0)
-    for finding in report.findings:
-        if not finding.code.startswith("QG98"):
-            result[finding.severity] += 1
-    return result
 
 
 def _semantic_items(report: ScanReport, facts: ReportFacts) -> tuple[SemanticItem, ...]:
@@ -404,7 +401,7 @@ def _append_metadata_and_changes(
     facts: ReportFacts,
 ) -> None:
     """追加审计元数据与机器变更事实。"""
-    counts = _counts(report)
+    counts = production_severities(report)
     lines.extend(
         [
             "## 1. 审计元数据",
@@ -464,6 +461,10 @@ def _append_metadata_and_changes(
                         else []
                     ),
                 ],
+            ),
+            "",
+            *_auto(
+                "gate_explanation", disposition_markdown(static_explanation(report))
             ),
             "",
             "### 审计输入与文件职责",
@@ -760,7 +761,7 @@ def _append_static_and_additions(
     lines: list[str], report: ScanReport, existing: str | None, facts: ReportFacts
 ) -> None:
     """追加静态门禁与新增接口必要性审判。"""
-    counts = _counts(report)
+    counts = production_severities(report)
     baseline_summary = report.baseline.summary if report.baseline is not None else None
     static_rows = ["| Severity | Baseline | Current | Delta |", "|---|---:|---:|---:|"]
     for severity in ("critical", "error", "warning", "info"):
@@ -1232,7 +1233,7 @@ def _append_reduction_and_final(
     items: tuple[SemanticItem, ...],
 ) -> None:
     """追加 Reduction Pass 与只读最终门禁说明。"""
-    counts = _counts(report)
+    counts = production_severities(report)
     delta_count = sum(item.delta for item in items)
     reduction = [
         f"- 当前 Warning：{counts['warning']}",
@@ -1593,10 +1594,6 @@ def _header_and_auto_issues(
     }
     if len(current_matches) != len(current_auto) or current_auto != regenerated_auto:
         issues.append("机器自动事实区块被修改或已过期，必须重新 audit。")
-    manual = _manual_values(text)
-    for key in ("行为需求", "可验证场景", "设计边界与唯一所有者", "本轮非目标"):
-        if _has_placeholder(manual[key]):
-            issues.append(f"审计元数据人工字段未完成：{key}")
     return issues
 
 
@@ -1854,6 +1851,12 @@ def validate_compact_report(
     if deferred_semantics and audit_mode != "ignore-diff":
         issues.append("延期确认仅用于全量 ignore-diff Verify。")
         deferred_semantics = frozenset()
+    report_identity_valid = not issues
+    manual = _manual_values(text)
+    metadata_keys = ("行为需求", "可验证场景", "设计边界与唯一所有者", "本轮非目标")
+    for key in metadata_keys:
+        if _has_placeholder(manual[key]):
+            issues.append(f"审计元数据人工字段未完成：{key}")
     sections = [("报告", len(issues))]
     digest = _report_digest(report, facts, items)
     issues.extend(_addition_issues(text, facts, digest))
@@ -1893,4 +1896,18 @@ def validate_compact_report(
         if report.baseline is not None
         else None
     )
-    return ReportValidation(tuple(issues), status, tuple(sections), changed)
+    adds = _existing_add_rows(text)
+    semantic = _existing_sem_rows(text)
+    pending = report_identity_valid and bool(
+        any(_has_placeholder(value) for value in manual.values())
+        or any(
+            item.item_id not in adds or adds[item.item_id][-1] == "PENDING"
+            for item in facts.additions
+        )
+        or any(
+            item.due
+            and (item.item_id not in semantic or semantic[item.item_id][0] == "PENDING")
+            for item in items
+        )
+    )
+    return ReportValidation(tuple(issues), status, tuple(sections), changed, pending)

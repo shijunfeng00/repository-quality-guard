@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import faulthandler
@@ -215,4 +216,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A single-use worker retains the snapshot and its AST indexes until exit.
+    # Batch cyclic scans of those live nodes, without disabling collection or
+    # changing the embedding CLI's collector. Keep explicit larger thresholds.
+    young, middle, old = gc.get_threshold()
+    if young:
+        gc.set_threshold(max(young, 16384), max(middle, 32), old)
     os._exit(main())

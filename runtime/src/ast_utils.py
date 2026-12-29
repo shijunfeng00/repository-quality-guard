@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+from collections import deque
 from collections.abc import Iterable
 from functools import cache
 
@@ -95,11 +96,15 @@ def parent_nodes(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     Returns:
         子节点到父节点的映射。
     """
-    return {
-        child: parent
-        for parent in ast.walk(tree)
-        for child in ast.iter_child_nodes(parent)
-    }
+    # Preserve ast.walk order, including the last parent of shared operators.
+    parents = {}
+    pending = deque([tree])
+    while pending:
+        parent = pending.popleft()
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+            pending.append(child)
+    return parents
 
 
 def enclosing_class_name(

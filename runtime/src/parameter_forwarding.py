@@ -19,6 +19,7 @@ from .topology_facts import ParameterForwardingFact, RepositoryTopology, UsageKi
 def _functions(snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopology):
     """Index actual top-level undecorated functions by authored symbol identity."""
     definitions = {}
+    by_path = {}
     for symbol in topology.symbols:
         if (
             symbol.language != "python"
@@ -31,24 +32,17 @@ def _functions(snapshot: RepositoryAnalysisSnapshot, topology: RepositoryTopolog
         unit = snapshot.units.get(path)
         if unit is None or unit.tree is None:
             continue
-        matches = [
-            n
-            for n in unit.tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.lineno == symbol.line
-            and n.name == symbol.name
-            and not n.decorator_list
-        ]
-        if (
-            len(matches) == 1
-            and sum(
-                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and n.name == symbol.name
-                for n in unit.tree.body
-            )
-            == 1
-        ):
-            definitions[symbol.symbol_id] = (symbol, matches[0])
+        if path not in by_path:
+            declarations = {}
+            for node in unit.tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    declarations[node.name] = (
+                        node if node.name not in declarations else None
+                    )
+            by_path[path] = declarations
+        node = by_path[path].get(symbol.name)
+        if node is not None and node.lineno == symbol.line and not node.decorator_list:
+            definitions[symbol.symbol_id] = (symbol, node)
     return definitions
 
 
@@ -252,6 +246,26 @@ def parameter_forwarding_facts(
     results = set()
     for caller_id, edges in by_source.items():
         caller, body = definitions[caller_id]
+        calls = _calls(body)
+        if not calls:
+            continue
+        # Only this call can have no earlier call in the lexical body. The
+        # legacy edge proves a line, so multiple call nodes on it stay open.
+        call = min(calls, key=lambda node: (node.lineno, node.col_offset))
+        first_edges = [edge for edge in edges if edge.line == call.lineno]
+        if (
+            not first_edges
+            or sum(node.lineno == call.lineno for node in calls) != 1
+            or not call.args
+            or call.keywords
+            or any(isinstance(arg, ast.Starred) for arg in call.args)
+        ):
+            continue
+        if any(
+            isinstance(stmt, (ast.AugAssign, ast.Delete)) and stmt.lineno < call.lineno
+            for stmt in ast.walk(body)
+        ):
+            continue
         unit = snapshot.units[caller.path.as_posix()]
         assigned = _assignments(body)
         formals = (*body.args.posonlyargs, *body.args.args)
@@ -276,37 +290,15 @@ def parameter_forwarding_facts(
                 and name not in original
             ):
                 original[name] = original[rows[0].value.id]
-        calls = _calls(body)
-        for edge in edges:
+        formal_names = {arg.arg for arg in formals}
+        for edge in first_edges:
             callee, target = definitions[edge.target_id]
-            matches = [c for c in calls if c.lineno == edge.line]
-            if len(matches) != 1:
-                continue  # no column certified by legacy graph
-            call = matches[0]
-            if call.keywords or any(isinstance(a, ast.Starred) for a in call.args):
-                continue
             if not _authored_target(
-                call, unit.tree, caller, callee, assigned, {a.arg for a in formals}
+                call, unit.tree, caller, callee, assigned, formal_names
             ):
                 continue
             positional = (*target.args.posonlyargs, *target.args.args)
             if len(call.args) > len(positional):
-                continue
-            # Calls/receiver-affecting mutations before the call can change the
-            # content. They MUST NOT become a 'validated schema' proof.
-            earlier = [
-                c
-                for c in calls
-                if (c.lineno, c.col_offset) < (call.lineno, call.col_offset)
-                and c is not call
-            ]
-            if earlier:
-                continue
-            if any(
-                isinstance(stmt, (ast.AugAssign, ast.Delete))
-                and stmt.lineno < call.lineno
-                for stmt in ast.walk(body)
-            ):
                 continue
             for index, arg in enumerate(call.args):
                 if not isinstance(arg, ast.Name) or arg.id not in original:

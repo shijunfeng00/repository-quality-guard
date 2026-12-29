@@ -1164,12 +1164,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut writer = stdout.lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let parsed = serde_json::from_str::<Value>(&line);
+    let mut respond = |parsed: serde_json::Result<Value>| -> Result<bool, Box<dyn Error>> {
         let request_id = parsed
             .as_ref()
             .ok()
@@ -1333,7 +1328,20 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             Ok(document)
         })();
         SESSION_VERIFIED_SNAPSHOT.with(|slot| *slot.borrow_mut() = None);
-        if result.is_err() || !provider_panic_diagnostics().is_empty() {
+        let healthy = result.is_ok() && provider_panic_diagnostics().is_empty();
+        // A successful JSONL envelope can still contain failed selectors.
+        // Preserve their original replies, but never extend a query across them.
+        let reusable = healthy && result.as_ref().is_ok_and(|doc| {
+            doc["schema"] == "rqg.graph.calls_batch.v1"
+                && doc["items"].as_array().is_some_and(|rows| rows.iter().all(|row| {
+                    row.get("error").is_none()
+                        && matches!(
+                            row["result"]["provider_run"]["termination"]["status"].as_str(),
+                            Some("complete" | "partial")
+                        )
+                }))
+        });
+        if !healthy {
             interactive_reads::clear_replay();
             if let Some(memo) = &frozen_calls { memo.clear(); }
             #[cfg(feature = "flow")]
@@ -1380,6 +1388,43 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             }
             // SAFETY: glibc's thread-safe trim takes a byte count, no pointers.
             unsafe { malloc_trim(0); }
+        }
+        Ok(reusable)
+    };
+
+    // A query owns request-local state. Keep it only across consecutive
+    // replay batches on exactly this workspace. Check completion before
+    // reading ahead: an idle JSONL peer must not pin a failed request.
+    let mut requests = stdin.lock().lines().filter_map(|line| match line {
+        Ok(line) if line.trim().is_empty() => None,
+        other => Some(other.map(|line| serde_json::from_str::<Value>(&line))),
+    }).peekable();
+    let replay = |row: &serde_json::Result<Value>| row.as_ref().is_ok_and(|request| {
+        request["argv"][0] == "calls-batch"
+            && plain_source_session(&repository).unwrap_or(false)
+            && request["rqg_partition_reads"]["items"].as_array()
+                .is_some_and(|items| items.iter().any(|item| !item.is_null()))
+    });
+    while let Some(line) = requests.next() {
+        let mut request = line?;
+        let workspace = (frozen_calls.is_some() && frontier_enabled() && replay(&request))
+            .then(|| SESSION_WORKSPACE.with(|slot| {
+                slot.borrow().as_ref().filter(|(_, python, _, packs, _, _)| !python && packs.is_none())
+                    .map(|(_, _, _, _, workspace, _)| Arc::clone(workspace))
+            })).flatten();
+        let Some(workspace) = workspace else {
+            respond(request)?;
+            continue;
+        };
+        let query = brokk_bifrost_analysis::analyzer::AnalyzerQueryScope::new(workspace.analyzer());
+        while respond(request)?
+            && query.read_completion().is_ok()
+            && query.store_error().is_none()
+            && SESSION_WORKSPACE.with(|slot| slot.borrow().as_ref()
+                .is_some_and(|entry| Arc::ptr_eq(&entry.4, &workspace)))
+            && requests.peek().is_some_and(|row| row.as_ref().is_ok_and(replay))
+        {
+            request = requests.next().expect("peeked replay request")?;
         }
     }
     SESSION_WORKSPACE.with(|slot| { slot.borrow_mut().take(); });

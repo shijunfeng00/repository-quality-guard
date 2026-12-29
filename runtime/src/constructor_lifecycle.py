@@ -148,16 +148,13 @@ def constructor_lifecycle(
     declarations: dict[str, tuple[str, ast.ClassDef]] = {}
     source_hashes: dict[str, str] = {}
     compiled_scopes: dict[str, symtable.SymbolTable | None] = {}
+    super_calls: dict[ast.FunctionDef, tuple[int, ...]] = {}
     by_line = {(s.path.as_posix(), s.line): s for s in classes.values()}
     for path in snapshot.paths:
         unit = snapshot.units[path]
         if unit.tree is None:
             continue
         source_hashes[path] = hashlib.sha256(unit.source.encode()).hexdigest()
-        try:
-            compiled_scopes[path] = symtable.symtable(unit.source, path, "exec")
-        except SyntaxError:
-            compiled_scopes[path] = None
         for node in unit.tree.body:
             if isinstance(node, ast.ClassDef):
                 symbol = by_line.get((path, node.lineno))
@@ -277,12 +274,30 @@ def constructor_lifecycle(
                         continue
                     if isinstance(method, ast.AsyncFunctionDef):
                         continue
-                    method_path = declarations[owner][0]
-                    scope = compiled_scopes[method_path]
-                    if scope is None or not _bound_builtin_super(scope, decl, method):
-                        continue
-                    for line in _immediate_calls(method):
-                        calls.append((f"{owner}.__init__", line))
+                    if method not in super_calls:
+                        lines = ()
+                        if any(
+                            isinstance(part, ast.Name) and part.id == "super"
+                            for part in ast.walk(method)
+                        ):
+                            method_path = declarations[owner][0]
+                            if method_path not in compiled_scopes:
+                                unit = snapshot.units[method_path]
+                                try:
+                                    compiled_scopes[method_path] = symtable.symtable(
+                                        unit.source, method_path, "exec"
+                                    )
+                                except SyntaxError:
+                                    compiled_scopes[method_path] = None
+                            scope = compiled_scopes[method_path]
+                            if scope is not None and _bound_builtin_super(
+                                scope, decl, method
+                            ):
+                                lines = _immediate_calls(method)
+                        super_calls[method] = lines
+                    calls.extend(
+                        (f"{owner}.__init__", line) for line in super_calls[method]
+                    )
         # Resolve authored post-construction method entries using the exact
         # source-derived C3 symbol order. Attribute *names* are Python's
         # lookup keys, not indicators of purity, mutation or business purpose.

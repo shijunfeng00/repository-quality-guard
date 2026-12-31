@@ -18,6 +18,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -725,6 +726,13 @@ def _run_worker_in_dir(
                 )
             with output.open("rb") as stream:
                 report, revision = pickle.load(stream)
+            with log_path.open(encoding="utf-8", errors="replace") as diagnostics:
+                warnings = (
+                    line for line in diagnostics if line.startswith("[QG] WARNING ")
+                )
+                sys.stderr.writelines(islice(warnings, 8))
+                if next(warnings, None) is not None:
+                    sys.stderr.write("[QG] 另有扫描警告，已限制本轮输出。\n")
             sys.stderr.write(
                 f"[QG] scan worker completed pid={process.pid} elapsed={time.monotonic() - started:.1f}s "
                 f"phases={json.dumps(status['phase_seconds'], ensure_ascii=False)}\n"

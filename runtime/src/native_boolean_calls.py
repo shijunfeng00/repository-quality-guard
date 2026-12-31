@@ -413,7 +413,9 @@ def _source_calls(path, source, material):
             )
         except OSError as error:
             _LOG.warning(
-                "布尔候选缓存写入失败，继续使用当前源码证据 %s: %s", path, error
+                "[QG] WARNING 布尔候选缓存写入失败，继续使用当前源码证据 %r: %r",
+                path,
+                error,
             )
     return calls
 

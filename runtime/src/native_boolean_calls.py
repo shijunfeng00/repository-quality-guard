@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
+import logging
 import shutil
 from typing import Any, NamedTuple
 
@@ -28,6 +29,8 @@ from .local_material import (
 )
 from .model import Finding
 from .native_schema_references import native_query_root
+
+_LOG = logging.getLogger(__name__)
 
 
 def _builtin_bool_boundary(dispatch: dict[str, Any]) -> dict[str, Any] | None:
@@ -408,8 +411,10 @@ def _source_calls(path, source, material):
                 material,
                 tuple((tuple(call), tuple(argument)) for call, argument in calls),
             )
-        except OSError:
-            pass  # A failed optional write must not lose a selected operand.
+        except OSError as error:
+            _LOG.warning(
+                "布尔候选缓存写入失败，继续使用当前源码证据 %s: %s", path, error
+            )
     return calls
 
 

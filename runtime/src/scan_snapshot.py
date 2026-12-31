@@ -23,6 +23,7 @@ from typing import Any
 
 from . import cli
 from .analysis_snapshot import directory_inputs
+from .bootstrap_settings import analysis_provider_overrides, node_parser_environment
 from .config import (
     GuardConfig,
     get_graph_cli_executable,
@@ -239,22 +240,21 @@ def _parser_digest(digest: Any) -> None:
     """
     from tree_sitter_language_pack import cache_dir
 
-    modules = os.environ.get("RQG_NODE_MODULES")
-    if not modules:
-        raise FileNotFoundError("RQG_NODE_MODULES")
+    modules = node_parser_environment()["RQG_NODE_MODULES"]
     for base in (Path(modules), Path(cache_dir())):
         root = base.resolve(strict=True)
         with WorktreeReader(root, shared_reads=True) as reader:
             for path in sorted(root.rglob("*")):
                 if path.is_symlink():
                     raise ValueError("Unverified parser link")
-                if path.is_file():
-                    name = path.relative_to(root).as_posix()
-                    status = reader.inspect(name)
-                    if status is None or not status.regular:
-                        raise FileNotFoundError(path)
-                    value, _ = reader.read(name, status, retain_body=False)
-                    digest.update(os.fsencode(name) + b"\0" + value.encode("ascii"))
+                if not path.is_file():
+                    continue
+                name = path.relative_to(root).as_posix()
+                status = reader.inspect(name)
+                if status is None or not status.regular:
+                    raise FileNotFoundError(path)
+                value, _ = reader.read(name, status, retain_body=False)
+                digest.update(os.fsencode(name) + b"\0" + value.encode("ascii"))
 
 
 def _current_input_digest(root: Path, config: GuardConfig) -> str | None:
@@ -769,6 +769,7 @@ def scan_target_cached(
         return target, report, report.interface_diff, revision, "BYPASS"
 
     # 原生不可用时保留源码规则及 UNKNOWN 覆盖，但缺少模型身份不能复用完整快照。
+    compiler_entry, node_options = analysis_provider_overrides()
     current = (
         reuse
         and args.mode == "ignore-diff"
@@ -777,8 +778,8 @@ def scan_target_cached(
         and not target.focus_files
         and not target.focus_roots
         and not args.profile
-        and not os.environ.get("NODE_OPTIONS")
-        and not os.environ.get("RQG_PYRIGHT_ENTRY")
+        and not node_options
+        and not compiler_entry
     )
     if (
         not target.git_enabled

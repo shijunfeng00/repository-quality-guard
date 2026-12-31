@@ -55,7 +55,7 @@ def run_workflow(
         )
         return 2
     os.environ["REPO_QUALITY_GUARD_HOME"] = str(ROOT)
-    seal = "72328650e3074d7953c6bed367bcf7fb43dc86588803533ed8550bc9b480230e"
+    seal = "c9607c1ccb80e91652c2fe60eeeebce543d54394aec78aabd39077af7e012dfa"
     os.environ["REPO_QUALITY_GUARD_RELEASE_SEAL"] = seal
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     if argv and argv[0] == "test":

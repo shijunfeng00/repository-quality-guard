@@ -45,6 +45,15 @@ def node_parser_environment() -> dict[str, str]:
     return environment
 
 
+def analysis_provider_overrides() -> tuple[str | None, str | None]:
+    """Read explicit provider overrides at the process configuration boundary.
+
+    Returns:
+        The Python compiler entry and Node runtime options, in that order.
+    """
+    return os.getenv("RQG_PYRIGHT_ENTRY"), os.getenv("NODE_OPTIONS")
+
+
 def load_bootstrap_settings(
     force_offline: bool = False, force_system_install: bool = False
 ) -> BootstrapSettings:

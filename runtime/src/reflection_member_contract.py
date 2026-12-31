@@ -140,15 +140,9 @@ def reflection_member_contracts(
 ) -> tuple[ContractFact, ...]:
     """使用同一接收者求值结果记录声明成员及实际构造传参候选；外部入口仍开放。"""
 
-    @cache
-    def members(identity):
-        """Read constructor fields only for classes a candidate probe may inspect."""
-        return _direct_constructor_fields(classes[identity])
-
-    @cache
-    def slots(identity):
-        """Read slot contracts only for resolved receivers of actual probes."""
-        return _closed_slots(classes[identity])
+    # Keep the memo lifetime local to this scan and key it by the resolved class.
+    constructor_fields = cache(_direct_constructor_fields)
+    closed_slots = cache(_closed_slots)
 
     parents_by_path = {}
     results = []
@@ -193,12 +187,13 @@ def reflection_member_contracts(
             }
             # 接收者字段若处于构造器，必须在本次探测之前已经完成直接赋值。
             active_fields = known
-            if function.name == "__init__":
+            if function.name == "__init__" and known:
+                established_fields = constructor_fields(classes[class_id])
                 active_fields = {
                     name: typ
                     for name, typ in known.items()
-                    if name in members(class_id)
-                    and members(class_id)[name][0] < call.lineno
+                    if name in established_fields
+                    and established_fields[name][0] < call.lineno
                 }
             resolved = receiver_class(
                 graph, owner, expression, available, active_fields, receiver
@@ -213,7 +208,7 @@ def reflection_member_contracts(
                 and expression.value.id == receiver
                 and declared.get(expression.attr) != resolved
             ):
-                origin = members(class_id).get(expression.attr)
+                origin = constructor_fields(classes[class_id]).get(expression.attr)
                 if origin is not None:
                     origin_parameter = origin[1]
                     observed_injection = (
@@ -238,7 +233,8 @@ def reflection_member_contracts(
                     continue
             if resolved not in classes:
                 continue
-            field = members(resolved).get(selector)
+            resolved_class = classes[resolved]
+            field = constructor_fields(resolved_class).get(selector)
             method_id = graph.resolve_authored_method(resolved, selector)
             if (
                 field is not None
@@ -248,7 +244,7 @@ def reflection_member_contracts(
                 and field[0] >= call.lineno
             ):
                 field = None
-            slot_contract = slots(resolved)
+            slot_contract = closed_slots(resolved_class)
             undeclared_slot = (
                 operation == "setattr"
                 and not observed_injection

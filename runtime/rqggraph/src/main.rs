@@ -736,6 +736,7 @@ fn declarations_document(
     repository: PathBuf,
     selected_file: Option<PathBuf>,
     python_only: bool,
+    trace_root: Option<&std::path::Path>,
 ) -> Result<Value, Box<dyn Error>> {
     let profile = env::var_os("RQG_GRAPH_PROFILE").is_some();
     let mut stage_start = std::time::Instant::now();
@@ -748,13 +749,28 @@ fn declarations_document(
         }
         stage_start = std::time::Instant::now();
     };
-    let project = FilesystemProject::new(repository)?;
+    // Only the immutable trace workspace shares a native listing. Admission
+    // and the final source check always use fresh FilesystemProject instances.
+    let project = if trace_root.is_some() {
+        use brokk_bifrost_core::analyzer::project::WorkspaceFileListingCache;
+        let root = repository.canonicalize()?;
+        let listing = Arc::new(WorkspaceFileListingCache::new(root.clone()));
+        FilesystemProject::with_cached_listing(root, listing)?
+    } else {
+        FilesystemProject::new(repository)?
+    };
     let source_snapshot = source_snapshot_for_query(&project)?;
     phase("source_snapshot");
     let store = crate::query_store(project.root());
     let (files, omissions) = project.all_files_with_omissions()?;
     // 文件选择只收窄声明与语义投影；跨文件身份及 Session 仍使用完整快照。
     // 无文件选择时维持工作区声明索引，不额外派生各文件的 FlowState。
+    let workspace_files = &files;
+    // StaticDomain needs every Python function to check negative as well
+    // as positive dependencies. Preserve its original full declaration set.
+    let trace_root = trace_root.filter(|_| files.iter().any(|file|
+        file.language() != brokk_bifrost_core::analyzer::Language::Python
+    ));
     let files = files.iter().filter(|file| {
         selected_file.as_ref().is_none_or(|path| file.rel_path() == path.as_path())
     }).collect::<Vec<_>>();
@@ -765,6 +781,7 @@ fn declarations_document(
     }).flatten();
     let partition = if env::var("RQG_CATALOG_SYNTAX").as_deref() == Ok("1")
         && selected_file.is_none()
+        && trace_root.is_none()
         && !python_only
         && source_snapshot.coverage.listing_complete
         && plain_source_session(project.root())?
@@ -783,12 +800,23 @@ fn declarations_document(
     phase("workspace_build_or_open");
     let analyzer = workspace.analyzer();
     let adapter = FactsAdapter::new(analyzer);
+    // An interactive location only needs the declaration rows of its file.
+    // Still compute workspace admission and parse status for *every* file,
+    // sharing exactly the same native coverage with subsequent call batches.
+    let inventory = if trace_root.is_some() {
+        Some(interactive_reads::session_workspace_coverage(
+            &workspace, &adapter, &source_snapshot, workspace_files, !omissions.is_empty(),
+        )?)
+    } else {
+        None
+    };
     let mut file_declaration_counts = BTreeMap::<String, usize>::new();
     let local_files = local.keys().cloned().collect::<std::collections::BTreeSet<_>>();
     let mut declaration_rows = Vec::new();
     let mut reused = 0;
     let mut computed = 0;
     let mut analyzed = files.iter().copied()
+        .filter(|file| trace_root.is_none_or(|path| file.rel_path() == path))
         .filter(|file| local_files.contains(file.rel_path()) || analyzer.is_analyzed(file)).collect::<Vec<_>>();
     analyzed.sort_by(|left, right| left.rel_path().cmp(right.rel_path()));
     phase("declaration_collect");
@@ -850,10 +878,17 @@ fn declarations_document(
     let mut analyzed_files = 0usize;
     let file_rows = files
         .iter()
-        .map(|file| {
+        .enumerate()
+        .map(|(index, file)| {
             let path = file.rel_path().to_string_lossy().into_owned();
             let language = file.language().config_label();
-            let status = if local_files.contains(file.rel_path()) {
+            let status = if let Some(inventory) = &inventory {
+                let status = inventory.rows[index].1;
+                unsupported_files += usize::from(status == "unsupported");
+                analyzed_files += usize::from(status != "unsupported");
+                partial_files += usize::from(status == "partial");
+                status
+            } else if local_files.contains(file.rel_path()) {
                 analyzed_files += 1;
                 "complete"
             } else if !analyzer.is_analyzed(file) {
@@ -872,7 +907,8 @@ fn declarations_document(
                 "path": path,
                 "language": language,
                 "status": status,
-                "declarations": file_declaration_counts.get(&path).copied().unwrap_or(0),
+                "declarations": trace_root.is_none_or(|root| file.rel_path() == root)
+                    .then(|| file_declaration_counts.get(&path).copied().unwrap_or(0)),
             })
         })
         .collect::<Vec<_>>();
@@ -990,6 +1026,12 @@ fn declarations_document(
         "source_snapshot": source_snapshot_record,
         "provider_run": provider_run,
     });
+    if let Some(path) = trace_root {
+        // The provider evaluates the full workspace. Only its serialized
+        // declaration rows are a projection, not a global declaration count.
+        document["workspace"]["declaration_filter"] = json!(path);
+        document["workspace"]["projected_declarations"] = document["workspace"]["declarations"].take();
+    }
     if let Some(native_semantics) = native_semantics {
         document["workspace"]["coverage_scope"] = json!("selected_file");
         document["native_semantics"] = native_semantics;
@@ -1043,6 +1085,7 @@ fn document_for(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
             arguments.repository,
             arguments.file,
             arguments.python_only,
+            None,
         )?,
         Command::References => references_cli::document(references_cli::Arguments {
             repository: arguments.repository,
@@ -1198,13 +1241,26 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             // without projecting every declaration a second time.
             let confirm = argv.len() == 1 && argv[0] == "verify-snapshot";
             let snapshot_key = argv.len() == 1 && argv[0] == "snapshot-key";
+            let trace_root = (argv.len() == 2 && argv[0] == "trace-roots")
+                .then(|| PathBuf::from(&argv[1]));
             let batch = if argv.first().is_some_and(|arg| arg == "calls-batch") {
                 if argv.len() != 3 {
                     return Err("calls-batch requires direction and JSON selectors".into());
                 }
-                let direction = calls_cli::Direction::parse(argv[1].to_str().ok_or("invalid direction")?)?;
-                let items = serde_json::from_str(argv[2].to_str().ok_or("invalid targets")?)?;
-                Some((direction, items))
+                let direction = argv[1].to_str().ok_or("invalid direction")?;
+                let items = argv[2].to_str().ok_or("invalid targets")?;
+                if direction == "planned" {
+                    let schedule: Vec<(String, calls_cli::Selector)> = serde_json::from_str(items)?;
+                    if schedule.is_empty() || schedule.len() > 128 {
+                        return Err("invalid Graph schedule size".into());
+                    }
+                    let (directions, selectors): (Vec<_>, Vec<_>) = schedule.into_iter()
+                        .map(|(name, item)| calls_cli::Direction::parse(&name).map(|dir| (dir, item)))
+                        .collect::<Result<Vec<_>, _>>()?.into_iter().unzip();
+                    Some((directions[0], selectors, Some(directions)))
+                } else {
+                    Some((calls_cli::Direction::parse(direction)?, serde_json::from_str(items)?, None))
+                }
             } else {
                 None
             };
@@ -1213,7 +1269,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                 if argv.len() != 2 { return Err("flow-state-batch requires JSON paths".into()); }
                 Some(serde_json::from_str::<Vec<PathBuf>>(argv[1].to_str().ok_or("invalid paths")?)?)
             } else { None };
-            if confirm || snapshot_key || batch.is_some() || flow_batch.is_some() {
+            if confirm || snapshot_key || trace_root.is_some() || batch.is_some() || flow_batch.is_some() {
                 argv.truncate(1);
                 argv[0] = OsString::from("declarations");
             }
@@ -1247,6 +1303,8 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                     "configuration": format!("{:#?}", AnalyzerConfig::default()),
                     "reusable":plain_source_session(&repository)?,
                     "interactive_reads":true,
+                    "trace_roots":true,
+                    "trace_plan":frontier_enabled(),
                     "partition_reads":frontier_enabled(),
                 }));
             }
@@ -1258,9 +1316,12 @@ fn run_session() -> Result<(), Box<dyn Error>> {
                 .flatten();
             let partitioned = partitions.is_some();
             let run = || -> Result<Value, Box<dyn Error>> {
-              let doc = if let Some((direction, items)) = batch {
+              let doc = if let Some(path) = trace_root {
                 clear_provider_panic_diagnostics();
-                calls_cli::batch(repository.clone(), direction, items, partitions)?
+                declarations_document(repository.clone(), None, false, Some(&path))?
+            } else if let Some((direction, items, directions)) = batch {
+                clear_provider_panic_diagnostics();
+                calls_cli::batch(repository.clone(), direction, items, partitions, directions)?
             } else if let Some(paths) = flow_batch {
                 clear_provider_panic_diagnostics();
                 #[cfg(feature = "flow")]
@@ -1310,7 +1371,9 @@ fn run_session() -> Result<(), Box<dyn Error>> {
             };
             SESSION_IMAGE.with(|slot| slot.borrow().as_ref().map(SessionImage::verify).transpose())?;
             // 只读元数据不发布模型，不改变该会话的已激活身份。
-            if metadata_only {
+            // A deferred plan has no provider evidence. The ordinary batch
+            // establishes its own model context and query scope.
+            if metadata_only || document["deferred"] == true {
                 return Ok(document);
             }
             let models = document["provider_run"]["semantic_model_sha256"].as_str().map(str::to_owned);
@@ -1333,6 +1396,7 @@ fn run_session() -> Result<(), Box<dyn Error>> {
         // Preserve their original replies, but never extend a query across them.
         let reusable = healthy && result.as_ref().is_ok_and(|doc| {
             doc["schema"] == "rqg.graph.calls_batch.v1"
+                && doc["deferred"] != true
                 && doc["items"].as_array().is_some_and(|rows| rows.iter().all(|row| {
                     row.get("error").is_none()
                         && matches!(

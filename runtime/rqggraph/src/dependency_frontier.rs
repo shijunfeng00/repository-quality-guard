@@ -133,6 +133,7 @@ pub(super) fn map(
                     if index >= length {
                         return rows;
                     }
+                    let start = Instant::now();
                     let answer = catch_unwind(AssertUnwindSafe(|| {
                         enter_cache(cache.clone(), || memo.enter(|| {
                             // Verification must run outside a read ledger. Dirty
@@ -140,6 +141,9 @@ pub(super) fn map(
                             if replay_only { work(index) } else { capture_query_reads(analyzer, || work(index)).0 }
                         }))
                     }));
+                    if std::env::var_os("RQG_GRAPH_PROFILE").is_some() {
+                        eprintln!("[RQG-PROFILE] task={index} offset={} duration={}", start.duration_since(started).as_millis(), start.elapsed().as_millis());
+                    }
                     rows.push((index, answer));
                 }
             };

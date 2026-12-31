@@ -966,15 +966,18 @@ def _read_graph_document(
             if (
                 state.get("partition_reads") is True
                 and operation == "calls-batch"
-                and arguments[1] in {"incoming", "outgoing"}
+                and arguments[1] in {"incoming", "outgoing", "planned"}
             ):
+                selectors = json.loads(arguments[2])
+                if arguments[1] != "planned":
+                    selectors = [(arguments[1], item) for item in selectors]
                 partition_keys = [
                     [
-                        f"native-{arguments[1]}-partition-v1",
+                        f"native-{direction}-partition-v1",
                         item["file"],
                         item["target_id"],
                     ]
-                    for item in json.loads(arguments[2])
+                    for direction, item in selectors
                 ]
                 command["rqg_partition_reads"] = {
                     "scope": trace_cache.facts.identity,
@@ -1036,7 +1039,9 @@ def _read_graph_document(
         if operation == "snapshot-key":
             state["interactive_reads"] = document.get("interactive_reads") is True
             state["partition_reads"] = document.get("partition_reads") is True
-        if partition_keys is not None:
+            state["trace_roots"] = document.get("trace_roots") is True
+            state["trace_plan"] = document.get("trace_plan") is True
+        if partition_keys is not None and arguments[1] != "planned":
             for key, row in zip(partition_keys, document["items"], strict=True):
                 result = row.get("result")
                 if not isinstance(result, dict):
@@ -2266,10 +2271,11 @@ def _trace_session(root, *, variable=False):
         cache.commit()
 
 
-def _trace_declarations(root):
+def _trace_declarations(root, location=None):
     """获取当前快照的声明集，缓存未命中时查询原生进程。
 
     Args:
+        location: 按文件定位调用图入口时需要投影的相对路径。
         root: 查询根目录。
 
     Returns:
@@ -2278,13 +2284,23 @@ def _trace_declarations(root):
     cache = _TRACE_CACHE.get()
     if cache is None:
         return query_graph(root, "declarations")
-    doc = cache.load("declarations")
+    session = _ACTIVE_GRAPH_SESSION.get()
+    filtered = location and session and session[-1].get("trace_roots")
+    key = ["trace-roots", location] if filtered else "declarations"
+    doc = cache.load(key)
     if doc is None:
-        doc = _read_graph_document(root, "declarations", ["declarations"], None)
+        doc = _read_graph_document(
+            root, "declarations", key if filtered else [key], None
+        )
         result = _decode_graph(doc, "declarations")
-        _stage_trace(cache, "declarations", doc, result)
+        _stage_trace(cache, key, doc, result)
     else:
         result = _decode_graph(doc, "declarations")
+    if filtered and result.coverage["workspace"].get("declaration_filter") not in (
+        None,
+        location,
+    ):
+        raise RuntimeError("Graph 声明投影范围不符")
     cache.declarations = doc
     return result
 
@@ -2316,7 +2332,69 @@ def _stage_trace(cache, selector, doc, result, *, reusable_edge=True):
             cache.stage_edge(*selector, doc)
 
 
-def _call_frontier(root, nodes, direction, snapshot):
+def _prefetch_trace_hint(root, target, parsed, snapshot):
+    """按历史访问顺序提交当前快照的任务，仅由实际遍历决定使用哪些结果。
+
+    Args:
+        root: 当前仓库根目录。
+        target: 由当前快照解析的入口声明。
+        parsed: 查询方向及预算。
+        snapshot: 原生源码快照标识。
+
+    Returns:
+        按方向和声明定位的当前结果。无法预取时返回空字典。
+    """
+    cache = _TRACE_CACHE.get()
+    session = _ACTIVE_GRAPH_SESSION.get()
+    if cache is None or session is None or not session[-1].get("trace_plan"):
+        return {}
+    start = {"file": target["source_path"], "target_id": target["declaration_id"]}
+    schedule = []
+    for side, direction in (("callers", "incoming"), ("callees", "outgoing")):
+        if parsed.direction not in ("both", side):
+            continue
+        hints = cache.traversal_hint(
+            start, direction, parsed.depth, parsed.max_edges, snapshot
+        )
+        schedule.extend((direction, item) for item in hints)
+    if not 2 <= len(schedule) <= 128:
+        return {}
+    try:
+        reply = _read_graph_document(
+            root, "calls-batch", ["calls-batch", "planned", json.dumps(schedule)], None
+        )
+    except GraphSessionUnusableError:
+        raise
+    except RuntimeError as error:
+        # A historical target may no longer be reachable. A successful
+        # fallback must independently recheck the current snapshot and graph.
+        if "provider panic in trace schedule" not in str(error):
+            raise
+        sys.stderr.write(f"[QG evidence] 放弃历史调度，重新查询调用关系。{error}\n")
+        return {}
+    if (
+        reply.get("schema") != "rqg.graph.calls_batch.v1"
+        or reply.get("sha256") != snapshot
+    ):
+        raise RuntimeError("Graph 调用计划快照或协议不符")
+    if reply.get("deferred"):
+        return {}
+    documents = {}
+    for index, ((direction, selector), row) in enumerate(
+        zip(schedule, reply["items"], strict=True)
+    ):
+        if row["index"] != index or any(row.get(k) != v for k, v in selector.items()):
+            raise RuntimeError("Graph 调用计划目标不符")
+        if "error" not in row:
+            item = row["result"]
+            item.pop("rqg_interactive_read_receipt", None)
+            documents.setdefault(direction, {})[
+                (selector["file"], selector["target_id"])
+            ] = item
+    return documents
+
+
+def _call_frontier(root, nodes, direction, snapshot, prefetched=None):
     """Batch only misses and restore original BFS order before consuming the budget."""
     if _ACTIVE_GRAPH_SESSION.get() is None:
         return (
@@ -2333,7 +2411,31 @@ def _call_frontier(root, nodes, direction, snapshot):
     selectors = [
         {"file": n["source_path"], "target_id": n["declaration_id"]} for n in nodes
     ]
-    documents = [cache.edge(direction, s) if cache else None for s in selectors]
+    # A prefetched prefix can exhaust the budget before the next miss.
+    # Submit the tail only when the original BFS actually requests it.
+    if prefetched:
+        split = next(
+            (
+                i
+                for i, item in enumerate(selectors)
+                if (item["file"], item["target_id"]) not in prefetched
+            ),
+            len(nodes),
+        )
+        if 0 < split < len(nodes):
+            return itertools.chain.from_iterable(
+                _call_frontier(root, group, direction, snapshot, prefetched)
+                for group in (nodes[:split], nodes[split:])
+            )
+    documents = []
+    prefetched_slots = []
+    for i, selector in enumerate(selectors):
+        key = (selector["file"], selector["target_id"])
+        if prefetched and key in prefetched:
+            documents.append(prefetched.pop(key))
+            prefetched_slots.append(i)
+        else:
+            documents.append(cache.edge(direction, selector) if cache else None)
     slots = [i for i, d in enumerate(documents) if d is None]
     if slots:
         missing = [selectors[i] for i in slots]
@@ -2368,7 +2470,7 @@ def _call_frontier(root, nodes, direction, snapshot):
         ):
             raise RuntimeError("Graph 调用项与声明不匹配")
         results.append(result)
-    for slot in slots:
+    for slot in slots + prefetched_slots:
         if not isinstance(results[slot], RuntimeError):
             _stage_trace(
                 cache, [direction, selectors[slot]], documents[slot], results[slot]
@@ -2383,6 +2485,8 @@ def native_call_edges(
     depth: int,
     budget: int,
     snapshot_sha256: str,
+    *,
+    prefetched=None,
 ) -> tuple[
     list[dict[str, object]],
     list[dict[str, object]],
@@ -2398,6 +2502,7 @@ def native_call_edges(
         depth: 最多遍历的层数。
         budget: 可展示的边数上限。
         snapshot_sha256: 本轮快照摘要。
+        prefetched: 按方向与声明定位的当前快照预取结果。
 
     Returns:
         调用边、诊断、原生运行凭证和截断标志。
@@ -2413,6 +2518,10 @@ def native_call_edges(
     truncated = False
     native_direction = "incoming" if direction == "callers" else "outgoing"
 
+    cache = _TRACE_CACHE.get()
+    hint_target = {"file": target["source_path"], "target_id": target["declaration_id"]}
+    plan = None if prefetched is None else prefetched.get(native_direction)
+    visited_selectors = []
     frontier_end = 0
     while cursor < len(pending) and len(selected) < budget:
         current, chain, level = pending[cursor]
@@ -2426,7 +2535,11 @@ def native_call_edges(
                 [item[0] for item in pending[cursor - 1 : frontier_end]],
                 native_direction,
                 snapshot_sha256,
+                plan,
             )
+        visited_selectors.append(
+            {"file": current["source_path"], "target_id": current["declaration_id"]}
+        )
         result = next(frontier)
         if isinstance(result, RuntimeError):
             raise result
@@ -2537,6 +2650,15 @@ def native_call_edges(
                 }
             )
     truncated = truncated or cursor < len(pending)
+    if cache is not None and prefetched is not None:
+        cache.stage_traversal_hint(
+            hint_target,
+            native_direction,
+            depth,
+            budget,
+            snapshot_sha256,
+            visited_selectors,
+        )
     return selected, diagnostics, provider_runs, truncated
 
 
@@ -2962,6 +3084,7 @@ def _render_native_calls(
     directions = (
         ("callers", "callees") if parsed.direction == "both" else (parsed.direction,)
     )
+    prefetched = _prefetch_trace_hint(repository, target, parsed, snapshot_sha256)
     for direction in directions:
         remaining = parsed.max_edges
         edges, found_diagnostics, found_provider_runs, was_truncated = (
@@ -2972,6 +3095,7 @@ def _render_native_calls(
                 parsed.depth,
                 remaining,
                 snapshot_sha256,
+                prefetched=prefetched,
             )
         )
         diagnostics.extend(found_diagnostics)
@@ -3029,6 +3153,7 @@ def _render_native_calls(
 
 def _native_json_edges(repository, target, parsed, snapshot_sha256):
     """Collect directed call edges and preserve all coverage notes for JSON output."""
+    prefetched = _prefetch_trace_hint(repository, target, parsed, snapshot_sha256)
     edges_by_side = {}
     diagnostics = []
     provider_runs = []
@@ -3043,6 +3168,7 @@ def _native_json_edges(repository, target, parsed, snapshot_sha256):
             parsed.depth,
             parsed.max_edges,
             snapshot_sha256,
+            prefetched=prefetched,
         )
         edges_by_side[side] = edges
         diagnostics.extend(notes)
@@ -3064,7 +3190,10 @@ def _render_native_evidence(
         else graph_session(repository)
     )
     with session:
-        declarations = _trace_declarations(repository)
+        location = (
+            relative_file if trace and not variable and parsed.symbol is None else None
+        )
+        declarations = _trace_declarations(repository, location)
         if declarations.query_failed:
             raise RuntimeError("Graph declarations 查询失败")
         snapshot_sha256 = declarations.snapshot.get("sha256")

@@ -193,6 +193,78 @@ class TraceSessionCache(TraceCache):
         self.declarations = None
         self.validated_domain = None
 
+    def traversal_hint(self, target, direction, depth, budget, snapshot):
+        """读取当前目标曾经访问的有界声明清单，用于安排重新查询的顺序。
+
+        Args:
+            target: 当前入口的文件和声明标识。
+            direction: 原生调用方向。
+            depth: 请求深度。
+            budget: 请求边数上限。
+            snapshot: 当前快照摘要。
+
+        Returns:
+            跨快照的调度提示，无法复用时返回空列表。
+        """
+        doc = self.declarations
+        if not doc or doc.get("status") not in ("complete", "partial"):
+            return []
+        if doc.get("provider_panics") != [] or doc.get("omissions") != []:
+            return []
+        source = doc.get("source_snapshot", {})
+        if source.get("sha256") != snapshot or not source.get("coverage", {}).get(
+            "listing_complete"
+        ):
+            return []
+        if self.directory is None or self.path([direction, target]).is_file():
+            return []
+        if self.domain is not None:
+            return []
+        key = ["traversal-hint-v1", target, direction, depth, budget]
+        hint = self.facts.load(key)
+        if (
+            not isinstance(hint, dict)
+            or not isinstance(hint.get("snapshot"), str)
+            or hint["snapshot"] == snapshot
+            or not isinstance(hint.get("selectors"), list)
+            or not 1 <= len(hint["selectors"]) <= 128
+        ):
+            return []
+        selectors = hint["selectors"]
+        if any(
+            not isinstance(s, dict)
+            or set(s) != {"file", "target_id"}
+            or not isinstance(s["file"], str)
+            or not isinstance(s["target_id"], str)
+            for s in selectors
+        ):
+            return []
+        if len({(s["file"], s["target_id"]) for s in selectors}) != len(selectors):
+            return []
+        return selectors if selectors[0] == target else []
+
+    def stage_traversal_hint(
+        self, target, direction, depth, budget, snapshot, selectors
+    ):
+        """暂存已访问目标，在会话完成快照复核后发布。
+
+        Args:
+            target: 当前入口的文件和声明标识。
+            direction: 原生调用方向。
+            depth: 请求深度。
+            budget: 请求边数上限。
+            snapshot: 当前快照摘要。
+            selectors: 实际遍历到的目标。
+
+        Returns:
+            无返回值。
+        """
+        if 1 <= len(selectors) <= 128 and self.directory is not None:
+            self.facts.stage(
+                ["traversal-hint-v1", target, direction, depth, budget],
+                {"snapshot": snapshot, "selectors": selectors},
+            )
+
     @cached_property
     def domain(self):
         """Construct the index only on a frontier miss, never on an unchanged hot trace.
@@ -204,6 +276,7 @@ class TraceSessionCache(TraceCache):
         if (
             not doc
             or doc["status"] != "complete"
+            or doc.get("workspace", {}).get("declaration_filter")
             or doc["provider_panics"]
             or doc["omissions"]
         ):

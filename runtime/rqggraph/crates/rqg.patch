@@ -28214,10 +28214,76 @@ index 0000000..d015274
 +    }
 +}
 diff --git a/bifrost-analysis/src/analyzer/read_verification.rs b/bifrost-analysis/src/analyzer/read_verification.rs
-index e648f17596f1ddd773dc81cfafafbf0cfc849474..64831b1115fe597f9ccc80d00163b4c825729ad9 100644
+index e648f17596f1ddd773dc81cfafafbf0cfc849474..1a820922c50a4acf1ce22d1eb1ef303177670c50 100644
 --- a/bifrost-analysis/src/analyzer/read_verification.rs
 +++ b/bifrost-analysis/src/analyzer/read_verification.rs
-@@ -1626,6 +1626,25 @@ pub fn replay_lookup(
+@@ -1197,6 +1197,65 @@ impl LookupMemo {
+         Self::default()
+     }
+
++    /// Prepare independent call-site questions from a single authenticated read set.
++    /// Each site keeps its own budget and typed outcome. The ordinary verifier still
++    /// compares every digest and replays any question without an admitted answer.
++    pub fn prepare_procedure_reads(
++        &mut self,
++        head: &WorkspaceAnalyzer,
++        keys: &[ReadKey],
++        limits: LookupReplayLimits,
++        cancellation: &CancellationToken,
++    ) -> usize {
++        use crate::analyzer::semantic::SemanticOutcome;
++        use crate::analyzer::semantic::workspace_oracle::one_call_dispatch_answer_digest;
++        let start = Instant::now();
++        let mut pending = Vec::new();
++        let mut seen = HashSet::default();
++        for key in keys {
++            let ReadKey::Lookup { kind: LookupKind::ProcedureDispatch, question, .. } = key else {
++                continue;
++            };
++            if cancellation.is_cancelled() || cancellation.soft_deadline_passed() {
++                return 0;
++            }
++            let id = (LookupKind::ProcedureDispatch, question.clone());
++            if !matches!(question, LookupQuestion::CallSite { .. })
++                || self.answers.contains_key(&id) || !seen.insert(id.clone())
++            {
++                continue;
++            }
++            let Ok(mut budget) = SemanticBudget::new(limits.semantic) else { continue };
++            let mut request = SemanticRequest::new(&mut budget, cancellation);
++            if let Some(call) = dispatch_read_handle(head, question, &mut request)
++                && budget.first_refusal().is_none()
++            {
++                pending.push((id, call, budget));
++            }
++        }
++        let pool = head.semantic_oracle_provider().prepare_workspace_dispatch_pool();
++        pool.expect_calls(pending.iter().map(|(_, call, _)| call));
++        let before = self.answers.len();
++        for (id, call, mut budget) in pending {
++            if cancellation.is_cancelled() || cancellation.soft_deadline_passed() {
++                break;
++            }
++            let mut request = SemanticRequest::new(&mut budget, cancellation);
++            let Ok(answer) = pool.resolve_call(&call, &mut request) else { continue };
++            if budget.first_refusal().is_none()
++                && !cancellation.is_cancelled()
++                && !cancellation.soft_deadline_passed()
++                && !matches!(answer, SemanticOutcome::Cancelled { .. } | SemanticOutcome::ExceededBudget { .. })
++                && answer.available_value().is_some_and(|value| !value.coverage().is_truncated())
++                && head.analyzer().current_query_read_completion().is_ok()
++            {
++                self.answers.insert(id, Some(one_call_dispatch_answer_digest(&call, &answer)));
++            }
++        }
++        self.replay_elapsed += start.elapsed();
++        self.answers.len() - before
++    }
++
+     fn external_selection_answer(
+         &mut self,
+         authorities: &[&dyn brokk_bifrost_core::analyzer::external_selection::ExternalSelectionAuthority],
+@@ -1626,6 +1685,25 @@ pub fn replay_lookup(
                  },
              })
          }
@@ -28243,6 +28309,41 @@ index e648f17596f1ddd773dc81cfafafbf0cfc849474..64831b1115fe597f9ccc80d00163b4c8
          LookupKind::DeclarationFacts => Some(match replayed_declaration(analyzer, question) {
              Some(declaration) => analyzer
                  .workspace_fact_indexes()
+@@ -2089,6 +2167,20 @@ fn replay_procedure_dispatch_with_request(
+     oracle: &WorkspaceSemanticOracle<'_>,
+     request: &mut SemanticRequest<'_>,
+ ) -> Option<StableDigest> {
++    let call = dispatch_read_handle(head, question, request)?;
++    let outcome = oracle.resolve_call(&call, request).ok()?;
++    Some(
++        crate::analyzer::semantic::workspace_oracle::one_call_dispatch_answer_digest(
++            &call, &outcome,
++        ),
++    )
++}
++
++fn dispatch_read_handle(
++    head: &WorkspaceAnalyzer,
++    question: &LookupQuestion,
++    request: &mut SemanticRequest<'_>,
++) -> Option<CallSiteHandle> {
+     let LookupQuestion::CallSite {
+         rel_path,
+         procedure: expected_procedure,
+@@ -2128,12 +2220,7 @@ fn replay_procedure_dispatch_with_request(
+         Ok(Some(call)) => call,
+         Ok(None) | Err(_) => return None,
+     };
+-    let outcome = oracle.resolve_call(&call, request).ok()?;
+-    Some(
+-        crate::analyzer::semantic::workspace_oracle::one_call_dispatch_answer_digest(
+-            &call, &outcome,
+-        ),
+-    )
++    Some(call)
+ }
+
+ fn procedure_dispatch_call_at_relative_site(
 diff --git a/bifrost-analysis/src/analyzer/i_analyzer.rs b/bifrost-analysis/src/analyzer/i_analyzer.rs
 index 3988f5c95243e801ba41288812886b9a25c3d83b..2f6614ad93c488dd3cfc6e5b33ae809078dc96b7 100644
 --- a/bifrost-analysis/src/analyzer/i_analyzer.rs

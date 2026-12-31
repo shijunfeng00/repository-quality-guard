@@ -1416,7 +1416,14 @@ def query_python_flows(
     ):
         # 先由当前原生进程确认 Python 工作区、模型和批处理能力。
         query_graph(root, "imports", file=paths[0], language="python")
-    if len(paths) == 1 or session is None or not session[-1].get(capability):
+    # A one-file tail has the same native run_files contract as the rest of
+    # its batch. Keep it eligible for the verified image cache on the next
+    # scan. Direct requests and providers without batch support stay one-shot.
+    if (
+        session is None
+        or not session[-1].get(capability)
+        or (len(paths) == 1 and (image is None or image.auxiliary))
+    ):
         path = paths[0]
         return {
             path: query_graph(

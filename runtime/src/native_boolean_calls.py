@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
+from concurrent.futures import Future
 from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
+import logging
 import shutil
 from typing import Any, NamedTuple
 
@@ -19,8 +21,16 @@ from .evidence_lookup import (
     query_graph,
     query_python_flows,
 )
+from .local_material import (
+    load_local_material,
+    local_material_path,
+    local_rule_revision,
+    save_local_material,
+)
 from .model import Finding
 from .native_schema_references import native_query_root
+
+_LOG = logging.getLogger(__name__)
 
 
 def _builtin_bool_boundary(dispatch: dict[str, Any]) -> dict[str, Any] | None:
@@ -377,15 +387,37 @@ def _module_calls(module):
     return calls
 
 
-def _source_calls(path, source):
-    """Run lexical selection on captured bytes. Only source spans are consumed later."""
+def _source_calls(path, source, material):
+    """Evaluate source-only candidates and publish their exact lexical spans.
+
+    Args:
+        path: Repository-relative Python source path.
+        source: Complete captured source of the selected unit.
+        material: Private content-addressed destination for these spans.
+
+    Returns:
+        Ordered candidate calls and arguments without native proof or findings.
+    """
     from .facts import ModuleFacts
     from pathlib import Path
 
     tree = ast.parse(source, filename=path, type_comments=True)
-    return _module_calls(
+    calls = _module_calls(
         ModuleFacts(path=Path(path), module="", source=source, tree=tree)
     )
+    if material is not None:
+        try:
+            save_local_material(
+                material,
+                tuple((tuple(call), tuple(argument)) for call, argument in calls),
+            )
+        except OSError as error:
+            _LOG.warning(
+                "[QG] WARNING 布尔候选缓存写入失败，继续使用当前源码证据 %r: %r",
+                path,
+                error,
+            )
+    return calls
 
 
 def submit_boolean_candidates(pool, snapshot, paths):
@@ -403,10 +435,47 @@ def submit_boolean_candidates(pool, snapshot, paths):
         for path in paths
         if path in snapshot.units and snapshot.units[path].tree is not None
     ]
-    return {
-        unit.path: pool.submit(_source_calls, unit.path, unit.source)
-        for unit in sorted(units, key=lambda u: len(u.source), reverse=True)
-    }
+    revision = local_rule_revision(
+        (
+            "native_boolean_calls",
+            "ast_utils",
+            "facts",
+            "lexical_scope_facts",
+            "policy_common",
+            "state_boundary_rules",
+        )
+    )
+    futures = {}
+    for unit in sorted(units, key=lambda u: len(u.source), reverse=True):
+        try:
+            material = local_material_path(
+                "local-boolean-candidates-v1",
+                (revision, unit.path, hashlib.sha256(unit.source.encode()).digest()),
+            )
+        except (OSError, RuntimeError):
+            material = None
+        stored = load_local_material(material) if material is not None else None
+        if stored is None or not all(
+            isinstance(pair, tuple)
+            and len(pair) == 2
+            and all(
+                isinstance(span, tuple)
+                and len(span) == 4
+                and all(type(position) is int for position in span)
+                for span in pair
+            )
+            for pair in stored
+        ):
+            futures[unit.path] = pool.submit(
+                _source_calls, unit.path, unit.source, material
+            )
+            continue
+        result = Future()
+        result.set_result(
+            [(_SourceSpan(*call), _SourceSpan(*argument)) for call, argument in stored]
+        )
+        futures[unit.path] = result
+    return futures
 
 
 def _assigned_bool_arguments(snapshot, facts, config, pending):

@@ -27,6 +27,7 @@ from .audit_target import (
     resolve_git_commit,
 )
 from .baseline_parallel import GitBaselineTask
+from .bootstrap_settings import analysis_provider_overrides
 from .native_audit import native_audit
 from .analysis_snapshot import (
     RepositoryAnalysisSnapshot,
@@ -1283,7 +1284,7 @@ def _scan_target_impl(
     current_relation_graph, production_topology, source_findings = (
         production_scanner.schedule_topology(selected_files, prepare_source_facts)
     )
-    compiler_entry = os.environ.get("RQG_PYRIGHT_ENTRY")
+    compiler_entry, _ = analysis_provider_overrides()
     checker = None
     provider_identity: dict[str, str] = {}
     if compiler_entry and not scan_args.staged:

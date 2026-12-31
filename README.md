@@ -72,16 +72,6 @@ python3 scripts/quality_guard.py graph stats --repo /path/to/project
 | `rqg rule QG195` | 查看规则和修复建议。 |
 | `rqg verify --diff-base BASE` | 以相同范围复核源码与报告。 |
 
-## 报警级别与门禁
-
-`critical`、`error`、`warning`、`info` 表示发现的严重程度。Profile 可改变生效级别，报告保留原始级别、策略来源和基线关系。绝对阻断由规则证据或 Profile 的 BLOCKER 策略决定。普通级别不能单独决定最终放行。
-
-Audit 生成静态结论和待审报告，最终状态等待 Verify。Verify 区分 ACCEPT、REVIEW_REQUIRED 和 REJECT，分别返回 0、5 和 1。报告契约错误返回 3，执行或参数错误返回 2。托管推送钩子提示并放行 REVIEW_REQUIRED，其他失败状态会阻断。
-
-JSON 的 `review` 区分 PENDING、INVALID、PASS、REVIEW_REQUIRED 和 REJECT，`report_status` 区分 PENDING_COMPLETION、INVALID 和 VALID。尚未完成最终裁决时 `final` 为 null。
-
-执行状态和分析覆盖单独记录。编译失败、预算中断或未测量的覆盖不能当作零违规。用 `rqg audit --json-output audit.json` 或 `rqg verify --json-output verify.json` 查看裁决原因、Profile 来源、覆盖和审阅状态。两次命令应使用相同的范围和 Profile。扫描失败或中断时，以退出码和终端诊断识别原因。批量 JSON 保留各目标的执行状态。
-
 ## 自定义 QG Profile
 
 复制[示例 Profile](profiles/qg-example-profile/README.md)，在项目自己的 `profile.json` 中调整规则等级、启停、路径策略和提交规范。项目专属检查可以放在受信任的 `extension.py` 中。
@@ -113,9 +103,11 @@ Audit 和 Verify 使用相同的 Profile。完整部署时也可以把该目录�
 
 拿上面的搜索故障来说，你可以从报告里找到漏掉 `chunk_id` 的那次改动，看到 Agent 为什么修查询投影，以及哪条测试证明有效结果不再被丢弃。
 
-## REJECT 会拦住 Git 推送
+## 报警级别与推送门禁
 
-启用托管 `pre-push` 后，本地仍可 `git commit`。执行 `git push` 时，钩子检查已跟踪文件与暂存区是否干净、推送对象是否为当前 HEAD，并按项目策略检查提交作者。随后按推送基线重新执行 Verify，读取项目根目录的 `代码质量审计报告.md`。Agent 说“测试通过”不能代替这次复核。
+Audit 生成发现和待审报告。使用相同范围与 Profile 运行 Verify，托管 `pre-push` 会据此决定是否放行。报警级别（`critical`、`error`、`warning`、`info`）描述单条发现的严重程度，具有绝对阻断证据的规则或 Profile 的 `BLOCKER` 策略会单独触发阻断。
+
+托管钩子还会检查工作区和暂存区的已跟踪文件、推送目标是否为当前 HEAD，以及提交作者是否符合项目策略。
 
 | Verify 结果 | 推送 | 下一步 |
 | --- | --- | --- |
@@ -123,6 +115,8 @@ Audit 和 Verify 使用相同的 Profile。完整部署时也可以把该目录�
 | **REVIEW_REQUIRED** | 放行并提示 | 人工判断兼容性和风险。允许推送不等于批准合并。 |
 | **REJECT** | **阻断** | 实现有误就修复、重测、重新审计。仅缺证据且源码未变就补原报告，再次 Verify。 |
 | 报告缺失、失效或校验异常 | **阻断** | 核对报告、基线和运行环境，恢复验证后再推送。 |
+
+退出码和报告处理见 [Agent 使用指南](SKILL.md)。
 
 **直接改掉检查规则也会被发现。** 完整部署会封存受保护文件的摘要。擅改已封存的 `SKILL.md` 或受保护规则文件会触发 `QG990`，推送被拒绝。本地钩子依赖可信的执行环境。团队若要求所有提交都经过验证，应在受保护分支上要求独立的 CI 检查通过。
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import faulthandler
@@ -60,7 +61,11 @@ class _Status:
 def _write_status(path: Path, status: _Status) -> None:
     """Atomically publish worker progress without leaving a partial JSON record."""
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    payload = {**asdict(status), "pid": os.getpid(), "updated_at": time.time()}
+    payload = {
+        **asdict(status),
+        "pid": os.getpid(),
+        "heartbeat_monotonic": time.monotonic(),
+    }
     temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(temporary, path)
 
@@ -211,4 +216,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A single-use worker retains the snapshot and its AST indexes until exit.
+    # Batch cyclic scans of those live nodes, without disabling collection or
+    # changing the embedding CLI's collector. Keep explicit larger thresholds.
+    young, middle, old = gc.get_threshold()
+    if young:
+        gc.set_threshold(max(young, 16384), max(middle, 32), old)
     os._exit(main())

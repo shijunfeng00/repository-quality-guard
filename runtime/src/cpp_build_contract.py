@@ -148,13 +148,18 @@ def repository_path(root: Path, directory: Path, value: str) -> str | None:
         return None
 
 
-def _database_candidates(root: Path) -> tuple[Path, ...]:
+def compilation_database_candidates(root: Path) -> tuple[Path, ...]:
     """Return stable repository-owned compilation databases.
 
     A root database represents the whole repository and takes precedence. Otherwise
     independent subprojects may each own one database. Vendored/tool-managed trees are
     excluded; conflicting commands for the same TU are handled by the loader rather
     than resolved by path-order guessing.
+
+    Args:
+        root: Root of the live project, including ignored build directories.
+    Returns:
+        All databases visible to the native provider, in resolution order.
     """
     primary = root / "compile_commands.json"
     if primary.is_file():
@@ -241,7 +246,7 @@ def load_compilation_database_variants(
     """
     if snapshot.label in {"WORKTREE", "DIRECTORY"}:
         database_rows = []
-        for path in _database_candidates(snapshot.root):
+        for path in compilation_database_candidates(snapshot.root):
             try:
                 source = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):

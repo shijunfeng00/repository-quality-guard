@@ -72,16 +72,6 @@ Run these from the target project. Use `rqg COMMAND --help` for options.
 | `rqg rule QG195` | Look up a rule and its remediation guidance. |
 | `rqg verify --diff-base BASE` | Verify the source and report against the same scope. |
 
-## Severity and gate decisions
-
-`critical`, `error`, `warning` and `info` describe finding severity. A Profile can change the effective level. The report retains the original level, policy source and baseline relationship. Rule evidence or the Profile's BLOCKER policy can establish an absolute block. Severity alone does not determine the final decision.
-
-Audit produces a static result and a report for review. Verify determines the final ACCEPT, REVIEW_REQUIRED or REJECT result, with exit codes 0, 5 and 1. Report contract errors return 3. Execution and argument errors return 2. The managed push hook permits REVIEW_REQUIRED with a notice and blocks other failures.
-
-JSON distinguishes PENDING, INVALID, PASS, REVIEW_REQUIRED and REJECT in `review`, and PENDING_COMPLETION, INVALID and VALID in `report_status`. `final` is null until the final decision is reached.
-
-Execution and analysis coverage are recorded separately. A compiler failure, budget interruption or unmeasured coverage cannot establish zero violations. Use `rqg audit --json-output audit.json` or `rqg verify --json-output verify.json` to inspect decision reasons, Profile source, coverage and review status. Use the same scope and Profile for both commands. On scan failure or interruption, use the exit code and terminal diagnostics. Batch JSON preserves each target's execution status.
-
 ## Customize a QG Profile
 
 Copy the [example Profile](profiles/qg-example-profile/README.md). Use your project's `profile.json` to set rule levels, enable or disable rules, set path policy and define commit conventions. Use a trusted `extension.py` for project-specific checks.
@@ -113,9 +103,11 @@ Try giving your agent this task.
 
 For the search bug above, the report should show where `chunk_id` disappeared, why the agent changed the projection and which test proves valid results are preserved.
 
-## REJECT blocks a Git push
+## Severity and the push gate
 
-With the managed `pre-push` hook enabled, local commits still work. On `git push`, the hook checks tracked changes and the index, requires the current HEAD and checks commit authors against project policy. It reruns Verify against the push baseline and reads `代码质量审计报告.md` at the project root.
+Audit records findings and produces a report for review. Verify uses the same scope and Profile, and the managed `pre-push` hook uses its result to decide whether to allow the push. Levels (`critical`, `error`, `warning`, `info`) describe individual findings. A rule with evidence for an absolute block or a Profile with a `BLOCKER` policy can block a push.
+
+The managed hook also checks tracked changes, the index, the pushed HEAD and the project's commit author policy.
 
 | Verify result | Push | Next step |
 | --- | --- | --- |
@@ -123,6 +115,8 @@ With the managed `pre-push` hook enabled, local commits still work. On `git push
 | **REVIEW_REQUIRED** | Allowed with a notice | A reviewer decides on risk and compatibility. Push permission does not approve a merge. |
 | **REJECT** | **Blocked** | Fix the code, retest and audit again. If only evidence is missing and sources are unchanged, complete the report. Verify again. |
 | Missing or stale report, validation error | **Blocked** | Check the report, baseline and environment before retrying. |
+
+See the [Agent guide](SKILL.md) for exit codes and report handling.
 
 **Editing a sealed rule file or `SKILL.md` invalidates its recorded digest.** The integrity gate reports `QG990` and blocks the push. Local hooks rely on a trusted environment. For team-wide enforcement, require independent CI checks on protected branches.
 

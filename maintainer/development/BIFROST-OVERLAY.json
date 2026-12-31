@@ -53,7 +53,7 @@
     "bifrost-store/src/analyzer/store/resolution_operation/python_models.rs": "2998e74bc10b38accbfa6799548427db8e9bbb5578dafb7e75899dc67fb1a56d",
     "bifrost-store/src/analyzer/store/resolution_operation/python_reverse.rs": "c39b048dacf0858495227c227eb39dbfa358fcbcf360b87bf9808c55a69bb376",
     "bifrost-store/src/analyzer/store/resolution_operation/services.rs": "2e3c752ae546667918fe5f6d219173d161ab84d33a2d61bca4ee966f266fe8b2",
-    "bifrost-analysis/src/analyzer/read_verification.rs": "fcd0511dd5594b4a04f49e1d921d525e29dde57c36e9bffe3361cec98a1ee452",
+    "bifrost-analysis/src/analyzer/read_verification.rs": "d8ff1abd167fa971bc6c4cd374ba41e27ff4a12c56371950560e5ea10b3d83fd",
     "bifrost-analysis/src/analyzer/i_analyzer.rs": "6c54152021b4e2a32872ba0f02a10196785c04cb661967c67bc4190e311389b6",
     "bifrost-analysis/src/analyzer/usages/candidates.rs": "53ce6b172e05d822b5fd1a758772d6b41753d8668d9efc9ad8606c9f7c776b7f",
     "bifrost-core/src/analyzer/capabilities.rs": "f671753e519e9b1eb99a91d0434d9fe50a31dfdd04ccf8e8e47cd547878941d3",
@@ -69,7 +69,7 @@
     "bifrost-js-ts/src/graph/receiver_analysis.rs": "ed0df33d5c1fe2f7306de8aaf933c75148c1fc3aeb304c982fa211bc51e26997"
   },
   "source_tree": "1e18ec61b19482f49aafc4d105aa3c978a518953",
-  "restored_tree": "9866a1e6c780625c108f3cdc7dc43a24ec8d7946",
+  "restored_tree": "7d34223d0ffef780fcdb8e28022067943ad3ab06",
   "recipe": {
     "Cargo.toml": "4d0146fc9318c5513eec08d1b029cba95ff737340cdbd64331559c57b2bab623",
     "bifrost-analysis/Cargo.toml": "652a9afe551f8aaa65eeb98b9e7f7063136e950b60f55520b136dca462958025",
@@ -100,8 +100,8 @@
     "bifrost-semantic/Cargo.toml": "55b37424515cd40ea2c11a01929b496b6e5c6e406c513d383657c1d3d940fe64",
     "bifrost-store/Cargo.toml": "de56318e491da27d30f7ee8346e476c8a689240a7c2d334ed1b51343e40b7d42",
     "bifrost-tools/Cargo.toml": "ca4756ffe9adc51fb8e2355384bb15a148e39d2c4daef5cf376f54154a445ef3",
-    "restore.py": "74181e3edf8e398fad7c568eaa033a19c40cce854ec1115b9bf415b1ce9778d2",
-    "rqg.patch": "e0c361740f1406016d0e68b173d0ec587066180cf613c15082dead2207657773",
+    "restore.py": "c5dba766ea829e34456ee4cc7526ec8af164874bbaea92f6c3940ad06c53f730",
+    "rqg.patch": "fabd7580b935fe35dce93a7f053f8c945de3db9495e76e939dc19e5f0b16dc0f",
     "select.json": "a5cedb25fdb2551bef2ce8e182037ed0999239a4fb8d9e8ac241537b5caf9845",
     "workspace-hack/Cargo.toml": "60eb9f9f37008d8800c2a47939ce0d9792a902f4b9a2d511a217ab6982a27d84",
     "workspace-hack/build.rs": "13f6c3ba6785b4fee0cf3bd6cdd57b9b4875475589613609b4b9c5e3d7838b26"

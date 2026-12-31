@@ -315,6 +315,15 @@ def builtin_contract_accepts(actual: str, formal: str) -> bool:
     )
 
 
+def _call_write_facts(function, call_cache):
+    """Share one lexical traversal among projections of this authored callable."""
+    if call_cache is None:
+        return _local_calls(function.body)
+    if function not in call_cache:
+        call_cache[function] = _local_calls(function.body)
+    return call_cache[function]
+
+
 def declared_receiver_types(graph, owner, function, fields=None, call_cache=None):
     """Bind receivers only to their authored, lexically preceding definitions.
 
@@ -328,12 +337,7 @@ def declared_receiver_types(graph, owner, function, fields=None, call_cache=None
     Returns:
         局部调用、类型绑定及其生效行。
     """
-    if call_cache is not None and function in call_cache:
-        calls, writes = call_cache[function]
-    else:
-        calls, writes = _local_calls(function.body)
-        if call_cache is not None:
-            call_cache[function] = (calls, writes)
+    calls, writes = _call_write_facts(function, call_cache)
     types = {}
     bound_lines = {}
     fields = fields or {}
@@ -420,15 +424,16 @@ def _field_receivers(graph, owner, class_node, injected=None, call_cache=None):
     for member in class_node.body:
         if not isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        member_receiver = instance_receiver_name(member)
+        if member_receiver is None:
+            continue
         for item in ast.walk(member):
             if not isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
                 continue
             targets = item.targets if isinstance(item, ast.Assign) else [item.target]
             for target in targets:
-                member_receiver = instance_receiver_name(member)
                 if (
-                    member_receiver is not None
-                    and isinstance(target, ast.Attribute)
+                    isinstance(target, ast.Attribute)
                     and isinstance(target.value, ast.Name)
                     and target.value.id == member_receiver
                 ):
@@ -503,15 +508,9 @@ def _constructor_injection_types(
     observed = {}
     for owner, node in methods:
         field_types = known_fields.get(f"{owner.module}.{owner.owner}", {})
-        calls, local_types, bound_lines = declared_receiver_types(
-            graph, owner, node, field_types, call_cache
-        )
+        calls, _ = _call_write_facts(node, call_cache)
+        receiver_types = None
         for call in calls:
-            call_types = {
-                name: identity
-                for name, identity in local_types.items()
-                if bound_lines[name] < call.lineno
-            }
             class_id = graph.resolve_authored_class(
                 owner.module, owner.node_id, call.func
             )
@@ -564,6 +563,19 @@ def _constructor_injection_types(
             if not required.issubset(actual):
                 # A constructor lacking mandatory inputs never establishes a type.
                 continue
+            if not actual:
+                continue
+            if receiver_types is None:
+                _, local_types, bound_lines = declared_receiver_types(
+                    graph, owner, node, field_types, call_cache
+                )
+                receiver_types = local_types, bound_lines
+            local_types, bound_lines = receiver_types
+            call_types = {
+                name: identity
+                for name, identity in local_types.items()
+                if bound_lines[name] < call.lineno
+            }
             for parameter, expression in actual.items():
                 resolved = receiver_class(
                     graph, owner, expression, call_types, field_types
@@ -594,14 +606,17 @@ def _method_receiver_edges(graph, owner, node, fields, call_cache):
     Returns:
         Source-located possible call edges, never unverified direct calls.
     """
+    calls, _ = _call_write_facts(node, call_cache)
+    attribute_calls = [call for call in calls if isinstance(call.func, ast.Attribute)]
+    if not attribute_calls:
+        return []
     edges = []
-    calls, receivers, bound_lines = declared_receiver_types(
+    _, receivers, bound_lines = declared_receiver_types(
         graph, owner, node, fields, call_cache
     )
-    for call in calls:
+    receiver = instance_receiver_name(node)
+    for call in attribute_calls:
         func = call.func
-        if not isinstance(func, ast.Attribute):
-            continue
         call_receivers = {
             name: identity
             for name, identity in receivers.items()
@@ -613,7 +628,7 @@ def _method_receiver_edges(graph, owner, node, fields, call_cache):
             func.value,
             call_receivers,
             fields,
-            instance_receiver_name(node),
+            receiver,
         )
         if class_id is None:
             continue

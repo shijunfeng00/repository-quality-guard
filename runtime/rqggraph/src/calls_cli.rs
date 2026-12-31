@@ -273,7 +273,7 @@ fn query_termination(
 }
 
 pub(crate) fn document(arguments: Arguments) -> Result<Value, Box<dyn Error>> {
-    execute(arguments, None, None)
+    execute(arguments, None, None, None)
 }
 
 #[derive(serde::Deserialize)]
@@ -289,6 +289,7 @@ pub(crate) fn batch(
     direction: Direction,
     items: Vec<Selector>,
     partitions: Option<Value>,
+    plan: Option<Vec<Direction>>,
 ) -> Result<Value, Box<dyn Error>> {
     execute(
         Arguments {
@@ -302,6 +303,7 @@ pub(crate) fn batch(
         },
         Some(items),
         partitions,
+        plan,
     )
 }
 
@@ -428,8 +430,52 @@ impl CallSummary {
     }
 }
 
+fn resolve_batch(
+    arguments: &Arguments,
+    items: Vec<Selector>,
+    resolve: impl Fn(&Arguments) -> Result<Vec<brokk_bifrost_core::analyzer::CodeUnit>, Box<dyn Error>>,
+) -> (Vec<Value>, Vec<brokk_bifrost_core::analyzer::CodeUnit>, Vec<usize>) {
+    let mut rows = Vec::with_capacity(items.len());
+    let mut targets = Vec::with_capacity(items.len());
+    let mut slots = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let mut row = json!({"index": index, "target_id": item.target_id, "file": item.file});
+        let request = Arguments {
+            target_id: Some(item.target_id),
+            file: Some(item.file),
+            ..arguments.clone()
+        };
+        match resolve(&request) {
+            Ok(mut units) if units.len() == 1 => {
+                slots.push(index);
+                targets.push(units.remove(0));
+            }
+            Ok(_) => row["error"] = json!("ambiguous declaration"),
+            Err(error) => row["error"] = json!(error.to_string()),
+        }
+        rows.push(row);
+    }
+    (rows, targets, slots)
+}
+
+fn batch_document(rows: Vec<Value>, snapshot: &str) -> Result<Value, Box<dyn Error>> {
+    let mut models = rows
+        .iter()
+        .filter_map(|row| row.get("result"))
+        .map(|doc| &doc["provider_run"]["semantic_model_sha256"]);
+    let model = models.next().cloned().unwrap_or(Value::Null);
+    if models.any(|next| next != &model) {
+        return Err("inconsistent call batch models".into());
+    }
+    Ok(
+        json!({"schema":"rqg.graph.calls_batch.v1","sha256":snapshot,
+        "provider_run":{"semantic_model_sha256":model},"items":rows}),
+    )
+}
+
 fn execute(
     arguments: Arguments, batch: Option<Vec<Selector>>, mut partitions: Option<Value>,
+    plan: Option<Vec<Direction>>,
 ) -> Result<Value, Box<dyn Error>> {
     if let Some(file) = arguments.file.as_deref() {
         validate_relative_path(file)?;
@@ -450,10 +496,10 @@ fn execute(
         .map(|file| (file.path.clone(), file.sha256.clone()))
         .collect::<BTreeMap<_, _>>();
 
-    let serial = |targets: &[brokk_bifrost_core::analyzer::CodeUnit]| {
+    let serial = |direction: Direction, targets: &[brokk_bifrost_core::analyzer::CodeUnit]| {
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
-            let result = catch_unwind(AssertUnwindSafe(|| match arguments.direction {
+            let result = catch_unwind(AssertUnwindSafe(|| match direction {
                 Direction::Incoming => {
                     adapter.incoming_calls(target, arguments.max_files, arguments.max_sites)
                 }
@@ -483,14 +529,14 @@ fn execute(
     )?;
     let unsupported_files = coverage.unsupported;
     let workspace_has_gaps = !omissions.is_empty() || unsupported_files > 0 || coverage.partial;
-    let render = |targets: &[brokk_bifrost_core::analyzer::CodeUnit],
+    let render = |direction: Direction, targets: &[brokk_bifrost_core::analyzer::CodeUnit],
                   facts: Vec<CallRelationResult>,
                   mut shared: Option<Option<crate::entry_coverage::EntryReferences>>|
      -> Result<Value, Box<dyn Error>> {
         let mut results: Vec<_> = targets.iter().zip(facts).collect();
         let relation_panics = crate::provider_panic_diagnostics();
         let mut budget = BTreeMap::new();
-        if arguments.direction == Direction::Incoming {
+        if direction == Direction::Incoming {
             budget.insert("max_files".to_owned(), arguments.max_files as u64);
         } else {
             budget.insert("max_files".to_owned(), 1);
@@ -534,17 +580,17 @@ fn execute(
             // call frontier, not the independent normal-return value-flow frontier.
             let target_record = crate::declaration_record(target, analyzer);
             target_rows.push(target_record);
-            let inventory = inventory_label(result, arguments.direction);
+            let inventory = inventory_label(result, direction);
             let termination = query_termination(
                 result,
-                arguments.direction,
+                direction,
                 workspace_has_gaps,
                 !relation_panics.is_empty(),
             );
             let written_caller_complete = inventory == "complete"
                 && termination == QueryTermination::Complete
                 && result.proof_authority == UsageProofAuthority::Native;
-            let references = if arguments.direction == Direction::Incoming
+            let references = if direction == Direction::Incoming
                 && !written_caller_complete
                 && target.is_callable()
             {
@@ -620,7 +666,7 @@ fn execute(
         sort_projection_rows(&mut call_rows, &mut external_terminal_rows, &mut target_rows);
 
         // 已解析的唯一 caller 自带真实文件；FQN 查询无需额外文件开关。
-        let native_semantics: Option<Value> = if arguments.direction == Direction::Outgoing {
+        let native_semantics: Option<Value> = if direction == Direction::Outgoing {
             let _scope = brokk_bifrost_core::profiling::scope("rqg.calls.native_projection");
             #[cfg(feature = "flow")]
             {
@@ -660,7 +706,7 @@ fn execute(
         };
         let query_scope = format!(
             "calls:{}:{}",
-            arguments.direction.label(),
+            direction.label(),
             targets
                 .iter()
                 .map(|target| target.declaration_id().to_string())
@@ -703,7 +749,7 @@ fn execute(
             "provider_version": rqg_graph::provenance::BIFROST_VERSION,
             "provider_commit": rqg_graph::provenance::BIFROST_COMMIT,
             "status": status,
-            "direction": arguments.direction.label(),
+            "direction": direction.label(),
             "proof_authority": results.iter().map(|(_, result)| proof_authority_label(result.proof_authority)).collect::<std::collections::BTreeSet<_>>(),
             "targets": target_rows,
             "target_coverage": target_coverage,
@@ -727,7 +773,7 @@ fn execute(
                     "complete": summary.caller_inventory_complete,
                     "incomplete": summary.caller_inventory_incomplete,
                     "unknown": summary.caller_inventory_unknown,
-                    "not_applicable": arguments.direction == Direction::Outgoing,
+                    "not_applicable": direction == Direction::Outgoing,
                 },
                 "scanned_files": summary.scanned_files,
                 "scanned_source_bytes": summary.scanned_source_bytes,
@@ -754,28 +800,9 @@ fn execute(
     };
     let Some(items) = batch else {
         let targets = resolve(&arguments)?;
-        return render(&targets, serial(&targets), None);
+        return render(arguments.direction, &targets, serial(arguments.direction, &targets), None);
     };
-    let mut rows = Vec::with_capacity(items.len());
-    let mut targets = Vec::with_capacity(items.len());
-    let mut slots = Vec::new();
-    for (index, item) in items.into_iter().enumerate() {
-        let mut row = json!({"index": index, "target_id": item.target_id, "file": item.file});
-        let request = Arguments {
-            target_id: Some(item.target_id),
-            file: Some(item.file),
-            ..arguments.clone()
-        };
-        match resolve(&request) {
-            Ok(mut units) if units.len() == 1 => {
-                slots.push(index);
-                targets.push(units.remove(0));
-            }
-            Ok(_) => row["error"] = json!("ambiguous declaration"),
-            Err(error) => row["error"] = json!(error.to_string()),
-        }
-        rows.push(row);
-    }
+    let (mut rows, targets, slots) = resolve_batch(&arguments, items, resolve);
     let scope = partitions.as_ref().and_then(|request| request["scope"].as_str()).map(str::to_owned);
     let partition_scope = scope.as_deref();
     let opaque = partitions.as_ref().is_some_and(|request| request["encoding"] == "opaque-json-v1");
@@ -791,6 +818,7 @@ fn execute(
     } else {
         None
     };
+    let direction_at = |slot: usize| plan.as_ref().map_or(arguments.direction, |dirs| dirs[slot]);
     let selectors = slots.iter().map(|&index| json!(["outgoing", rows[index]["file"], rows[index]["target_id"]]))
         .collect::<Vec<_>>();
     let recording = brokk_bifrost_analysis::analyzer::i_analyzer::read_attribution_records_reads(
@@ -801,7 +829,7 @@ fn execute(
         if old.is_null() || recording {
             return None;
         }
-        let expected = (arguments.direction == Direction::Outgoing).then_some(selector);
+        let expected = (direction_at(index) == Direction::Outgoing).then_some(selector);
         read_context.as_ref()?.prepare(expected, partition_scope?, old)
     }).collect::<Vec<_>>();
     let capture_partitions = read_context.as_ref().is_some_and(|context| context.committed_tree.is_some());
@@ -813,7 +841,7 @@ fn execute(
             return Ok(document);
         }
         let target = std::slice::from_ref(&targets[index]);
-        let execute = || render(target, serial(target), None);
+        let execute = || render(Direction::Outgoing, target, serial(Direction::Outgoing, target), None);
         if let Some(context) = &read_context && let Some(scope) = partition_scope {
             context.capture(selectors[index].clone(), scope, "outgoing_partition", execute, true)
         } else {
@@ -822,11 +850,22 @@ fn execute(
     };
     #[cfg(feature = "flow")]
     let concurrent = if !capture_partitions
-        && (arguments.direction == Direction::Outgoing || read_context.is_some())
+        && ((plan.is_none() && arguments.direction == Direction::Outgoing) || read_context.is_some())
         && let Some(memo) = crate::dependency_frontier::active_memo()
     {
-        crate::dependency_frontier::map(targets.len(), analyzer, memo, read_context.is_some(), |index| {
-            if arguments.direction == Direction::Outgoing {
+        let mut order: Vec<_> = (0..targets.len()).collect();
+        if plan.is_some() {
+            order.sort_by_key(|&index| {
+                // Admission still runs for all incoming requests, even with
+                // a valid receipt. Do not postpone it behind cheap replays.
+                let incoming = direction_at(slots[index]) == Direction::Incoming;
+                let reads = pending[index].as_ref().map_or(usize::MAX, |p| p.key_count);
+                std::cmp::Reverse((incoming, reads))
+            });
+        }
+        let answers = crate::dependency_frontier::map(targets.len(), analyzer, memo, read_context.is_some(), |task| {
+            let index = order[task];
+            if direction_at(slots[index]) == Direction::Outgoing {
                 return outgoing(index).map_err(|error| error.to_string());
             }
             let target = std::slice::from_ref(&targets[index]);
@@ -848,7 +887,12 @@ fn execute(
                 return Err("incoming query requires batch fallback".to_owned());
             }
             let (references, _) = incoming.take(0);
-            render(target, facts, references).map_err(|error| error.to_string())
+            render(Direction::Incoming, target, facts, references).map_err(|error| error.to_string())
+        });
+        answers.map(|documents| {
+            let mut result = order.into_iter().zip(documents).collect::<Vec<_>>();
+            result.sort_unstable_by_key(|(index, _)| *index);
+            result.into_iter().map(|(_, doc)| doc).collect::<Vec<_>>()
         })
     } else {
         None
@@ -856,6 +900,15 @@ fn execute(
     #[cfg(not(feature = "flow"))]
     let concurrent: Option<Vec<Result<Value, String>>> = None;
 
+    if plan.is_some() && concurrent.is_none() {
+        // Speculation cannot replace the ordinary fallback on cancellation,
+        // incomplete work or when the caller needs newly captured receipts.
+        if !crate::provider_panic_diagnostics().is_empty() {
+            return Err("provider panic in trace schedule".into());
+        }
+        return Ok(json!({"schema":"rqg.graph.calls_batch.v1","sha256":source_snapshot.sha256,
+            "deferred":true,"items":[]}));
+    }
     if let Some(documents) = concurrent {
         for (index, document) in slots.into_iter().zip(documents) {
             match document {
@@ -883,16 +936,16 @@ fn execute(
             }))
             .unwrap_or_else(|_| {
                 incoming.clear();
-                serial(&targets)
+                serial(arguments.direction, &targets)
             }),
-            _ => serial(&targets),
+            _ => serial(arguments.direction, &targets),
         };
         if facts.len() != targets.len() {
             return Err("incomplete call batch".into());
         }
         for (position, ((&index, target), fact)) in slots.iter().zip(&targets).zip(facts).enumerate() {
             let (references, receipt) = incoming.take(position);
-            let mut document = match render(std::slice::from_ref(target), vec![fact], references) {
+            let mut document = match render(arguments.direction, std::slice::from_ref(target), vec![fact], references) {
                 Ok(document) => document,
                 Err(error) => {
                     rows[index]["error"] = json!(error.to_string());
@@ -905,16 +958,5 @@ fn execute(
             rows[index]["result"] = document;
         }
     }
-    let mut models = rows
-        .iter()
-        .filter_map(|row| row.get("result"))
-        .map(|doc| &doc["provider_run"]["semantic_model_sha256"]);
-    let model = models.next().cloned().unwrap_or(Value::Null);
-    if models.any(|next| next != &model) {
-        return Err("inconsistent call batch models".into());
-    }
-    Ok(
-        json!({"schema":"rqg.graph.calls_batch.v1","sha256":source_snapshot.sha256,
-        "provider_run":{"semantic_model_sha256":model},"items":rows}),
-    )
+    batch_document(rows, &source_snapshot.sha256)
 }

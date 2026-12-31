@@ -257,7 +257,7 @@ fn verify_current(
     changed: Option<&ChangedFacts>,
     memo: &mut LookupMemo,
     budget: std::time::Duration,
-    outgoing_calls: bool,
+    prepare_dispatch: bool,
 ) -> bool {
     let start = std::time::Instant::now();
     let deadline = CancellationToken::default().with_timeout(budget);
@@ -275,10 +275,10 @@ fn verify_current(
     let previous_time = memo.replay_elapsed();
     let previous_count = memo.len();
     let verdict = brokk_bifrost_js_ts_analysis::analyzer::usages::get_definition::js_ts::with_recursive_projection(false, || {
-        // Only the isolated outgoing call frontier reaches this path. Structural
-        // guards already passed and every answer is compared by the native verifier.
+        // Structural guards have passed on the partition frontier. The
+        // native verifier still checks every recorded answer, including misses.
         let limits = LookupReplayLimits::default();
-        if outgoing_calls && reads.iter().filter(|key| matches!(key, ReadKey::Lookup {
+        if prepare_dispatch && reads.iter().filter(|key| matches!(key, ReadKey::Lookup {
             kind: LookupKind::ProcedureDispatch, ..
         })).take(2).count() == 2 {
             let prepared = memo.prepare_procedure_reads(workspace, &reads, limits, &deadline);
@@ -296,6 +296,8 @@ fn verify_current(
             reads.len(), verdict.changed(), start.elapsed().as_millis(), (memo.replay_elapsed() - previous_time).as_millis(),
             deadline.soft_deadline_passed() || deadline.is_cancelled(), memo.len() - previous_count);
     }
+    // A failed Store read can look like an unchanged empty answer.
+    let complete = _scope.read_completion().is_ok() && _scope.store_error().is_none();
     if std::env::var_os("RQG_DIAGNOSE_SPELLINGS").is_some()
         && let Some((kind, question, expected)) = reads.iter().find_map(|key| match key {
             ReadKey::Lookup { kind, question, digest } if matches!(question,
@@ -310,7 +312,8 @@ fn verify_current(
         eprintln!("[RQG-PROFILE] independent PythonModuleSpellings replay present={} equal={} elapsed_ms={}",
             answer.is_some(), answer == Some(expected), start.elapsed().as_millis());
     }
-    matches!(verdict, ReadVerdict::Unchanged) && !deadline.is_cancelled()
+    complete && matches!(verdict, ReadVerdict::Unchanged)
+        && !deadline.soft_deadline_passed() && !deadline.is_cancelled()
 }
 
 pub(super) fn clear_replay() {
@@ -320,7 +323,7 @@ pub(super) fn clear_replay() {
 
 #[derive(Clone)]
 pub(super) struct WorkspaceCoverage {
-    rows: Vec<(std::path::PathBuf, &'static str)>,
+    pub(super) rows: Vec<(std::path::PathBuf, &'static str)>,
     pub(super) digest: StableDigest,
     pub(super) unsupported: usize,
     pub(super) partial: bool,
@@ -669,7 +672,7 @@ fn js_ts_source_listing(workspace: &WorkspaceAnalyzer, snapshot: &SourceSnapshot
 pub(super) struct Pending {
     receipt: Receipt,
     calls: Vec<ReadKey>,
-    key_count: usize,
+    pub(super) key_count: usize,
     remaining: std::time::Duration,
 }
 
@@ -802,15 +805,13 @@ impl<'a> Context<'a> {
                 && previous.snapshot == self.snapshot.sha256
                 && previous.head == self.head && previous.coverage == self.coverage
         }).map(|previous| previous.memo).unwrap_or_default();
-        // Bifrost verifies a conjunction of read keys. Preserve the full
-        // canonical digest above. Shared structural questions use the session
-        // memo once. Only independent callee projections run on the frontier.
+        // Validate cheap file, scope and index guards once against this head.
+        // Only the passing partitions may schedule native lookup replay. Do
+        // not run an unrelated selector's lookups on the critical path.
         let key_count = reads.len();
-        let outgoing = selector.is_some_and(|s| s.get(0).and_then(Value::as_str) == Some("outgoing"));
+        let partition = selector.is_none_or(|s| s.get(0).and_then(Value::as_str) == Some("outgoing"));
         let (calls, reads): (Vec<_>, Vec<_>) = reads.into_iter().partition(|key| {
-            outgoing && matches!(key, ReadKey::Lookup {
-                kind: LookupKind::Callees | LookupKind::Dispatch | LookupKind::ProcedureDispatch, ..
-            })
+            partition && matches!(key, ReadKey::Lookup { .. })
         });
         let budget = std::time::Duration::from_secs(2);
         let started = std::time::Instant::now();
